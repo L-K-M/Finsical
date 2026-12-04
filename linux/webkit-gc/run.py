@@ -85,7 +85,12 @@ class Check:
         self.last_news = time.monotonic()
         elapsed = self.last_news - self.started
         if "start" in msg:
-            print(f"page up: {msg['start']['userAgent']}", flush=True)
+            start = msg["start"]
+            print(
+                f"page up: {start['userAgent']}; a dropped object was"
+                f" reclaimed within {start['gcWithinBytes'] >> 10} KiB",
+                flush=True,
+            )
         elif "round" in msg:
             self.round = msg["round"]
             if self.round % 10 == 0:

@@ -10,7 +10,8 @@
  * Each round reads every entry of a multi-entry archive, plus one whose
  * declared size is too small (the size cap cancels its stream) and one
  * with corrupt data (its stream errors): the three ways out of
- * inflateNative.
+ * inflateNative. Without forced collections the rounds would pass on
+ * the old code too, so the page first checks that they are forced.
  */
 import { zipSync } from "fflate";
 import { InflateTooLargeError } from "../../core/data/inflate.js";
@@ -19,9 +20,15 @@ import { zipEntries, zipRead } from "../../core/data/zip.js";
 const ROUNDS = 100;
 /** Add-on sheets and sprite files run from a few KiB to a few hundred. */
 const SIZES = [4 << 10, 24 << 10, 64 << 10, 160 << 10, 320 << 10];
+/** With collections forced every 10 slow-path allocations, WebKitGTK
+ * 2.54.3 reclaimed a dropped object within 96 to 128 KiB of allocation
+ * on its first try; left to its own heuristics, it took 0.7 MiB to
+ * 22 MiB, and none of 6 pages saw one within 256 KiB in 5 tries. */
+const GC_TRIALS = 5;
+const GC_FORCED_BYTES = 256 << 10;
 
 type CheckMessage =
-  | { start: { userAgent: string } }
+  | { start: { userAgent: string; gcWithinBytes: number } }
   | { round: number }
   | { done: { rounds: number; reads: number; ms: number } }
   | { error: string };
@@ -66,6 +73,26 @@ function single(name: string, data: Uint8Array): {
            body: zip.subarray(start, start + csize) };
 }
 
+/** Whether a dropped object is reclaimed within `budget` bytes of
+ * further allocation (estimated: small arrays, kept briefly). */
+async function collectedWithin(budget: number): Promise<number | null> {
+  let collected = false;
+  const registry = new FinalizationRegistry(() => { collected = true; });
+  // From a frame of its own: a conservative scan of this one could
+  // keep the object alive.
+  (() => { registry.register({}, 0); })();
+  let keep: number[][] = [];
+  for (let allocated = 0; allocated < budget;) {
+    for (let i = 0; i < 256; i++) keep.push(new Array<number>(16).fill(i));
+    allocated += 256 * 16 * 8;
+    if (keep.length > 8192) keep = [];
+    // Finalization callbacks run as tasks of their own.
+    await new Promise((r) => setTimeout(r, 0));
+    if (collected) return allocated;
+  }
+  return null;
+}
+
 async function rejects(p: Promise<unknown>, what: string,
                        check: (e: unknown) => boolean): Promise<void> {
   try { await p; }
@@ -82,7 +109,14 @@ async function main(): Promise<void> {
   if (typeof DecompressionStream !== "function")
     throw new Error("no DecompressionStream: the native path is not run");
   new DecompressionStream("deflate-raw");
-  post({ start: { userAgent: navigator.userAgent } });
+  let gcWithinBytes: number | null = null;
+  for (let i = 0; i < GC_TRIALS && gcWithinBytes === null; i++)
+    gcWithinBytes = await collectedWithin(GC_FORCED_BYTES);
+  if (gcWithinBytes === null)
+    throw new Error("garbage collection is not forced in the web process: " +
+                    `nothing was reclaimed within ${GC_FORCED_BYTES >> 10} ` +
+                    `KiB of allocation in ${GC_TRIALS} tries`);
+  post({ start: { userAgent: navigator.userAgent, gcWithinBytes } });
 
   const files: Record<string, Uint8Array> = {};
   SIZES.forEach((size, i) => { files[`entry${i}.bin`] = sample(size, i + 1); });
@@ -123,5 +157,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((e: unknown) => {
-  post({ error: e instanceof Error ? e.stack ?? e.message : String(e) });
+  // WebKit's stack leaves the message out.
+  post({ error: e instanceof Error ? `${e.message}\n${e.stack ?? ""}`
+                                   : String(e) });
 });
