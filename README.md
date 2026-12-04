@@ -503,8 +503,9 @@ versionCode is major × 10000 + minor × 100 + patch.
 
 **Smoke tests:** `finsical --smoke-test` (or `linux/finsical
 --smoke-test` in a checkout) starts the Linux app on a throwaway
-profile, checks the tank, every window, the messages between them and a
-menu action, and exits 0 when all pass; CI runs it under `xvfb-run`,
+profile, checks the tank, every window, the messages between them, a
+menu action and the restart of a tank that stops answering, and exits 0
+when all pass; CI runs it under `xvfb-run`,
 for the Flatpak as `flatpak run dev.finsical.app --smoke-test`. On
 Android, `scripts/android-smoke.sh <debug APK>` installs the app on a
 running emulator or device, opens the tank and Tank Stats, and waits
