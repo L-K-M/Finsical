@@ -336,8 +336,10 @@ class PageView:
     ) -> None:
         """End this page's web process once it stops answering pings
         (logic.HangWatch), so the crash recovery reloads the page. Pings
-        run from a document's commit until the next load starts or the
-        process ends: in between there is nothing to answer them."""
+        run from the first commit until the process ends, and again from
+        the next commit. A load in progress doesn't pause them: until it
+        commits, the old document is still there to answer, and a page
+        that hangs leaving it (its pagehide save) must not go unseen."""
         watch = logic.HangWatch(policy.timeout_s)
         restarts = logic.CrashLimiter(
             logic.HANG_RETRY_WINDOW_S, logic.HANG_RETRY_LIMIT
@@ -346,12 +348,12 @@ class PageView:
 
         def on_load(_view: WebKit.WebView, event: WebKit.LoadEvent) -> None:
             nonlocal armed
-            if event == WebKit.LoadEvent.STARTED:
-                armed = False
-            elif event == WebKit.LoadEvent.COMMITTED:
+            if event == WebKit.LoadEvent.COMMITTED:
                 armed = True
-            else:
+            elif event != WebKit.LoadEvent.STARTED:
                 return
+            # A reply that crosses a document change says nothing about
+            # the document that answers next.
             watch.reset()
 
         def on_terminated(_view: WebKit.WebView, _reason: Any) -> None:
