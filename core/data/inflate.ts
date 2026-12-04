@@ -38,23 +38,28 @@ export async function inflateNative(data: Uint8Array,
                                     maxBytes: number): Promise<Uint8Array> {
   const ds = new DecompressionStream(format);
   const stream = new Blob([ownBytes(data)]).stream().pipeThrough(ds);
+  // The reader is never released: the stream is this call's alone and
+  // is drained, cancelled or errored before it returns, so its lock
+  // guards nothing. Releasing it can hang the page for good on
+  // WebKitGTK 2.52.4 to 2.54.4, whose releaseLock() runs script under
+  // a lock that a garbage collection it triggers then waits on
+  // (https://bugs.webkit.org/show_bug.cgi?id=330031). Launch restores
+  // inflate every add-on's entries and sheets, so it came up often.
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        // A cancel rejection (already-errored stream) must not mask
-        // the cap error.
-        await reader.cancel().catch(() => {});
-        throw new InflateTooLargeError(`inflate exceeded ${maxBytes} bytes`);
-      }
-      chunks.push(value);
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      // A cancel rejection (already-errored stream) must not mask
+      // the cap error.
+      await reader.cancel().catch(() => {});
+      throw new InflateTooLargeError(`inflate exceeded ${maxBytes} bytes`);
     }
-  } finally { reader.releaseLock(); }
+    chunks.push(value);
+  }
   const out = new Uint8Array(total);
   let o = 0;
   for (const c of chunks) { out.set(c, o); o += c.byteLength; }
