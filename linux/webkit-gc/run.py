@@ -6,14 +6,16 @@ Inside the app's Flatpak, so the page gets the runtime's own WebKitGTK:
       DIR/run.py DIR/unzip.js
 
 The page posts {start}, then {round: n} as it goes, then {done} or
-{error}. Exits 0 when it is done, 1 on an error, 2 when no round came
-for STALL_S seconds (a hung page), 3 past TIMEOUT_S overall.
+{error}. Exits 0 when it is done, 1 on an error (or a crashed web
+process), 2 when no round came for STALL_S seconds (a hung page), 3
+past TIMEOUT_S overall.
 """
 
 import json
 import os
 import sys
 import time
+from typing import Optional
 
 import gi
 
@@ -43,7 +45,7 @@ def page(script: str) -> str:
 class Check:
     def __init__(self, script: str) -> None:
         self.script = script
-        self.outcome = "timeout"
+        self.outcome: Optional[str] = None
         self.started = time.monotonic()
         self.last_news = self.started
         self.round = 0
@@ -54,10 +56,13 @@ class Check:
 
     def run(self) -> int:
         self.app.run([])
-        return EXIT[self.outcome]
+        return EXIT[self.outcome or "timeout"]
 
     def finish(self, outcome: str) -> None:
-        self.outcome = outcome
+        # The first outcome stands: ending a hung page may end its web
+        # process too.
+        if self.outcome is None:
+            self.outcome = outcome
         self.app.quit()
 
     def on_activate(self, app: Gtk.Application) -> None:
@@ -65,6 +70,9 @@ class Check:
         manager.connect(f"script-message-received::{HANDLER}", self.on_message)
         manager.register_script_message_handler(HANDLER, None)
         view = WebKit.WebView(user_content_manager=manager)
+        # A script that fails to load says why in the log.
+        view.get_settings().set_enable_write_console_messages_to_stdout(True)
+        view.connect("web-process-terminated", self.on_terminated)
         window = Gtk.ApplicationWindow(application=app, title="webkit-gc")
         window.set_default_size(320, 200)
         window.set_child(view)
@@ -88,6 +96,14 @@ class Check:
         elif "error" in msg:
             print(f"error: {msg['error']}", file=sys.stderr, flush=True)
             self.finish("error")
+
+    def on_terminated(self, _view: WebKit.WebView, reason) -> None:
+        print(
+            f"error: the web process ended ({reason.value_nick})",
+            file=sys.stderr,
+            flush=True,
+        )
+        self.finish("error")
 
     def watch(self) -> bool:
         now = time.monotonic()
