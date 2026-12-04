@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- On Linux with WebKitGTK 2.52.4 to 2.54.4, such as the Flatpak's
+  current GNOME 50 runtime, the tank no longer freezes at times while
+  your add-ons load at launch. The window stayed open but the fish
+  stopped moving, and Quit could not save. Reading an add-on's files
+  no longer uses the WebKit call that could deadlock.
 - A tank from **Import Add-ons** (or a `.azn` file dropped on the tank)
   now brings its plants and accessories, each where the tank's author
   placed it, next to the decor you already have. They arrange and save
