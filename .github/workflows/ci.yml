@@ -137,6 +137,13 @@ jobs:
         env:
           LANG: xx_XX.UTF-8
           FINSICAL_CI_TEXT: Öffentlich
+      # The app's unzip code in the runtime's own WebKitGTK, with a
+      # garbage collection every few allocations: WebKitGTK 2.52.4 to
+      # 2.54.4 deadlock a page that releases a stream reader's lock
+      # while one runs (WebKit bug 330031), which froze the tank while
+      # add-ons loaded. A hang fails the step after 30 s without news.
+      - run: xvfb-run -a dbus-run-session -- linux/check-webkit-gc.sh
+        timeout-minutes: 12
       # The installed bundle's files: About names /app/share/doc/finsical
       # (logic.find_notice_dir); the manifest also copies the notices to
       # Flatpak's own /app/share/licenses/dev.finsical.app.

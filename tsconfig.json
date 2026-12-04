@@ -11,5 +11,5 @@
     "noEmit": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["core/**/*.ts", "web/**/*.ts"]
+  "include": ["core/**/*.ts", "web/**/*.ts", "linux/**/*.ts"]
 }
