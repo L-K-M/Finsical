@@ -1154,6 +1154,60 @@ class TestCrashLimiter(unittest.TestCase):
         self.assertTrue(limiter.allow_reload(85))
         self.assertEqual(limiter.recent, 2)
 
+    def test_hang_restarts_have_their_own_window(self):
+        """A page that hangs on every load is noticed once per timeout
+        at best: three restarts in ten minutes, then it is left."""
+        limiter = logic.CrashLimiter(
+            logic.HANG_RETRY_WINDOW_S, logic.HANG_RETRY_LIMIT
+        )
+        cycle = logic.HANG_POLICY.timeout_s + logic.HANG_POLICY.interval_s
+        self.assertTrue(limiter.allow_reload(0))
+        self.assertTrue(limiter.allow_reload(cycle))
+        self.assertTrue(limiter.allow_reload(2 * cycle))
+        self.assertFalse(limiter.allow_reload(3 * cycle))
+        self.assertTrue(limiter.allow_reload(3 * cycle + 600))
+
+
+class TestHangWatch(unittest.TestCase):
+    def test_one_ping_in_flight_until_it_is_late(self):
+        watch = logic.HangWatch(15)
+        self.assertIs(watch.check(0), logic.HangCheck.PING)
+        watch.sent(0)
+        self.assertIs(watch.check(5), logic.HangCheck.WAIT)
+        self.assertIs(watch.check(14.9), logic.HangCheck.WAIT)
+        self.assertIs(watch.check(15), logic.HangCheck.HUNG)
+
+    def test_an_answer_clears_the_ping(self):
+        watch = logic.HangWatch(15)
+        serial = watch.sent(0)
+        watch.answered(serial)
+        self.assertIs(watch.check(100), logic.HangCheck.PING)
+
+    def test_answers_from_before_a_reset_are_ignored(self):
+        """A reply from an earlier document or web process says nothing
+        about the page loaded now."""
+        watch = logic.HangWatch(15)
+        old = watch.sent(0)
+        watch.reset()
+        self.assertIs(watch.check(1), logic.HangCheck.PING)
+        watch.sent(1)
+        watch.answered(old)
+        self.assertIs(watch.check(16), logic.HangCheck.HUNG)
+
+    def test_the_timeout_outlasts_the_tank_lease(self):
+        """The reloaded tank must find the hung page's lease lapsed, or
+        it starts view-only (web/tankclaim.ts)."""
+        claim = (LINUX_DIR.parent / "web" / "tankclaim.ts").read_text(
+            "utf-8"
+        )
+        match = re.search(r"LEASE_TTL_MS = ([\d_]+);", claim)
+        assert match is not None
+        lease_s = int(match.group(1).replace("_", "")) / 1000
+        self.assertGreater(logic.HANG_POLICY.timeout_s, lease_s)
+        self.assertGreater(
+            logic.HANG_POLICY.timeout_s, logic.HANG_POLICY.interval_s
+        )
+
 
 class TestTankBridge(unittest.TestCase):
     def test_every_tank_function_is_in_the_page_bridge(self):

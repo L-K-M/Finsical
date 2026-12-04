@@ -47,6 +47,8 @@ class ShellConfig:
     # One process per run, ignoring a running instance (smoke test).
     non_unique: bool
     console_to_stdout: bool
+    # When a tank that stops answering is restarted.
+    hang_policy: logic.HangPolicy
 
 
 class Observer:
@@ -57,6 +59,9 @@ class Observer:
 
     def tank_posted(self, msg: Any) -> None:
         pass
+
+    def tank_hung(self) -> None:
+        """The tank stopped answering; its web process is being ended."""
 
     def client_posted(
         self, client: ClientWindow, handler: str, msg: Any
@@ -166,6 +171,9 @@ class FinsicalApp(Gtk.Application):
             self._schedule_save,
         )
         self._apply_window_prefs()
+        page.watch_for_hangs(
+            self._config.hang_policy, self._observer.tank_hung
+        )
         page.load(logic.APP_URL + logic.TANK_PAGE)
         self.tank.show()
         self._observer.started(self)
@@ -647,6 +655,7 @@ def default_config(
         config_dir=os.path.join(GLib.get_user_config_dir(), "finsical"),
         non_unique=False,
         console_to_stdout=False,
+        hang_policy=logic.HANG_POLICY,
     )
 
 

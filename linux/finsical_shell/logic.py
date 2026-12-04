@@ -1132,34 +1132,108 @@ def picture_file_name(suggested: Any) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Web process crash recovery (macOS webViewWebContentProcessDidTerminate)
+# Web process crash and hang recovery
 
-# A crashed page reloads after this delay, at most CRASH_RETRY_LIMIT
-# times per CRASH_RETRY_WINDOW_S seconds; past that it is a
-# deterministic crasher and its window stays blank rather than burning
-# CPU on process spawns.
+# A crashed page (macOS webViewWebContentProcessDidTerminate) reloads
+# after this delay, at most CRASH_RETRY_LIMIT times per
+# CRASH_RETRY_WINDOW_S seconds; past that it is a deterministic crasher
+# and its window stays blank rather than burning CPU on process spawns.
 CRASH_RETRY_WINDOW_S = 60.0
 CRASH_RETRY_LIMIT = 3
 CRASH_RETRY_DELAY_MS = 500
 
 
 class CrashLimiter:
-    """Recent crash times for one web view."""
+    """Recent crash (or hang) times for one web view."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        window_s: float = CRASH_RETRY_WINDOW_S,
+        limit: int = CRASH_RETRY_LIMIT,
+    ) -> None:
+        self._window_s = window_s
+        self._limit = limit
         self._times: list[float] = []
 
     def allow_reload(self, now: float) -> bool:
         """Record a crash at `now` (seconds, monotonic); True while the
         view may still be reloaded."""
         self._times = [
-            t for t in self._times if now - t <= CRASH_RETRY_WINDOW_S
+            t for t in self._times if now - t <= self._window_s
         ] + [now]
-        return len(self._times) <= CRASH_RETRY_LIMIT
+        return len(self._times) <= self._limit
 
     @property
     def recent(self) -> int:
         return len(self._times)
+
+
+# A page can also stop answering without crashing: WebKitGTK 2.52.4 to
+# 2.54.4 can deadlock one in garbage collection (WebKit bug 330031),
+# which froze the tank until the next launch. The shell pings the tank
+# every HangPolicy.interval_s; a ping unanswered for timeout_s ends its
+# web process, and the crash recovery above reloads the page, which
+# restores its save.
+#
+# A hang takes at least timeout_s to notice, so a page that hangs on
+# every load never trips the crash limit. Past HANG_RETRY_LIMIT restarts
+# in HANG_RETRY_WINDOW_S it is left as it is rather than restarted for
+# good.
+HANG_RETRY_WINDOW_S = 600.0
+HANG_RETRY_LIMIT = 3
+
+
+@dataclass(frozen=True)
+class HangPolicy:
+    interval_s: int
+    timeout_s: float
+
+
+# Far longer than anything the tank does on its main thread, and longer
+# than its lease (web/tankclaim.ts LEASE_TTL_MS, 4 s): the reloaded page
+# finds the hung one's lease lapsed and owns the tank at once instead of
+# starting view-only.
+HANG_POLICY = HangPolicy(interval_s=5, timeout_s=15.0)
+
+
+class HangCheck(enum.Enum):
+    """What a page's watchdog does on its next tick."""
+
+    PING = enum.auto()  # nothing in flight: send a ping
+    WAIT = enum.auto()  # a ping is in flight and not late yet
+    HUNG = enum.auto()  # a ping went unanswered for the timeout
+
+
+class HangWatch:
+    """One page's pings, at most one in flight. Times are seconds on a
+    monotonic clock. Replies to pings sent before the last reset (an
+    earlier document or web process) are ignored."""
+
+    def __init__(self, timeout_s: float) -> None:
+        self._timeout_s = timeout_s
+        self._serial = 0
+        self._sent_at: Optional[float] = None
+
+    def check(self, now: float) -> HangCheck:
+        if self._sent_at is None:
+            return HangCheck.PING
+        if now - self._sent_at >= self._timeout_s:
+            return HangCheck.HUNG
+        return HangCheck.WAIT
+
+    def sent(self, now: float) -> int:
+        """Record a ping sent at `now`; pass the serial to answered()."""
+        self._serial += 1
+        self._sent_at = now
+        return self._serial
+
+    def answered(self, serial: int) -> None:
+        if serial == self._serial:
+            self._sent_at = None
+
+    def reset(self) -> None:
+        self._serial += 1
+        self._sent_at = None
 
 
 # ---------------------------------------------------------------------------
