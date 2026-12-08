@@ -499,7 +499,9 @@ Gradle runs `npm run build`
 itself, so `npm` must be on the Gradle daemon's `PATH` (after fixing
 `PATH`, run `./gradlew --stop`). `./gradlew lint lintRelease test` runs
 the checks CI runs. The version comes from `package.json`; the
-versionCode is major × 10000 + minor × 100 + patch.
+versionCode is major × 10000 + minor × 100 + patch. `--install` and
+`--run` need `adb` on `PATH` and use the one ready device or emulator;
+with several attached they list them, and `ANDROID_SERIAL` picks one.
 
 **Smoke tests:** `finsical --smoke-test` (or `linux/finsical
 --smoke-test` in a checkout) starts the Linux app on a throwaway

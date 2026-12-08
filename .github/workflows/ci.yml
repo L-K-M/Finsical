@@ -23,6 +23,8 @@ jobs:
           persist-credentials: false
       # bash -n parses only its first operand, so one file at a time.
       - run: for f in scripts/*.sh linux/*.sh; do bash -n "$f"; done
+      # The Android install's device choice, against a fake adb.
+      - run: bash scripts/build_test.sh
       # package.json, Info.plist and the README's "Latest release" marker
       # must name the same version; scripts/release.sh bumps all three.
       - run: node scripts/check-version.mjs
