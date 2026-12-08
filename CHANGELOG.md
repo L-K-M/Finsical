@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- On Linux, Finsical now restarts a tank that stops responding. Once
+  the tank has not answered for 15 to 20 seconds, Finsical reloads it
+  from its last save, as it already did after a crash. Until now the
+  fish stayed frozen until you quit and opened Finsical again.
 - A tank from **Import Add-ons** (or a `.azn` file dropped on the tank)
   now brings its plants and accessories, each where the tank's author
   placed it, next to the decor you already have. They arrange and save

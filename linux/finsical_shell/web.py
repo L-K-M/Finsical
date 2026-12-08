@@ -27,6 +27,8 @@ ScriptDone = Callable[[Optional[Any], Optional[GLib.Error]], None]
 MenuFactory = Callable[[], Gio.MenuModel]
 
 _REASON = {logic.HTTP_OK: "OK", logic.HTTP_NOT_FOUND: "Not Found"}
+# Any script will do: a reply means the page's main thread runs.
+_PING_SCRIPT = "0"
 _WEB_SCHEMES = ("http", "https")
 # WebKit's navigation items make no sense in an app window.
 _NAVIGATION_ITEMS = frozenset(
@@ -328,6 +330,73 @@ class PageView:
                 done(value, None)
 
         self.view.evaluate_javascript(script, -1, None, None, None, finished)
+
+    def watch_for_hangs(
+        self, policy: logic.HangPolicy, on_hung: Callable[[], None]
+    ) -> None:
+        """End this page's web process once it stops answering pings
+        (logic.HangWatch), so the crash recovery reloads the page. Pings
+        run from the first commit until the process ends, and again from
+        the next commit. A load in progress doesn't pause them: until it
+        commits, the old document is still there to answer, and a page
+        that hangs leaving it (its pagehide save) must not go unseen."""
+        watch = logic.HangWatch(policy.timeout_s)
+        restarts = logic.CrashLimiter(
+            logic.HANG_RETRY_WINDOW_S, logic.HANG_RETRY_LIMIT
+        )
+        armed = False
+
+        def on_load(_view: WebKit.WebView, event: WebKit.LoadEvent) -> None:
+            nonlocal armed
+            if event == WebKit.LoadEvent.COMMITTED:
+                armed = True
+            elif event != WebKit.LoadEvent.STARTED:
+                return
+            # A reply that crosses a document change says nothing about
+            # the document that answers next.
+            watch.reset()
+
+        def on_terminated(_view: WebKit.WebView, _reason: Any) -> None:
+            nonlocal armed
+            armed = False
+            watch.reset()
+
+        def tick() -> bool:
+            nonlocal armed
+            if not armed:
+                return GLib.SOURCE_CONTINUE
+            now = time.monotonic()
+            check = watch.check(now)
+            if check is logic.HangCheck.PING:
+                serial = watch.sent(now)
+                self.evaluate(
+                    _PING_SCRIPT, lambda _v, _e: watch.answered(serial)
+                )
+            elif check is logic.HangCheck.HUNG:
+                # Disarmed until the next commit: the termination signal
+                # may come later, and a page left hung needs no pings.
+                armed = False
+                watch.reset()
+                if not restarts.allow_reload(now):
+                    log.warning(
+                        "%s has not answered for %.0f s; not ending it:"
+                        " it keeps hanging",
+                        self.view.get_uri(),
+                        policy.timeout_s,
+                    )
+                    return GLib.SOURCE_CONTINUE
+                log.warning(
+                    "%s has not answered for %.0f s; ending its web process",
+                    self.view.get_uri(),
+                    policy.timeout_s,
+                )
+                on_hung()
+                self.view.terminate_web_process()
+            return GLib.SOURCE_CONTINUE
+
+        self.view.connect("load-changed", on_load)
+        self.view.connect("web-process-terminated", on_terminated)
+        GLib.timeout_add_seconds(policy.interval_s, tick)
 
     def begin_window_drag(self, begin: Callable[[Press], None]) -> None:
         """Start a window move or resize for a drag the page asked for
