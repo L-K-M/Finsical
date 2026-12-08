@@ -139,6 +139,56 @@ build_deb() {
   fi
 }
 
+# Prints adb's device listing under a heading, so a failed choice names the
+# devices instead of leaving the reader to run adb by hand.
+report_android_devices() {
+  local listing=$1 heading=$2
+  [[ -n "$listing" ]] || return 0
+  echo "$heading" >&2
+  printf '%s\n' "$listing" | sed 's/^/  /' >&2
+}
+
+# Prints the serial to install on and run on. Fails, naming the attached
+# devices, when no device is ready, several are, or ANDROID_SERIAL names none
+# of them: adb itself reports only that there are several, without naming any.
+android_install_serial() {
+  local listing ready_serials ready_count
+  if ! listing="$(adb devices -l | sed -e '1d' -e '/^[[:space:]]*$/d')"; then
+    echo "adb devices failed; the attached devices are unknown." >&2
+    return 1
+  fi
+  ready_serials="$(printf '%s\n' "$listing" | awk '$2 == "device" { print $1 }')"
+  ready_count="$(printf '%s\n' "$ready_serials" | awk 'NF { n++ } END { print n + 0 }')"
+
+  if [[ -n "${ANDROID_SERIAL:-}" ]]; then
+    if ! printf '%s\n' "$ready_serials" | grep -qxF -- "$ANDROID_SERIAL"; then
+      echo "ANDROID_SERIAL=$ANDROID_SERIAL is not an attached, authorized device or emulator." >&2
+      report_android_devices "$listing" 'adb devices -l reports:'
+      return 1
+    fi
+    printf '%s\n' "$ANDROID_SERIAL"
+    return 0
+  fi
+
+  case "$ready_count" in
+    0)
+      echo "Connect an authorized device or emulator." >&2
+      report_android_devices "$listing" 'Attached but not ready:'
+      return 1
+      ;;
+    1)
+      printf '%s\n' "$ready_serials"
+      ;;
+    *)
+      echo "More than one device or emulator is attached:" >&2
+      report_android_devices "$listing" 'adb devices -l reports:'
+      echo "Set ANDROID_SERIAL to choose one, for example:" >&2
+      echo "  ANDROID_SERIAL=$(printf '%s\n' "$ready_serials" | awk 'NR == 1') scripts/build.sh --target android --install" >&2
+      return 1
+      ;;
+  esac
+}
+
 build_android() {
   (cd "$ANDROID_DIR" && ./gradlew assembleDebug assembleRelease)
   mkdir -p "$OUT_DIR"
@@ -152,13 +202,17 @@ build_android() {
     echo "--install and --run need adb (Android SDK platform-tools) on PATH." >&2
     exit 1
   fi
+  local serial=''
+  if ((install_requested || run_requested)); then
+    serial="$(android_install_serial)" || exit 1
+  fi
   # The debug build: it is signed with this machine's debug key, so it
   # installs on a device or emulator without any release key.
   if ((install_requested)); then
-    adb install -r "$apk_debug_path"
+    adb -s "$serial" install -r "$apk_debug_path"
   fi
   if ((run_requested)); then
-    adb shell am start -n "$ANDROID_ACTIVITY"
+    adb -s "$serial" shell am start -n "$ANDROID_ACTIVITY"
   fi
 }
 
