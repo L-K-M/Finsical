@@ -507,7 +507,11 @@ with several attached they list them, and `ANDROID_SERIAL` picks one.
 --smoke-test` in a checkout) starts the Linux app on a throwaway
 profile, checks the tank, every window, the messages between them and a
 menu action, and exits 0 when all pass; CI runs it under `xvfb-run`,
-for the Flatpak as `flatpak run dev.finsical.app --smoke-test`. On
+for the Flatpak as `flatpak run dev.finsical.app --smoke-test`.
+`linux/check-webkit-gc.sh` then runs the app's unzip code in the
+installed Flatpak's WebKitGTK with a garbage collection every few
+allocations, which catches the stream-lock deadlock of WebKitGTK 2.52.4
+to 2.54.4 (WebKit bug 330031); CI runs it under `xvfb-run` too. On
 Android, `scripts/android-smoke.sh <debug APK>` installs the app on a
 running emulator or device, opens the tank and Tank Stats, and waits
 for the tank's state to reach the panel; CI runs it on an emulator.
