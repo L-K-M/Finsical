@@ -60,6 +60,17 @@ export function paradeSlot(i: number): { x: number; y: number } {
   return { x: 8 + (i % 9) * 34, y: 160 - Math.floor(i / 9) * 30 };
 }
 
+/** Round outwards so fractional font metrics never soften the
+ * right border or cut into the six pixels of padding on each side. */
+export function welcomeBox(textWidth: number, w: number, h: number) {
+  const width = Math.ceil(textWidth) + 12;
+  return {
+    x: Math.round((w - width) / 2),
+    y: Math.round(h * 0.3) + 40,
+    w: width,
+  };
+}
+
 // ---- pixel art ----------------------------------------------------------
 // Each icon is 16 rows of 16 glyphs, drawn at 2x for a 32 px slot.
 // `.` transparent; other glyphs index PALETTE.
@@ -309,19 +320,19 @@ export function drawBoot(ctx: CanvasRenderingContext2D, phase: BootPhase,
   ctx.textBaseline = "alphabetic";
   const label = "Welcome to Finsical";
   const tw = ctx.measureText(label).width;
-  const bx = Math.round(w / 2 - tw / 2 - 6), by = Math.round(h * 0.3) + 40;
+  const box = welcomeBox(tw, w, h);
   ctx.fillStyle = "#fff";
-  ctx.fillRect(bx, by, tw + 12, 16);
+  ctx.fillRect(box.x, box.y, box.w, 16);
   ctx.strokeStyle = "#1a1a1a";
-  ctx.strokeRect(bx + 0.5, by + 0.5, tw + 11, 15);
+  ctx.strokeRect(box.x + 0.5, box.y + 0.5, box.w - 1, 15);
   ctx.fillStyle = "#1a1a1a";
-  ctx.fillText(label, bx + 6, by + 11);
+  ctx.fillText(label, box.x + 6, box.y + 11);
   for (let i = 0; i < icons.length; i++) {
     const s = paradeSlot(i);
     // Slots are laid out for a 320x200 tank; never paint outside.
     // Rows stack upward — also stop below the welcome box so a tall
     // parade can't scribble over it or clip off the top edge.
-    if (s.x + 32 > w || s.y + 32 > h || s.y < by + 18) break;
+    if (s.x + 32 > w || s.y + 32 > h || s.y < box.y + 18) break;
     ctx.drawImage(iconCanvas(icons[i]!), s.x, s.y);
   }
 }

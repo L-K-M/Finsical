@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BOOT_CAP_MS, BOOT_FADE_MS, BOOT_HOLD_MS, BOWL_ART, bootActive,
-         bootPhase, fadeProgress, PALETTE, paradeSlot, SECTION_ART }
+         bootPhase, fadeProgress, PALETTE, paradeSlot, SECTION_ART,
+         welcomeBox }
   from "./boot.js";
 
 describe("pixel art", () => {
@@ -16,6 +17,20 @@ describe("pixel art", () => {
       }
     }
   });
+});
+
+describe("welcomeBox", () => {
+  // The first width is the 10px fallback font measured in WebKit.
+  it.each([114.0185546875, 114.5, 114])(
+    "centres a %dpx label on the grid without losing padding", tw => {
+      for (const w of [320, 321]) {
+        const box = welcomeBox(tw, w, 200);
+        expect(Number.isInteger(box.x)).toBe(true);
+        expect(box.y).toBe(100);
+        expect(box.w).toBe(Math.ceil(tw) + 12);
+        expect(Math.abs(2 * box.x + box.w - w)).toBeLessThanOrEqual(1);
+      }
+    });
 });
 
 describe("bootPhase", () => {
