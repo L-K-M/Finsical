@@ -1,6 +1,7 @@
 """`finsical --smoke-test`: start the real app on a throwaway profile,
 check that the tank, every client window, the relay between them and a
-menu action work, and quit the normal way. Used by CI under xvfb-run.
+menu action work, that a tank which stops answering is restarted, and
+quit the normal way. Used by CI under xvfb-run.
 
 Import only after app.py has chosen the GDK backend.
 """
@@ -23,6 +24,13 @@ STATS_POLL_MS = 250
 # back). Not just any row: until then #srows holds a "Waiting for the
 # tank" row.
 STATS_ROWS_SCRIPT = "document.querySelector('#srows .smeter') !== null"
+# The tank's hang watchdog, quick enough for a test run: the HANG step
+# waits on it. Still longer than the tank's lease, as logic.HANG_POLICY
+# must be.
+HANG_POLICY = logic.HangPolicy(interval_s=1, timeout_s=6.0)
+# Blocks the tank's main thread for good once the evaluation returns,
+# as a deadlock in WebKit (bug 330031) did.
+HANG_SCRIPT = "setTimeout(() => { for (;;) {} }, 0)"
 
 
 class Step(enum.Enum):
@@ -54,6 +62,11 @@ class Step(enum.Enum):
     )
     MENU_CALL = ("the menu's Pause Simulation reaches the tank and back", 10)
     PICTURE = ("the menu's Take a Picture hands the shell a PNG", 15)
+    HANG = (
+        "a tank that stops answering has its web process ended and comes"
+        " back",
+        30,
+    )
     QUIT = ("quitting saves through the normal quit sequence", 10)
 
     @property
@@ -75,6 +88,11 @@ class SmokeTest(Observer):
         self._hello: set[str] = set()
         self._fold_reported: set[str] = set()
         self._want_paused = True
+        # The boot id of the tank page's latest state, and of the page
+        # the HANG step froze.
+        self._boot: Any = None
+        self._hung_boot: Any = None
+        self._watchdog_fired = False
 
     # -- Observer ------------------------------------------------------------
 
@@ -87,6 +105,7 @@ class SmokeTest(Observer):
         if not isinstance(msg, dict) or msg.get("op") != "state":
             return
         assert self._app is not None
+        self._boot = msg.get("boot")
         if self._step is Step.TANK_STATE:
             self._begin(Step.TANK_TRANSPARENT)
             if not self._tank_transparent():
@@ -105,6 +124,21 @@ class SmokeTest(Observer):
                 return
             self._begin(Step.PICTURE)
             self._app.activate_action("picture", None)
+        elif (
+            self._step is Step.HANG
+            and self._watchdog_fired
+            and self._boot != self._hung_boot
+        ):
+            # A new page posts: the old one was ended and reloaded.
+            self._begin(Step.QUIT)
+            self._app.quit_gracefully()
+
+    def tank_hung(self) -> None:
+        if self._step is Step.HANG:
+            self._watchdog_fired = True
+            return
+        # Nothing else in the run blocks the tank's main thread.
+        self._fail("the tank stopped answering")
 
     def picture_offered(self, name: str, png: bytes) -> bool:
         if self._step is not Step.PICTURE:
@@ -114,8 +148,7 @@ class SmokeTest(Observer):
         if not name.endswith(".png"):
             self._fail(f"the picture's suggested name {name!r} is not .png")
             return True
-        self._begin(Step.QUIT)
-        self._app.quit_gracefully()
+        self._freeze_tank()
         return True  # no save dialog in a test run
 
     def client_posted(
@@ -304,6 +337,17 @@ class SmokeTest(Observer):
             None,
             got,
         )
+
+    def _freeze_tank(self) -> None:
+        self._begin(Step.HANG)
+        self._hung_boot = self._boot
+        assert self._app is not None and self._app.tank is not None
+
+        def done(_value: Any, error: Optional[GLib.Error]) -> None:
+            if error is not None and self._step is Step.HANG:
+                self._fail(f"could not freeze the tank: {error.message}")
+
+        self._app.tank.page.evaluate(HANG_SCRIPT, done)
 
     def _begin_menu_call(self) -> None:
         # The menu's own action, as a click on it runs it.

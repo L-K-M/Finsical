@@ -211,6 +211,7 @@ def _smoke_test(root: logic.WebRoot, version: str, notice_dir: str) -> int:
             config_dir=os.path.join(profile, "config"),
             non_unique=True,
             console_to_stdout=True,
+            hang_policy=smoke.HANG_POLICY,
         )
         status = shell.run(config, test)
     finally:
