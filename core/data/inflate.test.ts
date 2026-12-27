@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { inflateCap, inflateFflate, inflateNative,
          InflateTooLargeError } from "./inflate.js";
 import { ownBytes } from "./bytes.js";
@@ -52,6 +52,30 @@ describe.each(IMPLS)("%s inflate", (_name, impl) => {
     bad[10] = (bad[10] ?? 0) ^ 0xff;
     bad[11] = (bad[11] ?? 0) ^ 0xff;
     await expect(impl(bad, "deflate", 1 << 20)).rejects.toThrow();
+  });
+});
+
+describe("inflateNative", () => {
+  // WebKitGTK 2.52.4 to 2.54.4 can deadlock its web process in a
+  // DecompressionStream reader's releaseLock() (WebKit bug 330031): the
+  // Linux tank froze while restoring add-ons. No way through inflate
+  // may call it: done, over the cap, or corrupt.
+  it("never releases its reader's lock", async () => {
+    const z = await compress(SRC, "deflate-raw");
+    const bad = (await compress(SRC, "deflate")).slice();
+    bad[10] = (bad[10] ?? 0) ^ 0xff;
+    bad[11] = (bad[11] ?? 0) ^ 0xff;
+    const release = vi.spyOn(ReadableStreamDefaultReader.prototype,
+                             "releaseLock");
+    try {
+      expect(await inflateNative(z, "deflate-raw", 1 << 20)).toEqual(SRC);
+      await expect(inflateNative(z, "deflate-raw", 1024))
+        .rejects.toBeInstanceOf(InflateTooLargeError);
+      await expect(inflateNative(bad, "deflate", 1 << 20)).rejects.toThrow();
+      expect(release).not.toHaveBeenCalled();
+    } finally {
+      release.mockRestore();
+    }
   });
 });
 
