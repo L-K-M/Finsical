@@ -472,8 +472,10 @@ try {
     assert.deepEqual(await evalJs("__probe.backdropPixel()", tank), RED);
     // White sky keyed out over the stones.
     assert.deepEqual(await evalJs("__probe.gravelPixels()", tank), [CLEAR, GREEN]);
-    assert.deepEqual((await evalJs("__probe.records()", tank)).map((r) => r.inner),
-                     ["苔", "星砂- star sand"]);
+    // Both downloads run at once, so either can finish first.
+    assert.deepEqual((await evalJs("__probe.records()", tank))
+                       .map((r) => r.inner).sort(),
+                     ["星砂- star sand", "苔"]);
   });
 
   await test("both come back after a reload, offline, from the cache", async () => {

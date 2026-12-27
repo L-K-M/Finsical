@@ -110,6 +110,37 @@ jobs:
           path: out/Finsical-*-linux.*
           if-no-files-found: error
           retention-days: 7
+  # The .rpm repacks the .deb tested above. This job installs it in clean
+  # Fedora and openSUSE containers and loads the bindings app.py imports.
+  linux-rpm:
+    needs: linux-deb
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: finsical-linux
+          path: out
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends rpm
+      - run: scripts/build-rpm.sh out/Finsical-*-linux.deb dist
+      - name: Install it on Fedora and openSUSE
+        run: |
+          scripts/test-rpm.sh dist/finsical-*.rpm python3 -c 'if True:
+            import gi
+            gi.require_version("Gtk", "4.0")
+            gi.require_version("WebKit", "6.0")
+            gi.require_foreign("cairo")
+            from gi.repository import Gtk, WebKit
+          '
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: finsical-rpm
+          path: dist/finsical-*.rpm
+          if-no-files-found: error
+          retention-days: 7
   linux-flatpak:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -139,6 +170,13 @@ jobs:
         env:
           LANG: xx_XX.UTF-8
           FINSICAL_CI_TEXT: Öffentlich
+      # The app's unzip code in the runtime's own WebKitGTK, with a
+      # garbage collection every few allocations: WebKitGTK 2.52.4 to
+      # 2.54.4 deadlock a page that releases a stream reader's lock
+      # while one runs (WebKit bug 330031), which froze the tank while
+      # add-ons loaded. A hang fails the step after 30 s without news.
+      - run: xvfb-run -a dbus-run-session -- linux/check-webkit-gc.sh
+        timeout-minutes: 12
       # The installed bundle's files: About names /app/share/doc/finsical
       # (logic.find_notice_dir); the manifest also copies the notices to
       # Flatpak's own /app/share/licenses/dev.finsical.app.
@@ -166,12 +204,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '17'
       # Also validates the checked-in Gradle wrapper jar's checksum.
-      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - run: npm ci
       # The release APK stays unsigned here; only the Release workflow
       # has the signing key.
