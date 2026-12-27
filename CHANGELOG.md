@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 - 2026-12-27
 
 - Linux releases include an `.rpm` for Fedora and openSUSE. It is the
   .deb's app with the dependencies under their names there.
@@ -81,6 +81,8 @@
   .azpack bundles whose backdrop or gravel the tank shows.
   `tools/fetch.py --archive` takes single files from an archive through
   archive.org's archive view, which reaches the 7z's Mac scenery.
+## 0.9.0 and earlier
+
 - Preferences settings start at the top of each pane. Tank Stats opens
   30 pixels shorter, with its tabs, care hints and controls still visible.
 - A fish from an add-on that holds several packs now keeps its own
