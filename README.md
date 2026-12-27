@@ -54,38 +54,39 @@ macOS remembers your choice; later launches open normally.
 
 ### Linux
 
-Finsical for Linux comes in three downloads. They are the same app;
+Finsical for Linux comes in four downloads. They are the same app;
 pick the one that suits your system:
 
 | Download | Use it on | Install with |
 | --- | --- | --- |
 | `Finsical-<version>-linux.flatpak` | Any distribution with Flatpak: Fedora, openSUSE, Arch, and Debian or Ubuntu releases too old for the .deb | Discover, GNOME Software, or `flatpak install` |
 | `Finsical-<version>-linux.deb` | Debian 13, Ubuntu 24.04 or later, and distributions based on them (Linux Mint 22, KDE neon, Pop!_OS 24.04) | apt |
+| `Finsical-<version>-linux.rpm` | Fedora and openSUSE Tumbleweed | dnf or zypper |
 | `Finsical-<version>-linux.tar.gz` | Other distributions, without Flatpak, if you install GTK and WebKitGTK yourself | unpacking it |
 
 **Which one?**
 
 - **The Flatpak** runs on almost any distribution and brings its own
-  GTK and WebKitGTK, so it is the one to use unless you are on Debian
-  or Ubuntu. It runs sandboxed. Unless another Flatpak app already
+  GTK and WebKitGTK, so it is the one to use unless you are on Debian,
+  Ubuntu, Fedora or openSUSE. It runs sandboxed. Unless another Flatpak app already
   uses it, its first install also downloads the GNOME runtime from
   Flathub, about 1 GB once installed, which later Flatpak apps share. On a Wayland desktop it is a native Wayland window, so Float
   Above Other Windows and Show on All Desktops are unavailable and the
   desktop decides where the tank opens.
-- **The .deb** is the smaller download on Debian and Ubuntu, and uses
+- **The .deb and the .rpm** are the smaller downloads, and use
   the system's GTK and WebKitGTK, which your system updates keep
-  patched. On a Wayland desktop it runs through XWayland, so the tank
+  patched. On a Wayland desktop they run through XWayland, so the tank
   can float above other windows, show on every desktop and reopen where
   you left it.
-- **The tarball** is for distributions with neither dpkg nor Flatpak,
+- **The tarball** is for distributions with neither dpkg, rpm nor Flatpak,
   or for running Finsical without installing anything system-wide.
 
 A KDE or GNOME store can't open the .deb on a distribution that isn't
 Debian-based (it stays on "Loading…" in Discover on Fedora): use the
-Flatpak there.
+.rpm or the Flatpak there.
 
-The Flatpak and the .deb keep separate tanks (see [Your data](#your-data)),
-so switching from one to the other starts a new tank.
+The Flatpak keeps its own tank (see [Your data](#your-data)), so switching
+between it and another download starts a new tank.
 
 #### Flatpak
 
@@ -126,6 +127,17 @@ that only lets Finsical create the user namespaces WebKitGTK's sandbox
 needs, as Ubuntu's own profiles do for Epiphany and Geary; it restricts
 nothing. Importing AIFF and M4A sounds needs `gstreamer1.0-plugins-bad`, which
 apt installs with Finsical unless you turned off recommended packages.
+
+#### Fedora and openSUSE
+
+Download `Finsical-<version>-linux.rpm` from the
+[latest release](https://github.com/L-K-M/Finsical/releases/latest) and
+install it, which also installs GTK and WebKitGTK:
+
+```sh
+sudo dnf install ./Finsical-<version>-linux.rpm                           # Fedora
+sudo zypper install --allow-unsigned-rpm ./Finsical-<version>-linux.rpm   # openSUSE
+```
 
 #### Tarball
 
@@ -479,6 +491,12 @@ on (`python3-gi`, `python3-gi-cairo`, `gir1.2-gtk-4.0`,
 `linux/build-tarball.sh` builds `out/Finsical-<version>-linux.tar.gz`,
 the prefix-shaped portable tree the release also ships; it renders the
 icons the same way, so it needs PyGObject and GdkPixbuf too.
+
+**Linux rpm:** `scripts/build-rpm.sh out/Finsical-<version>-linux.deb dist`
+repacks a finished .deb for Fedora and openSUSE (needs `dpkg-deb` and
+`rpmbuild`). `rpm/finsical.spec` lists its files, so a file added to the
+.deb fails the build until the spec names it. With Docker,
+`scripts/test-rpm.sh <rpm>` installs it in clean containers of both.
 
 **Linux Flatpak:** `linux/build-flatpak.sh` builds
 `out/Finsical-<version>-linux.flatpak` from the tarball's tree on the

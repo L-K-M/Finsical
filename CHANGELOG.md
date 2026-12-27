@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Linux releases include an `.rpm` for Fedora and openSUSE. It is the
+  .deb's app with the dependencies under their names there.
 - A tank from **Import Add-ons** (or a `.azn` file dropped on the tank)
   now brings its plants and accessories, each where the tank's author
   placed it, next to the decor you already have. They arrange and save
