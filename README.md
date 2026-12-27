@@ -523,8 +523,9 @@ with several attached they list them, and `ANDROID_SERIAL` picks one.
 
 **Smoke tests:** `finsical --smoke-test` (or `linux/finsical
 --smoke-test` in a checkout) starts the Linux app on a throwaway
-profile, checks the tank, every window, the messages between them and a
-menu action, and exits 0 when all pass; CI runs it under `xvfb-run`,
+profile, checks the tank, every window, the messages between them, a
+menu action and the restart of a tank that stops answering, and exits 0
+when all pass; CI runs it under `xvfb-run`,
 for the Flatpak as `flatpak run dev.finsical.app --smoke-test`.
 `linux/check-webkit-gc.sh` then runs the app's unzip code in the
 installed Flatpak's WebKitGTK with a garbage collection every few
