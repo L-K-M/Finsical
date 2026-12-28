@@ -67,6 +67,7 @@ class Step(enum.Enum):
         " back",
         30,
     )
+    RECOVERED = ("the reloaded tank answers with its save bridge ready", 10)
     QUIT = ("quitting saves through the normal quit sequence", 10)
 
     @property
@@ -129,7 +130,25 @@ class SmokeTest(Observer):
             and self._watchdog_fired
             and self._boot != self._hung_boot
         ):
-            # A new page posts: the old one was ended and reloaded.
+            # main.ts posts the first state before installing window.finsical.
+            # Let the reloaded page finish that script and answer an evaluation
+            # before we hide the windows and start the normal quit deadline.
+            self._begin(Step.RECOVERED)
+            assert self._app.tank is not None
+            self._app.tank.page.evaluate(
+                "typeof window.finsical?.save === 'function'",
+                self._check_recovered,
+            )
+
+    def _check_recovered(self, value: Any, error: Optional[GLib.Error]) -> None:
+        if self._step is not Step.RECOVERED or self.failure is not None:
+            return
+        if error is not None:
+            self._fail(f"checking the reloaded tank failed: {error.message}")
+        elif value is None or not value.is_boolean() or not value.to_boolean():
+            self._fail("the reloaded tank has no save function")
+        else:
+            assert self._app is not None
             self._begin(Step.QUIT)
             self._app.quit_gracefully()
 
