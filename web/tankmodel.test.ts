@@ -223,6 +223,28 @@ describe("restoredFish", () => {
     expect(out.name).toBe("Robert");
   });
 
+  it("only warns again after a restored fish recovers and relapses", () => {
+    const size = { width: 320, height: 200 };
+    const original = new Sim(size, 3);
+    const f = original.addFish({ x: 40, y: 90 });
+    original.advanceLife(1);
+    f.life!.sick = { disease: 0, amount: 20 };
+    original.advanceLife(1);
+    expect(original.events.filter((e) => e.type === "sick")).toHaveLength(1);
+
+    const sim = new Sim(size, 4);
+    const restored = sim.addFish(restoredFish(structuredClone(savedFish(f)) as Rec));
+    sim.advanceLife(1);
+    expect(restored.life!.sick).toMatchObject({ disease: 0, amount: 20 });
+    expect(sim.events.filter((e) => e.type === "sick")).toHaveLength(0);
+
+    restored.life!.sick = null;
+    sim.advanceLife(1);
+    restored.life!.sick = { disease: 0, amount: 20 };
+    sim.advanceLife(1);
+    expect(sim.events.filter((e) => e.type === "sick")).toHaveLength(1);
+  });
+
   it("finds a dead fish on the bottom", () => {
     const life = newLife(() => 0.5, DEFAULT_CARE, 10);
     life.dead = { cause: 10, at: 0 };
