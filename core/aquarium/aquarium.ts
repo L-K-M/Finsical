@@ -434,7 +434,7 @@ export class Aquarium {
       water: { ...this.water }, target: this.heater.target,
       dirt: this.filter.dirt, food: this.food, waste: this.waste,
       doses: this.doses.map((d) => ({ ...d })), speed: this.speed,
-      minutes: this.minutes, clocks: { ...this.clocks },
+      minutes: this.minutes, carry: this.carry, clocks: { ...this.clocks },
     };
   }
 
@@ -452,6 +452,8 @@ export class Aquarium {
     a.waste = num(o.waste, 0, 1e6, 0);
     a.setSpeed(num(o.speed, 0, MAX_SPEED, 1));
     a.minutes = num(o.minutes, 0, Number.MAX_SAFE_INTEGER, 0);
+    if (typeof o.carry === "number" && o.carry >= 0 && o.carry < 1)
+      a.carry = o.carry;
     const c = (o.clocks ?? {}) as Partial<Record<string, unknown>>;
     for (const k of ["filter", "food", "waste"] as const)
       a.clocks[k] = num(c[k], 0, 1e6, 0);
@@ -477,5 +479,7 @@ export interface SavedAquarium {
   doses: Dose[];
   speed: number;
   minutes: number;
+  /** Fraction of the next simulated minute. Absent from older saves. */
+  carry?: number;
   clocks: { filter: number; food: number; waste: number };
 }

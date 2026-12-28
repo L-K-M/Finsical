@@ -446,6 +446,30 @@ describe("time", () => {
     expect(r.life.age - DEFAULT_CARE.adultAge).toBeLessThanOrEqual(lived);
   });
 
+  it("keeps partial minutes across saves, pauses and speed changes", () => {
+    let split = new Aquarium(makeRng(14));
+    const continuous = new Aquarium(makeRng(14));
+    for (const speed of [1, 0, 0.5, 2.5]) {
+      for (const a of [split, continuous]) {
+        a.setSpeed(speed);
+        a.advance(30, []);
+      }
+      split = Aquarium.fromJSON(JSON.parse(JSON.stringify(split)), makeRng(14));
+    }
+    expect(continuous.minutes).toBe(2);
+    expect(split.minutes).toBe(continuous.minutes);
+  });
+
+  it("starts at a minute boundary for older saves and invalid fractions", () => {
+    for (const carry of [undefined, -1, 1, 1.25, NaN, Infinity, "0.75"]) {
+      const a = Aquarium.fromJSON({ minutes: 12, carry }, makeRng(14));
+      a.advanceMinutes(0.5, []);
+      expect(a.minutes).toBe(12);
+      a.advanceMinutes(0.5, []);
+      expect(a.minutes).toBe(13);
+    }
+  });
+
   it("survives a save and restore", () => {
     const a = new Aquarium(makeRng(14));
     a.water.nitrate = 123;
