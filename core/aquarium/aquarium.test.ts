@@ -338,6 +338,21 @@ describe("review round 1", () => {
       expect(vitalityAt(99, age, DEFAULT_CARE)).toBeLessThanOrEqual(99);
   });
 
+  it("uses the original breathing rate for each tank volume", () => {
+    for (const litres of [50, 100, 200]) {
+      const rand = makeRng(31);
+      const a = new Aquarium(rand, tapWater(litres, 26.5, true));
+      a.filter.power = 0;
+      const r = resident(1, rand);
+      const before = a.water.o2;
+      a.advanceMinutes(1, [r]);
+
+      // docs/ORIGINAL-SIM.md specifies a volume divisor for oxygen uptake.
+      const uptake = (26.5 * 0.0076 + 0.00496) / 60 * r.weight * 0.096 / litres;
+      expect(before - a.water.o2).toBeCloseTo(uptake, 9);
+    }
+  });
+
   it("suffocation kills during catch-up as it would live", () => {
     const a = new Aquarium(makeRng(31));
     const r = resident(1, makeRng(31));
