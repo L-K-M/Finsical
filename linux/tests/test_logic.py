@@ -567,6 +567,143 @@ class TestGeometry(unittest.TestCase):
         )
 
 
+class TestClientOpenPosition(unittest.TestCase):
+    """Where a client window maps on X11: its saved position only while a
+    patch of at least TANK_GRAB_MIN of it still lands on some work area
+    (a frame saved under a panel or on an unplugged display would restore
+    where nobody can grab it), else beside the tank."""
+
+    # 1920x1080 monitor with a 40 px bottom panel: the work area stops at
+    # y=1040, the monitor rect does not.
+    MONITOR = Rect(0, 0, 1920, 1080)
+    AREA = Rect(0, 0, 1920, 1040)
+    AREAS = [AREA]
+    TANK = Rect(100, 100, 310, 400)
+    SIZE = Size(380, 330)
+
+    _UNSET = object()
+
+    def pos(self, saved, areas=None, tank_area=_UNSET):
+        return logic.client_open_position(
+            saved,
+            self.SIZE,
+            self.AREAS if areas is None else areas,
+            self.TANK,
+            self.AREA if tank_area is self._UNSET else tank_area,
+        )
+
+    def test_saved_position_on_a_work_area_is_restored(self):
+        saved = logic.SavedFrame(380, 330, 600, 200)
+        self.assertEqual(self.pos(saved), (600, 200))
+
+    def test_title_bar_above_a_bottom_panel_still_restores(self):
+        # The title bar (top 23 px, y 1000..1023) lies fully inside the
+        # work area (ends at 1040), so the window can be dragged even
+        # though its lower half sits under the panel.
+        saved = logic.SavedFrame(380, 330, 1500, 1000)
+        self.assertEqual(self.pos(saved), (1500, 1000))
+
+    def test_title_bar_under_a_top_panel_goes_beside_the_tank(self):
+        # A 40 px panel at the top: the work area starts at y=40. The
+        # window's lower half is on screen but its title bar is covered —
+        # a client window moves only by its title bar, so it must not
+        # restore where it cannot be grabbed.
+        top_panel_areas = [Rect(0, 40, 1920, 1000)]
+        saved = logic.SavedFrame(380, 330, 600, 20)
+        self.assertEqual(self.pos(saved, areas=top_panel_areas), (422, 100))
+
+    def test_folded_window_with_its_title_bar_on_screen_is_restored(self):
+        # Folded, a client window is only its title bar (23 px tall —
+        # below the tank's 44 px): the strip rule still restores it.
+        saved = logic.SavedFrame(380, 23, 600, 200)
+        self.assertEqual(self.pos(saved), (600, 200))
+
+    def test_a_sliver_of_work_area_goes_beside_the_tank(self):
+        # 20 px wide overlap with the work area: below the 64 px minimum.
+        saved = logic.SavedFrame(380, 330, 1900, 200)
+        self.assertEqual(self.pos(saved), (422, 100))
+
+    def test_exactly_the_grab_minimum_is_restored(self):
+        saved = logic.SavedFrame(380, 330, 1856, 996)
+        self.assertEqual(self.pos(saved), (1856, 996))
+
+    def test_a_display_since_unplugged_goes_beside_the_tank(self):
+        # Saved on a second monitor at x=2000; only the first is attached.
+        saved = logic.SavedFrame(380, 330, 2000, 100)
+        self.assertEqual(self.pos(saved), (422, 100))
+
+    def test_saved_size_without_a_position_goes_beside_the_tank(self):
+        self.assertEqual(self.pos(logic.SavedFrame(380, 330)), (422, 100))
+
+    def test_no_saved_frame_goes_beside_the_tank(self):
+        self.assertEqual(self.pos(None), (422, 100))
+
+    def test_beside_the_tank_flips_left_when_the_right_does_not_fit(self):
+        tank = Rect(1500, 100, 310, 400)
+        self.assertEqual(
+            logic.client_open_position(
+                None, self.SIZE, self.AREAS, tank, self.AREA
+            ),
+            (1108, 100),
+        )
+
+    def test_no_work_area_and_no_saved_position_is_none(self):
+        self.assertIsNone(self.pos(None, tank_area=None))
+
+
+class TestClientGrabbable(unittest.TestCase):
+    """A client window moves only by its title bar (the page posts
+    dragWindow from a titlebar pointerdown), so the grab rule asks for a
+    piece of the title-bar strip, not of the window — and a folded window
+    (23 px tall, below the tank's 44 px) is its own title bar."""
+
+    AREA = Rect(0, 0, 1920, 1040)
+
+    def test_title_bar_fully_on_a_work_area_is_grabbable(self):
+        self.assertTrue(
+            logic.client_grabbable_on_any(Rect(600, 200, 380, 330), [self.AREA])
+        )
+
+    def test_lower_half_under_a_panel_with_title_bar_visible(self):
+        # Title bar y 1000..1023 is inside the work area (ends 1040).
+        self.assertTrue(
+            logic.client_grabbable_on_any(Rect(1500, 1000, 380, 330), [self.AREA])
+        )
+
+    def test_title_bar_under_a_top_panel_is_not_grabbable(self):
+        # 40 px top panel: only 3 px of the 23 px strip stay visible.
+        top = Rect(0, 40, 1920, 1000)
+        self.assertFalse(
+            logic.client_grabbable_on_any(Rect(600, 20, 380, 330), [top])
+        )
+        self.assertFalse(
+            logic.client_grabbable_on_any(Rect(600, 30, 380, 330), [top])
+        )
+
+    def test_folded_window_is_its_own_title_bar(self):
+        # 23 px tall: the strip is the whole window; on a work area it
+        # is grabbable (the old whole-frame 64x44 rule rejected it).
+        self.assertTrue(
+            logic.client_grabbable_on_any(Rect(600, 200, 380, 23), [self.AREA])
+        )
+        self.assertFalse(
+            logic.client_grabbable_on_any(Rect(600, -30, 380, 23), [self.AREA])
+        )
+
+    def test_title_bar_needs_64_px_of_width(self):
+        self.assertTrue(
+            logic.client_grabbable_on_any(Rect(1856, 200, 380, 330), [self.AREA])
+        )
+        self.assertFalse(
+            logic.client_grabbable_on_any(Rect(1857, 200, 380, 330), [self.AREA])
+        )
+
+    def test_off_every_work_area_is_not_grabbable(self):
+        self.assertFalse(
+            logic.client_grabbable_on_any(Rect(2000, 100, 521, 381), [self.AREA])
+        )
+
+
 class TestClientWindowState(unittest.TestCase):
     FRAME = Rect(100, 50, 521, 381)
 

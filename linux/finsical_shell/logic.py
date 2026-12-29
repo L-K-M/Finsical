@@ -322,6 +322,25 @@ def grabbable_on_any(frame: Rect, areas: list[Rect]) -> bool:
     return False
 
 
+def client_grabbable_on_any(frame: Rect, areas: list[Rect]) -> bool:
+    """True when some work area shows a piece of the client window's
+    title bar: the strip across the top of `frame`, SHADED_HEIGHT tall
+    (a folded window is only that strip). A client window moves only by
+    its title bar — the page posts dragWindow from a titlebar
+    pointerdown, nowhere else — so a patch of the window below the bar
+    cannot be grabbed, and the tank's whole-frame 64x44 rule does not
+    apply (it would also reject a folded window, 23 px < 44). The strip
+    must lie fully within a work area, by at least TANK_GRAB_MIN wide."""
+    bar_h = min(SHADED_HEIGHT, frame.h)
+    strip = Rect(frame.x, frame.y, frame.w, bar_h)
+    for a in areas:
+        w = min(strip.x + strip.w, a.x + a.w) - max(strip.x, a.x)
+        h = min(strip.y + strip.h, a.y + a.h) - max(strip.y, a.y)
+        if w >= TANK_GRAB_MIN.w and h >= bar_h:
+            return True
+    return False
+
+
 def clamp_to_visible(frame: Rect, area: Rect) -> Rect:
     """`frame` moved (not resized) into the work area; a frame larger
     than the area pins to its top-left (macOS clampToVisible). A case
@@ -463,6 +482,28 @@ def beside_tank(
     x = max(work_area.x, min(x, right - size.w))
     y = max(work_area.y, min(tank.y, work_area.y + work_area.h - size.h))
     return x, y
+
+
+def client_open_position(
+    saved: Optional["SavedFrame"],
+    size: Size,
+    areas: list[Rect],
+    tank: Rect,
+    tank_area: Optional[Rect],
+    gap: int = CLIENT_GAP,
+) -> Optional[tuple[int, int]]:
+    """Where a client window maps (X11): its saved position when its
+    title bar still lands on some work area (client_grabbable_on_any) —
+    a frame saved under a panel or on a display since unplugged would
+    otherwise restore where nobody can grab it — else beside the tank.
+    None when there is no work area to place it in."""
+    if saved is not None and saved.x is not None and saved.y is not None:
+        frame = Rect(saved.x, saved.y, size.w, size.h)
+        if client_grabbable_on_any(frame, areas):
+            return (frame.x, frame.y)
+    if tank_area is None:
+        return None
+    return beside_tank(tank, size, tank_area, gap)
 
 
 # ---------------------------------------------------------------------------
