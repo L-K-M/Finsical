@@ -96,6 +96,12 @@ export class Aquarium {
   private rand: () => number;
   private carry = 0;
   private clocks = { filter: 0, food: 0, waste: 0 };
+  /** The simulated minute events fired now are stamped with: the start
+   * of the visit in progress, so a death inside a catch-up chunk is not
+   * stamped at the chunk's end (which made syncLife read it as "just
+   * died" and float the corpse up instead of finding it sunk). Between
+   * visits — host calls like changeWater — it is the current minute. */
+  private eventAt = 0;
 
   constructor(rand: () => number, water?: Water) {
     this.rand = rand;
@@ -128,10 +134,13 @@ export class Aquarium {
       this.carry -= 1;
       this.visit(1, fish, false);
     }
+    // Outside a visit, events stamp the current minute.
+    this.eventAt = this.minutes;
   }
 
   /** One pass over every routine, `m` more minutes accumulated. */
   private visit(m: number, fish: readonly Resident[], catchUp: boolean): void {
+    this.eventAt = this.minutes;
     this.minutes += m;
     const w = this.water;
     // Chlorine gasses off: 1.1 mg/L over 4 days lit, 7 dark.
@@ -337,7 +346,7 @@ export class Aquarium {
       care: r.care, rand: this.rand, weight: r.weight,
       events: {
         died: (cause) => {
-          if (r.life.dead) r.life.dead.at = this.minutes;
+          if (r.life.dead) r.life.dead.at = this.eventAt;
           this.events.push({ kind: "died", fish: r.id, cause });
         },
         sick: (disease) => this.events.push({ kind: "sick", fish: r.id, disease }),
@@ -464,6 +473,7 @@ export class Aquarium {
           dose.clock = num(x.clock, 0, MAX_DOSE_CLOCK, 0);
         }
       }
+    a.eventAt = a.minutes;
     return a;
   }
 }
