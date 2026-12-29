@@ -146,6 +146,24 @@ export function gravelKey(img: IndexedImage): number {
   return white < 0 ? 0 : white;
 }
 
+/** The most rows of tank a gravel strip may cover: the sim's floor
+ * stays at BOTTOM_PAD regardless, and a tall strip painted deeper
+ * would put fish visibly under the gravel. The original format's Grvl
+ * record (front-face height h, floor depth span s) is detected but not
+ * applied — the depth band it describes (h + s tall) does not fit the
+ * rows this cap shows, so honouring it would mean lifting the cap and
+ * standing fish and decor under the gravel, an owner decision
+ * (FOLLOW-UPS.md). */
+export const GRAVEL_MAX_H = 20;
+
+/** The height a gravel strip draws at: its aspect-fit height at tank
+ * width, capped at GRAVEL_MAX_H, at least one row. */
+export function gravelStripHeight(srcW: number, srcH: number,
+                                  tankW: number): number {
+  return Math.min(GRAVEL_MAX_H,
+                  Math.max(1, Math.round(srcH * tankW / srcW)));
+}
+
 /** The backdrop rule: a gravel strip never serves as one, and a scene
  * must have each dim at least half the tank's (which also bounds the
  * area to a quarter) — anything smaller is an icon or decor art.
