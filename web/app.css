@@ -106,6 +106,25 @@ body.crt canvas#crt {
 }
 body.crt canvas#tank { opacity: 0; }
 
+/* Keyboard focus on the glass: index.html gives canvas#tank its
+   tabindex, and these rings show where the Tab key put it — Osmium's
+   accent and weight (osmium.css). On the plain glass the ring frames
+   the picture itself, just inside the canvas edge, where the bezel
+   cannot cover it; with the tube on, #tank is transparent, so the
+   ring moves to the aperture and paints over #crt. The browser's own
+   outline is suppressed so exactly one ring shows per mode. */
+canvas#tank:focus-visible { outline: 2px solid #6666cc; outline-offset: -3px; }
+canvas#tank:focus:not(:focus-visible) { outline: none; }
+body.crt canvas#tank:focus-visible { outline: none; }
+body.crt #screen:has(#tank:focus-visible)::before {
+  content: ""; position: absolute; inset: 3px; z-index: 4;
+  border: 2px solid #6666cc; pointer-events: none;
+}
+@media (forced-colors: active) {
+  canvas#tank:focus-visible { outline-color: Highlight; }
+  body.crt #screen:has(#tank:focus-visible)::before { border-color: Highlight; }
+}
+
 /* ---- browser menu bar (web/menubar.ts) ---------------------------------
    The browser tank page is the whole desktop, so it gets the desktop's
    menu bar: Platinum bar, pull-downs, a clock in the corner. Sits
