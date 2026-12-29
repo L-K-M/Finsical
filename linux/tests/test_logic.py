@@ -1228,6 +1228,116 @@ class TestTankExport(unittest.TestCase):
             finally:
                 os.chmod(d, 0o755)
 
+    def test_an_unreadable_old_file_is_never_opened_for_writing(self):
+        # An old file that exists but cannot be read is NOT "no old file":
+        # only FileNotFoundError means that. Any other read error must
+        # raise before the file is opened, so the direct write can never
+        # empty an old file it could not read.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "tank.fins")
+            with open(path, "wb") as f:
+                f.write(b"the whole old tank")
+            os.chmod(path, 0o200)  # write-only: the read fails
+            real_open = builtins.open
+
+            class FailWrite:
+                def __init__(self, f):
+                    self._f = f
+
+                def write(self, b):
+                    raise OSError(28, "No space left on device")
+
+                def __getattr__(self, name):
+                    return getattr(self._f, name)
+
+            def fake_open(p, mode="r", *a, **k):
+                f = real_open(p, mode, *a, **k)
+                if mode == "wb":
+                    return FailWrite(f)
+                return f
+
+            try:
+                with mock.patch("builtins.open", fake_open):
+                    with self.assertRaises(OSError) as cm:
+                        logic._write_file_direct(path, b"new", 0o644)
+                # The read error itself is reported, not a "restored" one.
+                self.assertNotIn("restored", str(cm.exception))
+                os.chmod(path, 0o600)
+                with real_open(path, "rb") as f:
+                    self.assertEqual(f.read(), b"the whole old tank")
+            finally:
+                os.chmod(path, 0o600)
+
+    def test_a_failed_write_with_no_old_file_leaves_no_file_behind(self):
+        # No old file and the write fails: the current code leaves an
+        # empty file and says "restored". The truth: there was no previous
+        # file, and the new one is removed.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "tank.fins")
+            real_open = builtins.open
+
+            class FailWrite:
+                def __init__(self, f):
+                    self._f = f
+
+                def write(self, b):
+                    raise OSError(28, "No space left on device")
+
+                def __getattr__(self, name):
+                    return getattr(self._f, name)
+
+            def fake_open(p, mode="r", *a, **k):
+                f = real_open(p, mode, *a, **k)
+                if mode == "wb":
+                    return FailWrite(f)
+                return f
+
+            with mock.patch("builtins.open", fake_open):
+                with self.assertRaises(OSError) as cm:
+                    logic._write_file_direct(path, b"new tank", 0o644)
+            msg = str(cm.exception)
+            self.assertIn("no previous file", msg)
+            self.assertNotIn("restored", msg)
+            self.assertFalse(os.path.exists(path))
+
+    def test_direct_write_truncates_before_the_first_byte(self):
+        # A shorter export written in place and a process death before the
+        # truncate must not leave new data with the tail of the old file.
+        # Truncating to the new length BEFORE writing makes that
+        # impossible: right after open, the file is already len(data) long.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "tank.fins")
+            with open(path, "wb") as f:
+                f.write(b"x" * 100)
+            os.chmod(path, 0o666)
+            os.chmod(d, 0o555)  # the atomic temp file is refused
+            real_open = builtins.open
+            sizes_after_open = []
+
+            class Spy:
+                def __init__(self, f):
+                    self._f = f
+                    sizes_after_open.append(os.fstat(f.fileno()).st_size)
+
+                def __getattr__(self, name):
+                    return getattr(self._f, name)
+
+            def fake_open(p, mode="r", *a, **k):
+                f = real_open(p, mode, *a, **k)
+                if mode == "r+b":
+                    return Spy(f)
+                return f
+
+            try:
+                with mock.patch("builtins.open", fake_open):
+                    logic.write_file_atomic_or_direct(path, b"new", 0o644)
+                # After open, before any write: already the new length.
+                self.assertEqual(sizes_after_open, [3])
+                with real_open(path, "rb") as f:
+                    self.assertEqual(f.read(), b"new")
+            finally:
+                os.chmod(d, 0o755)
+
     def test_autofeed_is_in_both_menus_the_status_and_the_bridge(self):
         actions = [e and e.action for e in logic.APP_MENU]
         self.assertEqual(actions[actions.index("feed") + 1], "autofeed")

@@ -730,34 +730,51 @@ def write_file_atomic(path: str, data: bytes, mode: int = 0o600) -> None:
 def _write_file_direct(path: str, data: bytes, mode: int) -> None:
     """The direct write, used when the atomic temporary file is refused
     (the Flatpak's document portal grants the chosen file itself, not its
-    directory). The file is opened without truncating, the write is
-    flushed, fsynced and its length compared, and a write that stops
-    halfway puts the old content back — no half file remains under the
-    final name. Raises OSError when the write fails (the message says
-    whether the old content was restored) or when the restore fails."""
+    directory). Only FileNotFoundError while reading counts as "no old
+    file"; any other read error raises before the file is opened for
+    writing, so an old file that cannot be read is never emptied. When
+    an old file exists it is truncated to the new length before it is
+    opened, so the file is never longer than the new data while the new
+    data is written: a process killed mid-write leaves at most a short
+    file of old or new bytes, never new data with the tail of the old.
+    A write that fails and is caught puts the old content back (verified
+    by length before "restored" is said) or, when there was no old file,
+    removes the new one and says so. Raises OSError when the write fails
+    or the restore fails; the message says which of the two happened."""
     try:
         with open(path, "rb") as f:
             old: Optional[bytes] = f.read()
-    except OSError:
+    except FileNotFoundError:
         old = None  # no old file: nothing to preserve
+    if old is not None:
+        os.truncate(path, len(data))
     f = open(path, "r+b" if old is not None else "wb")
     try:
         f.write(data)
-        f.truncate(len(data))
         f.flush()
         os.fsync(f.fileno())
         size = os.fstat(f.fileno()).st_size
         if size != len(data):
             raise OSError(f"short write: {size} of {len(data)} bytes")
     except BaseException as e:
+        if old is None:
+            f.close()
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            raise OSError(
+                f"could not write {path} ({e}); there was no previous file"
+                " and the new one was removed"
+            ) from e
         restored = False
         try:
             f.seek(0)
-            f.write(old if old is not None else b"")
-            f.truncate(len(old) if old is not None else 0)
+            f.write(old)
+            f.truncate(len(old))
             f.flush()
             os.fsync(f.fileno())
-            restored = True
+            restored = os.fstat(f.fileno()).st_size == len(old)
         except OSError:
             pass
         f.close()
