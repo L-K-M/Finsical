@@ -541,6 +541,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
                 savePicturePng(png, suggestedName: name)
                 return
             }
+            // The crash page's Export button. The shell reads the save
+            // itself — the crashed page cannot be trusted to run — then
+            // offers a real save panel.
+            if body["op"] as? String == "exportSavedTank",
+               message.webView === webView {
+                exportSavedTank()
+                return
+            }
             // Tank state carries the Tank menu's live toggles and the
             // machine's viewBox aspect. Falls through: clients still
             // need the push.
@@ -691,6 +699,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
             do { try data.write(to: url, options: .atomic) }
             catch {
                 NSLog("Finsical: Take a Picture save failed: "
+                      + "\(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// The crash page's "Export the last saved tank": read the save from
+    /// localStorage (the page now showing is the shell-served crash page,
+    /// which is trustworthy enough to answer this one call) and offer it
+    /// as a .fins file.
+    private func exportSavedTank() {
+        guard let webView else {
+            NSLog("Finsical: exportSavedTank skipped — webView unavailable")
+            return
+        }
+        webView.evaluateJavaScript(
+            "localStorage.getItem('finsical:tank')") { result, error in
+            if let error {
+                NSLog("Finsical: exportSavedTank read failed: "
+                      + "\(error.localizedDescription)")
+                return
+            }
+            guard let json = result as? String else {
+                NSLog("Finsical: no saved tank to export")
+                return
+            }
+            self.saveTankFile(json)
+        }
+    }
+
+    /// A saved tank as a .fins file via a real save panel. The write is
+    /// atomic, so a failed write leaves no partial file.
+    private func saveTankFile(_ json: String) {
+        guard !picturePanelOpen else {
+            NSLog("Finsical: saveTankFile dropped — a save panel is open")
+            return
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "finsical-tank.fins"
+        panel.canCreateDirectories = true
+        picturePanelOpen = true
+        panel.begin { [self] response in
+            picturePanelOpen = false
+            guard response == .OK, let url = panel.url else { return }
+            do { try Data(json.utf8).write(to: url, options: .atomic) }
+            catch {
+                NSLog("Finsical: saved-tank export failed: "
                       + "\(error.localizedDescription)")
             }
         }
@@ -1003,7 +1057,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         recentWebCrashes[key] = crashes
         NSLog("Finsical: WebContent process terminated "
               + "(\(crashes.count) in the last minute)")
-        guard crashes.count <= Self.crashRetryLimit else { return }
+        guard crashes.count <= Self.crashRetryLimit else {
+            // Past the cap the tank window would stay blank; show the
+            // crash page instead — a plain sentence, Try Again, and
+            // Export the last saved tank (which needs no tank page).
+            if webView === self.webView {
+                webView.load(URLRequest(url: page("crashed.html")))
+            }
+            return
+        }
         // A beat of delay — reloading synchronously inside the
         // termination callback can wedge the fresh process.
         DispatchQueue.main.asyncAfter(deadline: .now()

@@ -724,8 +724,20 @@ public final class MainActivity extends Activity {
         }
         destroyWebViews();
         if (!RENDERER_RESTARTS.allowRestart(SystemClock.elapsedRealtime())) {
-            Log.e(LOG_TAG, "The WebView renderer keeps failing; not restarting");
-            showProblem(getString(R.string.renderer_keeps_failing));
+            // Past the cap the window would stay blank: show the crash
+            // page instead — a plain sentence, Try Again (a manual retry
+            // with a fresh limiter window) and Export the last saved tank
+            // (the page is on the app origin, so it shares the save's
+            // localStorage and the blob download reaches the save picker
+            // like Take a Picture's).
+            Log.e(LOG_TAG, "The WebView renderer keeps failing; showing the crash page");
+            RENDERER_RESTARTS.reset();
+            tank = newWebView(Role.TANK);
+            tank.addJavascriptInterface(new PageBridge(), BlobDownload.INTERFACE_NAME);
+            root.addView(tank, matchParent());
+            tank.loadUrl(AppOrigin.CRASHED_URL);
+            tank.requestFocus();
+            restarting = false;
             return;
         }
         recreate();

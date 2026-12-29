@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Finsical</title>
+<!-- The page the shells load when the tank page's web process keeps
+     dying: a plain sentence, Try Again, and Export the last saved tank.
+     Self-contained (no bundle) so it renders even when the tank page
+     cannot. Same app origin as the tank, so localStorage — the save —
+     is shared. -->
+<style>
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center;
+         justify-content: center; background: #dddddd; color: #000;
+         font: 13px "Lucida Grande", "Helvetica Neue", Arial, sans-serif; }
+  .card { max-width: 34em; margin: 12px; padding: 18px 22px; background: #fff;
+          border: 1px solid #000; box-shadow: 2px 2px 0 #999; }
+  h1 { font-size: 15px; margin: 0 0 10px; }
+  p { margin: 0 0 14px; line-height: 1.4; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; }
+  button { font: inherit; padding: 4px 14px; background: #fff; color: #000;
+           border: 1px solid #000; border-radius: 3px; cursor: pointer; }
+  button:active { background: #dddddd; }
+  button[disabled] { color: #777; border-color: #999; cursor: default; }
+  #note { margin: 10px 0 0; min-height: 1em; font-size: 12px; color: #444; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Finsical</h1>
+  <p>The tank page stopped several times in a row, so Finsical stopped
+     restarting it. Your tank is saved &mdash; nothing was lost.</p>
+  <div class="row">
+    <button id="again">Try Again</button>
+    <button id="export">Export the last saved tank</button>
+  </div>
+  <p id="note"></p>
+</div>
+<script>
+(function () {
+  var SAVE_KEY = "finsical:tank";
+  var saved = null;
+  try { saved = localStorage.getItem(SAVE_KEY); } catch (e) { /* storage off */ }
+  var exportBtn = document.getElementById("export");
+  var note = document.getElementById("note");
+  if (!saved) {
+    exportBtn.disabled = true;
+    note.textContent = "No tank has been saved yet.";
+  }
+  document.getElementById("again").addEventListener("click", function () {
+    // Relative on purpose: finsical://app/crashed.html -> the tank page on
+    // macOS, https://appassets.androidplatform.net/index.html on Android.
+    location.href = "index.html";
+  });
+  exportBtn.addEventListener("click", function () {
+    if (!saved) return;
+    var wk = window.webkit && window.webkit.messageHandlers &&
+             window.webkit.messageHandlers.finsical;
+    if (wk) {
+      // WKWebView ignores <a download>: ask the shell, which reads the
+      // save itself and shows a real save panel.
+      wk.postMessage({ op: "exportSavedTank" });
+      note.textContent = "Choose where to save the tank\u2026";
+      return;
+    }
+    // Android WebView (the download reaches the shell's save picker) and
+    // plain browsers (native download).
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([saved], { type: "application/json" }));
+    a.download = "finsical-tank.fins";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 10000);
+    note.textContent = "Saving finsical-tank.fins\u2026";
+  });
+})();
+</script>
+</body>
+</html>
