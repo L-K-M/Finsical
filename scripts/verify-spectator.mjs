@@ -335,6 +335,26 @@ try {
     }
   });
 
+  await test("a queued drop that loses the lease is refused as view only",
+    async () => {
+      const msg = await evalJs(`(async () => {
+        const prior = localStorage.getItem('finsical:tank-owner');
+        const dt = new DataTransfer();
+        dt.items.add(new File([1], 'x.fsh'));
+        // Accepted while this tab still owns the tank.
+        window.dispatchEvent(new DragEvent('drop',
+          { dataTransfer: dt, bubbles: true, cancelable: true }));
+        // A rival takes the lease before the queued drop runs.
+        localStorage.setItem('finsical:tank-owner',
+          JSON.stringify({ id: 'rival', at: Date.now() }));
+        await new Promise(r => setTimeout(r, 150));
+        if (prior === null) localStorage.removeItem('finsical:tank-owner');
+        else localStorage.setItem('finsical:tank-owner', prior);
+        return document.getElementById('dropmsg')?.textContent ?? '';
+      })()`, owner.sessionId);
+      assert.equal(msg, "This copy of the tank is view only.");
+    });
+
   const spectator = await openPage();
   try {
     await waitFor("!!window.__probe", spectator.sessionId);
@@ -482,7 +502,7 @@ try {
 
   assert.deepEqual(errors, [], "page errors");
   assert.deepEqual(failures, [], failures.join("\n"));
-  assert.equal(passed.length, 10, "Missing checks");
+  assert.equal(passed.length, 11, "Missing checks");
   console.log(`${passed.length} live spectator scenarios passed`);
 } finally {
   await chrome?.close();
