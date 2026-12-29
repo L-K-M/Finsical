@@ -4,6 +4,7 @@ root with: python3 -m unittest discover -s linux/tests -t linux
 
 import ast
 import base64
+import builtins
 import json
 import os
 import pathlib
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from finsical_shell import logic
 from finsical_shell.logic import (
@@ -1159,6 +1161,91 @@ class TestTankExport(unittest.TestCase):
                 self.assertEqual(os.listdir(d), ["tank.fins"])
             finally:
                 os.chmod(d, 0o755)
+
+    def test_a_failing_direct_write_keeps_the_old_content(self):
+        # Under the portal only the direct write exists, and it must not
+        # leave a half file: a write that stops after some bytes puts
+        # the old content back and says so.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "tank.fins")
+            with open(path, "wb") as f:
+                f.write(b"the whole old tank")
+            os.chmod(path, 0o666)
+            os.chmod(d, 0o555)  # the atomic temp file is refused
+            real_open = builtins.open
+
+            class HalfWrite:
+                def __init__(self, f):
+                    self._f = f
+                    self._failed = False
+
+                def write(self, b):
+                    if not self._failed:
+                        self._failed = True
+                        self._f.write(b[:2])  # some bytes land, then it stops
+                        raise OSError(28, "No space left on device")
+                    return self._f.write(b)
+
+                def __getattr__(self, name):
+                    return getattr(self._f, name)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return self._f.__exit__(*exc)
+
+            def fake_open(p, mode="r", *a, **k):
+                f = real_open(p, mode, *a, **k)
+                if mode in ("r+b", "wb"):
+                    return HalfWrite(f)
+                return f
+
+            try:
+                with mock.patch("builtins.open", fake_open):
+                    with self.assertRaises(OSError) as cm:
+                        logic.write_file_atomic_or_direct(
+                            path, b"brand new tank data", 0o644)
+                self.assertIn("restored", str(cm.exception))
+                with real_open(path, "rb") as f:
+                    self.assertEqual(f.read(), b"the whole old tank")
+            finally:
+                os.chmod(d, 0o755)
+
+    def test_a_direct_write_replaces_a_longer_old_file_exactly(self):
+        # The direct write opens without truncating; a shorter new file
+        # must not keep the old tail.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "tank.fins")
+            with open(path, "wb") as f:
+                f.write(b"x" * 100)
+            os.chmod(path, 0o666)
+            os.chmod(d, 0o555)
+            try:
+                logic.write_file_atomic_or_direct(path, b"new", 0o644)
+                with open(path, "rb") as f:
+                    self.assertEqual(f.read(), b"new")
+            finally:
+                os.chmod(d, 0o755)
+
+    def test_autofeed_is_in_both_menus_the_status_and_the_bridge(self):
+        actions = [e and e.action for e in logic.APP_MENU]
+        self.assertEqual(actions[actions.index("feed") + 1], "autofeed")
+        entries = {e.action: e for e in logic.APP_MENU if e is not None}
+        self.assertEqual(entries["autofeed"].label, "Auto-Feed")
+        self.assertEqual(entries["autofeed"].accels, ())
+        tank = next(m for m in logic.MENU_BAR if m.title == "Tank")
+        self.assertEqual(list(tank.actions)[list(tank.actions).index("feed") + 1],
+                         "autofeed")
+        self.assertIn("toggleAutoFeed", logic.TANK_FUNCTIONS)
+        st = logic.update_status(logic.TankStatus(), {"autoFeed": True})
+        self.assertTrue(st.auto_feed)
+        st = logic.update_status(st, {"autoFeed": False})
+        self.assertFalse(st.auto_feed)
+        # A state push without autoFeed keeps the last value.
+        st = logic.update_status(st, {"paused": True})
+        self.assertFalse(st.auto_feed)
+        self.assertTrue(st.paused)
 
     def test_export_and_import_are_in_the_menus_and_the_bridge(self):
         actions = [e and e.action for e in logic.APP_MENU]

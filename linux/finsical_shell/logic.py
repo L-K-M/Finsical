@@ -663,22 +663,64 @@ def write_file_atomic(path: str, data: bytes, mode: int = 0o600) -> None:
         raise
 
 
+def _write_file_direct(path: str, data: bytes, mode: int) -> None:
+    """The direct write, used when the atomic temporary file is refused
+    (the Flatpak's document portal grants the chosen file itself, not its
+    directory). The file is opened without truncating, the write is
+    flushed, fsynced and its length compared, and a write that stops
+    halfway puts the old content back — no half file remains under the
+    final name. Raises OSError when the write fails (the message says
+    whether the old content was restored) or when the restore fails."""
+    try:
+        with open(path, "rb") as f:
+            old: Optional[bytes] = f.read()
+    except OSError:
+        old = None  # no old file: nothing to preserve
+    f = open(path, "r+b" if old is not None else "wb")
+    try:
+        f.write(data)
+        f.truncate(len(data))
+        f.flush()
+        os.fsync(f.fileno())
+        size = os.fstat(f.fileno()).st_size
+        if size != len(data):
+            raise OSError(f"short write: {size} of {len(data)} bytes")
+    except BaseException as e:
+        restored = False
+        try:
+            f.seek(0)
+            f.write(old if old is not None else b"")
+            f.truncate(len(old) if old is not None else 0)
+            f.flush()
+            os.fsync(f.fileno())
+            restored = True
+        except OSError:
+            pass
+        f.close()
+        raise OSError(
+            f"could not write {path} ({e})"
+            + ("; the previous content was restored" if restored
+               else "; the previous content could NOT be restored")
+        ) from e
+    f.close()
+    os.chmod(path, mode & ~_umask())
+
+
 def write_file_atomic_or_direct(
     path: str, data: bytes, mode: int = 0o600
 ) -> None:
-    """write_file_atomic where that works, else a direct write to `path`.
-    A Flatpak's document portal grants the chosen file itself, not its
-    directory, so the temporary file next to it can be refused while the
-    final file is writable; there the direct write is the intended one.
-    Raises OSError when both fail."""
+    """write_file_atomic where that works, else a safe direct write to
+    `path` (see _write_file_direct). A Flatpak's document portal grants
+    the chosen file itself, not its directory, so the temporary file
+    next to it can be refused while the final file is writable; there
+    the direct write is the intended one. Raises OSError when both
+    fail."""
     try:
         write_file_atomic(path, data, mode)
         return
     except OSError:
         pass
-    with open(path, "wb") as f:
-        f.write(data)
-    os.chmod(path, mode & ~_umask())
+    _write_file_direct(path, data, mode)
 
 
 class JsonStore:
@@ -885,6 +927,7 @@ class TankStatus:
     muted: bool = False
     paused: bool = False
     arrange_on: bool = False
+    auto_feed: bool = False
 
 
 def update_status(status: TankStatus, state: dict) -> TankStatus:
@@ -905,6 +948,8 @@ def update_status(status: TankStatus, state: dict) -> TankStatus:
         status = replace(status, paused=state["paused"])
     if isinstance(state.get("arrange"), bool):
         status = replace(status, arrange_on=state["arrange"])
+    if isinstance(state.get("autoFeed"), bool):
+        status = replace(status, auto_feed=state["autoFeed"])
     return status
 
 
@@ -926,6 +971,7 @@ TANK_FUNCTIONS = frozenset(
         "toggleMute",
         "toggleArrange",
         "togglePause",
+        "toggleAutoFeed",
         "takePicture",
         "exportTank",
         "importTank",
@@ -1302,6 +1348,7 @@ APP_MENU: tuple[Optional[MenuEntry], ...] = (
     MenuEntry("prefs", "Preferences\u2026", ("<Control>comma",)),
     None,
     MenuEntry("feed", "Feed Fish", ("<Control>f",)),
+    MenuEntry("autofeed", "Auto-Feed"),
     MenuEntry("water", "Change Water"),
     MenuEntry("crt", "CRT Effect", ("<Control>r",)),
     MenuEntry("lamp", "Lamp On", ("<Control>l",)),
@@ -1354,6 +1401,7 @@ MENU_BAR: tuple[MenuBarMenu, ...] = (
             "import",
             None,
             "feed",
+            "autofeed",
             "water",
             "crt",
             "lamp",

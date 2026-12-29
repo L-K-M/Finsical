@@ -351,6 +351,7 @@ class FinsicalApp(Gtk.Application):
                 self._status.arrange_on,
                 lambda: self._call_tank("toggleArrange"),
             ),
+            "autofeed": (self._status.auto_feed, self._toggle_autofeed),
             "float-above": (
                 self._settings.get(WindowPref.FLOAT_ABOVE),
                 lambda: self._toggle_pref(WindowPref.FLOAT_ABOVE),
@@ -452,6 +453,7 @@ class FinsicalApp(Gtk.Application):
             ("lamp", s.lamp_on),
             ("mute", s.muted),
             ("arrange", s.arrange_on),
+            ("autofeed", s.auto_feed),
         ):
             self._action(name).set_state(GLib.Variant.new_boolean(on))
         self._action("crt").set_enabled(s.crt_available)
@@ -485,6 +487,20 @@ class FinsicalApp(Gtk.Application):
             self._menu_changed()
 
         self._call_tank("togglePause", paused)
+
+    def _toggle_autofeed(self) -> None:
+        # toggleAutoFeed returns the new flag: check the item at once
+        # rather than wait for the state push.
+        def auto_feed(value: Any) -> None:
+            if value is None or not value.is_boolean():
+                log.warning("toggleAutoFeed returned a non-boolean result")
+                return
+            self._status = logic.update_status(
+                self._status, {"autoFeed": value.to_boolean()}
+            )
+            self._sync_status_actions()
+
+        self._call_tank("toggleAutoFeed", auto_feed)
 
     def _step_tank(self, step: logic.SizeStep) -> None:
         if self.tank is not None:
