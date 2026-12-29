@@ -337,6 +337,13 @@ const bus = openBus((m) => {
       syncLighting();
     }
   }
+  const ks = m.keepScreenOn as { available?: unknown; on?: unknown } |
+    undefined;
+  if (ks !== undefined) {
+    keepAvailable = ks.available === true;
+    keepOn = ks.on === true;
+    syncKeepScreen();
+  }
   syncControls();
 });
 
@@ -870,6 +877,24 @@ lampBox.addEventListener("blur", () => {
 });
 lampBox.addEventListener("change",
   () => setLighting({ lamp: lampBox.checked }));
+
+// Keep screen on (Android only): the tank applies the flag through its
+// shell bridge; this page just posts the intent and resyncs from the
+// tank's state push. The row stays hidden where no shell can act.
+let keepAvailable = false;
+let keepOn = false;
+const keepRow = document.getElementById("pfkeep-row")!;
+const keepBox = document.getElementById("pl-keep") as HTMLInputElement;
+function syncKeepScreen(): void {
+  keepRow.hidden = !keepAvailable;
+  keepBox.checked = keepOn;
+}
+keepBox.addEventListener("change", () => {
+  keepOn = keepBox.checked;
+  syncKeepScreen();
+  bus.post({ op: "keepScreenOn", on: keepOn });
+});
+syncKeepScreen();
 
 function syncLighting(): void {
   // setSelected closes an open menu, so only touch pop-ups that differ.

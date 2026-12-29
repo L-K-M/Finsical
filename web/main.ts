@@ -96,6 +96,8 @@ import { watchDevicePixelRatio } from "./resolution.js";
 import { CardBox } from "./cardbox.js";
 import { acceptsTankIntent, fishThumbKey, inNativeShell, openBus }
   from "./bus.js";
+import { applyKeepScreenOn, inAndroidShell, readKeepScreenOn }
+  from "./keepscreen.js";
 import { claimTank, LEASE_TTL_MS } from "./tankclaim.js";
 import { autosaveLabel, autosaveSummary, clearUnreadable, installSave,
          localStore, pushAutosave, readAutosaves, readRaw, SAVE_KEY,
@@ -457,6 +459,15 @@ let waterChangeCfg: WaterChange = (() => {
 // postState() reads it and runs during module eval.
 const LIGHTING_KEY = "finsical:lighting";
 let lighting: Lighting = sanitizeLighting(readJsonPreference(LIGHTING_KEY));
+// Keep screen on (Android): off unless saved on; applied at boot so a
+// relaunched app comes back the way it was left.
+let keepScreenOn = readKeepScreenOn();
+applyKeepScreenOn(keepScreenOn);
+function setKeepScreenOn(on: boolean): void {
+  keepScreenOn = on;
+  applyKeepScreenOn(on);
+  postState();
+}
 const minutesOfDay = (d: Date): number =>
   d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60;
 function syncLight(now: Date): void {
@@ -2569,6 +2580,9 @@ function sendState(): void {
     foodSettled: sim.food.reduce((n, f) => n + (f.settled > 0 ? 1 : 0), 0),
     light: sim.light,
     lighting,
+    // Preferences reads this: the switch shows only where the shell
+    // can keep the screen on (the Android app).
+    keepScreenOn: { available: inAndroidShell(), on: keepScreenOn },
     // Preferences window reads this — `on`/`available` reflect the
     // live GL state (a lost context reports off/unavailable even if
     // the stored preference says on).
@@ -2755,6 +2769,8 @@ function onBusMessage(m: BusMsg): void {
     serveThumbs(m.keys);
   } else if (m.op === "changeWater") {
     changeWater({ fraction: m.fraction as number, temp: m.temp as number });
+  } else if (m.op === "keepScreenOn" && typeof m.on === "boolean") {
+    setKeepScreenOn(m.on);
   } else if (m.op === "cleanFilter") {
     cleanFilter();
   } else if (m.op === "heaterTarget") {
