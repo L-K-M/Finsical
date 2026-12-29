@@ -527,6 +527,18 @@ try {
     assert.ok(isColor(after.pixel, RED), `after a restart: ${after.pixel}`);
   });
 
+  await test("a failed replacement leaves the earlier drop's undo alone",
+    async () => {
+      const tank = await openTank();
+      await dropPhoto("first.png", FIRST, tank);
+      await waitFor(`__probe.state().src === ${JSON.stringify(PHOTO)}`, tank);
+      await evalJs("window.__failPhotoPut = true", tank);
+      await dropPhoto("second.png", SECOND, tank);
+      await evalJs("window.__failPhotoPut = false", tank);
+      assert.equal(await evalJs("__probe.undo()", tank), true);
+      await assertNoPhoto(tank, "undone after the failed drop");
+    });
+
   /** Hand a .fins file to the tank's own import input. */
   const importFile = (file, sessionId) => evalJs(`(() => {
     const input = document.querySelector('input[type=file]');

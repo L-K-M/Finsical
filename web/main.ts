@@ -589,6 +589,8 @@ tankFile.addEventListener("change", () => {
   const f = tankFile.files?.[0];
   tankFile.value = ""; // picking the same file twice must re-fire
   if (!f || !tankOwner) return;
+  // A sentence an earlier import left belongs to that launch only.
+  try { localStorage.removeItem(IMPORT_NOTE_KEY); } catch { /* best-effort */ }
   // A saved tank is a few KB of JSON; anything bigger isn't one, and
   // a huge file would freeze the tab in JSON.parse before parseTank
   // ever saw it.
