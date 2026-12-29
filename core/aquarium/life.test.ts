@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { Cause, cure, newLife, rescaleStomach, sanitizeLife, startSickness,
-         stepAge, shock, stomachSize, susceptibleTo, vitalityAt } from "./life.js";
+         stepAge, shock, stomachSize, susceptibleTo, vitalityAt,
+         waterReadings, worstOutsideIdeal } from "./life.js";
 import { WHITE_SPOT } from "./disease.js";
+import { tapWater } from "./water.js";
 import { makeRng } from "../rng.js";
 import { DEFAULT_CARE } from "../data/species.js";
 import type { SpeciesCare } from "../data/species.js";
@@ -189,5 +191,32 @@ describe("sickness and vitality", () => {
       .sick!.knocked).toBe(true);
     expect(sanitizeLife({ health: 40, age: 1, sick: { disease: 0, amount: 5, knocked: false } })!
       .sick!.knocked).toBeUndefined();
+  });
+});
+
+describe("worstOutsideIdeal", () => {
+  it("is null when every reading is inside the ideal band", () => {
+    const r = waterReadings(tapWater(100, 26.5, true));
+    expect(worstOutsideIdeal(DEFAULT_CARE, r)).toBeNull();
+  });
+
+  it("picks the reading furthest past the ideal edge, as a % of the way to survivable", () => {
+    const w = tapWater(100, 26.5, true);
+    w.temp = 18; // ideal 22..28, live 19..32: (22-18)*100/(22-19) = 133.3
+    let o = worstOutsideIdeal(DEFAULT_CARE, waterReadings(w))!;
+    expect(o).toMatchObject({ key: "temp", value: 18, low: true });
+    expect(o.pct).toBeCloseTo(400 / 3, 1);
+    // Warmer than ideal on the high side: (30-28)*100/(32-28) = 50.
+    w.temp = 30;
+    o = worstOutsideIdeal(DEFAULT_CARE, waterReadings(w))!;
+    expect(o).toMatchObject({ key: "temp", value: 30, low: false });
+    expect(o.pct).toBeCloseTo(50, 1);
+    // CO2 past its ideal max outranks a slightly warm temp:
+    // (68-65)*100/(70-65) = 60 > 50.
+    w.temp = 30;
+    w.co2 = 68 * 100;
+    o = worstOutsideIdeal(DEFAULT_CARE, waterReadings(w))!;
+    expect(o.key).toBe("CO2");
+    expect(o.pct).toBeCloseTo(60, 1);
   });
 });

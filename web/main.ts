@@ -7,6 +7,7 @@ import { FISH_CAP, HUNGER_SEEK, TANK_SIZE }
   from "../core/tuning.js";
 import { planFrame } from "../core/loop.js";
 import type { SavedAquarium } from "../core/aquarium/aquarium.js";
+import { waterReadings, worstOutsideIdeal } from "../core/aquarium/life.js";
 import { DEFAULT_CARE, sanitizeCare } from "../core/data/species.js";
 import type { SpeciesCare } from "../core/data/species.js";
 import { conditionLabel, eventText, noticeText } from "./lifecopy.js";
@@ -2030,6 +2031,8 @@ function postState(minWait = STATE_MIN_MS): void {
 }
 
 function sendState(): void {
+  // Water readings per litre, for the fish's out-of-band report below.
+  const readings = waterReadings(sim.aquarium.water);
   bus.post({
     op: "state",
     boot,
@@ -2049,16 +2052,26 @@ function sendState(): void {
     scenery: { backdrop: backdropSrc, gravel: gravelSrc },
     // `pack` lets the panel tell pack-bound fish from loose ones —
     // a fish add-on with a living fish doesn't repeat in Add-ons.
-    fish: sim.fish.map(({ id, species, name, hunger, state, pack, life }) =>
-      ({ id, species, hunger, state,
-         ...(name ? { name } : {}),
-         // Starter stand-ins read as such in the Overview — they
-         // leave when real fish arrive.
-         ...(placeholderIds.has(id) ? { standIn: true } : {}),
-         ...(pack !== undefined ? { pack } : {}),
-         ...(life ? { health: life.health,
-                      sick: life.sick?.disease ?? null,
-                      dead: life.dead?.cause ?? null } : {}) })),
+    fish: sim.fish.map((f) => {
+      const { id, species, name, hunger, state, pack, life } = f;
+      // Each living fish's worst water reading outside its species' ideal
+      // band, for the care hints. Older client windows simply don't read
+      // the field; a tank that never sends it leaves the hints unchanged.
+      const outside = life && !life.dead
+        ? worstOutsideIdeal(sim.careOf(f), readings) : null;
+      return { id, species, hunger, state,
+        ...(name ? { name } : {}),
+        // Starter stand-ins read as such in the Overview — they
+        // leave when real fish arrive.
+        ...(placeholderIds.has(id) ? { standIn: true } : {}),
+        ...(pack !== undefined ? { pack } : {}),
+        ...(life ? { health: life.health,
+                     sick: life.sick?.disease ?? null,
+                     dead: life.dead?.cause ?? null } : {}),
+        ...(outside ? { outside: { key: outside.key, value: outside.value,
+                                   pct: Math.round(outside.pct * 10) / 10,
+                                   low: outside.low } } : {}) };
+    }),
     waterQuality: sim.waterQuality,
     aquarium: aquariumState(),
     tickCount: sim.tickCount,
