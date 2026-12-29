@@ -33,6 +33,7 @@ import { sanitizeEffects } from "./effects.js";
 import { pushButton } from "osmium-ui";
 import { alertOpen, setAlertBounds, setAlertSound, showAlert } from "./alert.js";
 import { recentTaps, shouldScold } from "./scold.js";
+import { DROP_SOUNDS_MAX, importTankDecision } from "./dropcap.js";
 import { backfillStarterSounds, launchOffer, showWelcome }
   from "./welcome.js";
 import { clampDecorCopies, decorCopyRoom, decorRefusal, fetchAddon,
@@ -610,8 +611,9 @@ tankFile.addEventListener("change", () => {
 });
 function importTank(): void {
   // A view-only tab can't import: the change handler would silently
-  // drop the pick. Say so before opening the picker.
-  if (!tankOwner) {
+  // drop the pick. Say so before opening the picker. The decision is
+  // a pure function (web/dropcap.ts) so vitest can test it.
+  if (importTankDecision(tankOwner) === "view-only-alert") {
     showAlert({ icon: "note",
                 text: "This copy of the tank is view only. Import a " +
                       "tank from the window that owns it.",
@@ -3750,7 +3752,8 @@ window.addEventListener("drop", (e) => {
     const recs: { name: string; wav: Uint8Array }[] = [];
     // A real 'snd ' bank is ~25 records; a folder drop of MP3s is
     // bounded so it can't decode hundreds of files into the tank.
-    const DROP_SOUNDS_MAX = 64;
+    // DROP_SOUNDS_MAX comes from web/dropcap.ts, shared with the
+    // Import Add-ons window.
     // Pack files and pictures (BMP and PICT files, and resource forks
     // that carry pictures) are collected here and decoded in the pass
     // below. The head covers a PICT file's 512-byte header.

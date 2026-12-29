@@ -3,6 +3,7 @@ import { openBus, TANK_QUIET_MS } from "./bus.js";
 import { qualifySoundNames } from "../core/data/snd.js";
 import { showAlert } from "./alert.js";
 import { BACKDROP_MIN, sortClientDrop } from "./drop.js";
+import { capSoundDrop, DROP_SOUNDS_MAX } from "./dropcap.js";
 import { mountImportPanel } from "./import.js";
 import { previewOf } from "./render.js";
 import { LOCAL_PREFIX, packPut, sndsMerge } from "./store.js";
@@ -86,11 +87,9 @@ window.addEventListener("drop", (e) => {
       } catch (err) { console.warn("drop skip:", file.name, err); }
     }
     const { sounds: allRecs, pictures, refused } = sortClientDrop(files);
-    // Same cap the tank's own drop uses (web/main.ts DROP_SOUNDS_MAX):
-    // a folder of hundreds of audio files must not decode them all.
-    const DROP_SOUNDS_MAX = 64;
-    const recs = allRecs.slice(0, DROP_SOUNDS_MAX);
-    const sndSkipped = allRecs.length - recs.length;
+    // Same cap the tank's own drop uses (web/dropcap.ts): a folder of
+    // hundreds of audio files must not decode them all.
+    const { kept: recs, skipped: sndSkipped } = capSoundDrop(allRecs);
     if (recs.length) {
       qualifySoundNames(recs);
       try {
