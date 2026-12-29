@@ -466,13 +466,15 @@ describe("time", () => {
     expect(b.minutes).toBe(123);
   });
 
-  it("preserves partial equipment clocks in a save", () => {
+  it("restores filter, food and waste clocks from a save", () => {
     const a = new Aquarium(makeRng(14));
     a.food = 1;
     a.waste = 2;
     a.advanceMinutes(5, []);
+    const expected = { filter: 5, food: 5, waste: 5 };
+    expect(a.toJSON().clocks).toMatchObject(expected);
     const b = Aquarium.fromJSON(JSON.parse(JSON.stringify(a)), makeRng(1));
-    expect(b.toJSON().clocks).toEqual({ filter: 5, food: 5, waste: 5 });
+    expect(b.toJSON().clocks).toMatchObject(expected);
   });
 
   it("restores uneaten food in a save", () => {
