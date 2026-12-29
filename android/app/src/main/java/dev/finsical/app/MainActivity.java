@@ -124,10 +124,6 @@ public final class MainActivity extends Activity {
     /** The page's file input waiting for the document picker's answer. */
     private ValueCallback<Uri[]> pendingFileChooser;
     private boolean restarting;
-    /** Between onStart and onStop. */
-    private boolean started;
-    /** Set while the tank WebView is paused because panels cover it. */
-    private boolean tankPausedForPanel;
     /**
      * Renderer-loss restarts in this process. Static: recreate() replaces
      * the Activity but keeps the process, so the count survives it. UI
@@ -667,7 +663,8 @@ public final class MainActivity extends Activity {
                 panelBack = null;
             }
         }
-        syncTankPauseForPanels(tankCovered);
+        applyLifecycle(tankCovered ? LifecycleOrder.Event.PANELS_COVERED
+                                   : LifecycleOrder.Event.PANELS_UNCOVERED);
     }
 
     // While the visible panels together cover the whole tank, pause the
@@ -681,22 +678,8 @@ public final class MainActivity extends Activity {
     // mutations on message events, not timers. Resuming needs no
     // catch-up: the page clamps a long frame gap to a couple of ticks.
     // Never pauseTimers(): it is global to every WebView in the process,
-    // panels included.
-    private void syncTankPauseForPanels(boolean tankCovered) {
-        TankPausePolicy.Action action =
-            TankPausePolicy.next(tankCovered, started, tankPausedForPanel);
-        if (action == TankPausePolicy.Action.NONE) {
-            return;
-        }
-        tankPausedForPanel = action == TankPausePolicy.Action.PAUSE;
-        if (tank != null) {
-            if (tankPausedForPanel) {
-                tank.onPause();
-            } else {
-                tank.onResume();
-            }
-        }
-    }
+    // panels included. Applied through LifecycleOrder's PANELS_* events
+    // (see applyLifecycle), so the pause order is pinned in one place.
 
     // API 24-32 only: with enableOnBackInvokedCallback, API 33+ sends Back
     // to panelBack and never calls this, which is what GestureBackNavigation
@@ -718,26 +701,86 @@ public final class MainActivity extends Activity {
     // keep swimming there. A paused WebView's page is hidden, so the page
     // saves the tank and suspends its audio. Never pauseTimers(): it is
     // global to every WebView in the process.
+    //
+    // Saving is different from pausing and happens in onPause too: the
+    // page's own hidden-save is a queued task that a background process
+    // kill can beat, while this call runs while the process is alive.
+    // Saving while still visible (multi-window) is harmless — it just
+    // writes the current state.
+    @Override
+    protected void onPause() {
+        super.onPause();
+        applyLifecycle(LifecycleOrder.Event.PAUSE);
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (TankSave.onTrimMemory(level)) {
+            applyLifecycle(LifecycleOrder.Event.TRIM_LOW);
+        }
+    }
+
+    // The one order of lifecycle effects, pinned by LifecycleOrderTest
+    // and shared with #567's panel pause: SAVE before any pause on the
+    // way out, RESUME_ALL before any panel pause on the way in.
+    private final LifecycleOrder lifecycle = new LifecycleOrder();
+
+    private void applyLifecycle(LifecycleOrder.Event event) {
+        for (LifecycleOrder.Effect effect : lifecycle.handle(event)) {
+            switch (effect) {
+                case SAVE:
+                    saveTankNow();
+                    break;
+                case PAUSE_ALL:
+                    for (WebView view : webViews()) {
+                        view.onPause();
+                    }
+                    break;
+                case RESUME_ALL:
+                    for (WebView view : webViews()) {
+                        view.onResume();
+                    }
+                    break;
+                case PAUSE_TANK:
+                    if (tank != null) {
+                        tank.onPause();
+                    }
+                    break;
+                case RESUME_TANK:
+                    if (tank != null) {
+                        tank.onResume();
+                    }
+                    break;
+                default:
+                    // CLEAR_PANEL_PAUSE needs no view call: LifecycleOrder
+                    // already cleared its own flag.
+                    break;
+            }
+        }
+    }
+
+    /** Ask the tank page to save now; see TankSave.SCRIPT. */
+    private void saveTankNow() {
+        WebView view = tank;
+        if (view != null) {
+            view.evaluateJavascript(TankSave.SCRIPT, null);
+        }
+    }
+
     @Override
     protected void onStart() {
         super.onStart();
-        started = true;
-        for (WebView view : webViews()) {
-            view.onResume();
-        }
+        applyLifecycle(LifecycleOrder.Event.START);
         // A panel may still be open from before the stop: re-apply.
-        syncTankPauseForPanels(panels != null && panels.tankCovered());
+        if (panels != null && panels.tankCovered()) {
+            applyLifecycle(LifecycleOrder.Event.PANELS_COVERED);
+        }
     }
 
     @Override
     protected void onStop() {
-        for (WebView view : webViews()) {
-            view.onPause();
-        }
-        started = false;
-        // Cleared without an onResume: onStart resumed every view above
-        // and re-applies the panel pause itself. The two stay balanced.
-        tankPausedForPanel = false;
+        applyLifecycle(LifecycleOrder.Event.STOP);
         super.onStop();
     }
 
