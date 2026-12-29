@@ -69,9 +69,18 @@ export function sitFitsScreen(width: number, height: number): boolean {
   return width >= SIT_SCREEN_MIN_W && height >= SIT_SCREEN_MIN_H;
 }
 
-/** "a day", "2 days", … — floored, so a 25-hour absence reads "a day". */
+/** "a day", "2 days", … "a month", "a year" — floored, so a 25-hour
+ *  absence reads "a day" and a 400-day one reads "a year". */
 function awayDays(ms: number): string {
   const d = Math.max(1, Math.floor(ms / 86400000));
+  if (d >= 365) {
+    const y = Math.floor(d / 365);
+    return y === 1 ? "a year" : `${y} years`;
+  }
+  if (d >= 60) {
+    const mo = Math.floor(d / 30);
+    return mo === 1 ? "a month" : `${mo} months`;
+  }
   return d === 1 ? "a day" : `${d} days`;
 }
 
@@ -80,6 +89,14 @@ function awayDays(ms: number): string {
 function agedDays(minutes: number): string | null {
   const d = Math.floor(minutes / 1440);
   if (d < 1) return null;
+  if (d >= 365) {
+    const y = Math.floor(d / 365);
+    return y === 1 ? "a year" : `${y} years`;
+  }
+  if (d >= 60) {
+    const mo = Math.floor(d / 30);
+    return mo === 1 ? "a month" : `${mo} months`;
+  }
   return d === 1 ? "a day" : `${d} days`;
 }
 
@@ -222,13 +239,18 @@ function eventLine(e: SitEvent, rand: () => number): string {
 
 function feederLine(f: SitFacts, rand: () => number): string | null {
   if (f.liveCount === 0) return null; // no one left to feed
+  // After a death, only report a need (begging), never contentment —
+  // "everyone is content" reads as cheerful right after "We lost Bubbles".
+  const hasDeath = f.events.some((e) => e.kind === "died");
+  if (hasDeath && f.begging === 0) return null;
   const table = f.feederOn
     ? (f.begging > 0 ? FEEDER_ON_BEGGING : FEEDER_ON_CONTENT)
     : (f.begging > 0 ? FEEDER_OFF_BEGGING : FEEDER_OFF_CONTENT);
   return pick(rand, table);
 }
 
-function waterLine(w: SitWater | null, rand: () => number): string | null {
+function waterLine(w: SitWater | null, rand: () => number,
+                   hasDeath: boolean): string | null {
   if (!w) return null;
   if (w.chlorine > 0.1) return pick(rand, WATER_CHLORINE);
   if (w.ammonia > 1) return pick(rand, WATER_AMMONIA);
@@ -236,6 +258,9 @@ function waterLine(w: SitWater | null, rand: () => number): string | null {
   if (w.filterDirt > 80) return pick(rand, WATER_FILTER);
   if (w.oxygenDeficit > 0.5) return pick(rand, WATER_OXYGEN);
   if (Math.abs(w.temp - w.heaterTarget) >= 0.5) return pick(rand, WATER_TEMP);
+  // After a death, don't say the water is fine — it reads as cheerful
+  // right after "Bubbles didn't make it".
+  if (hasDeath) return null;
   return pick(rand, WATER_WELL);
 }
 
@@ -244,9 +269,10 @@ function waterLine(w: SitWater | null, rand: () => number): string | null {
  *  capped so the window stays short. */
 export function sitReportLines(f: SitFacts, rand: () => number): string[] {
   const out: string[] = [];
+  const hasDeath = f.events.some((e) => e.kind === "died");
   if (f.paused) {
     out.push(pick(rand, PAUSED));
-    const w = waterLine(f.water, rand);
+    const w = waterLine(f.water, rand, hasDeath);
     if (w) out.push(w);
     return out;
   }
@@ -259,13 +285,15 @@ export function sitReportLines(f: SitFacts, rand: () => number): string[] {
   out.push(...shown);
   if (lines.length > shown.length)
     out.push(`…and ${lines.length - shown.length} more.`);
-  if (f.agedMinutes != null && f.hadRoster && f.liveCount > 0) {
+  // After a death, skip the aging line — "everyone grew 3 days older"
+  // reads as cheerful right after "We lost Bubbles".
+  if (!hasDeath && f.agedMinutes != null && f.hadRoster && f.liveCount > 0) {
     const d = agedDays(f.agedMinutes);
     if (d) out.push(pickFn(rand, AGED)(d));
   }
   const feeder = feederLine(f, rand);
   if (feeder) out.push(feeder);
-  const water = waterLine(f.water, rand);
+  const water = waterLine(f.water, rand, hasDeath);
   if (water) out.push(water);
   return out;
 }
