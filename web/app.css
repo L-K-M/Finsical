@@ -518,6 +518,25 @@ body.zen #menubar, body.zen #fishtip, body.zen #opentrigger,
 body.zen .nametag, body.zen #audio-hint {
   display: none !important;
 }
+/* Zen desk fill (F4): only the glass. The case art hides; the tank
+   fills the room at a whole-number device scale, centered on the black
+   surround (layoutZenFill in web/main.ts, scale math in
+   web/zenfill.ts). The page background is already black. Hide the two
+   shell SVGs, not #machine itself: layoutMachine measures the room
+   from #machine's box, and a display:none container measures 0 and
+   would skip the zen layout entirely. */
+body.zen #shell, body.zen #shell-back { display: none; }
+/* Inside a native shell the page is normally transparent — the bezel
+   supplies the window's shape. Zen hides the bezel too, so the desk
+   picture paints its own black surround there as well. */
+.tankroot.native body.tankpage.zen { background: #000; }
+/* The pointer rests while the desk picture sits: hidden after
+   ZEN_IDLE_MS without movement (setZen in web/main.ts), back on any
+   move or tap. !important beats the inline feed-crosshair cursor. */
+body.zen.zen-idle, body.zen.zen-idle #screen,
+body.zen.zen-idle canvas#tank, body.zen.zen-idle canvas#crt {
+  cursor: none !important;
+}
 /* Name tags on every fish (N, Tank > Fish Names; web/nametags.ts): the
    balloon's look, a size smaller and a little see-through. Fixed on
    body like .finfo, above the machine art (2) and under the card (5);

@@ -100,6 +100,7 @@ import {
   backgroundMarkup, glassRect, machineById, MACHINE_KEY, rasterInGlass, rasterZoom,
   savedMachineId, SCREENBACK_HOLE_PAD, shellMarkup,
 } from "./machines.js";
+import { zenFillScale } from "./zenfill.js";
 import type { CrtConfig } from "./crt.js";
 import type { EffectsConfig } from "./effects.js";
 import type { SurfaceBounds, SurfacePaint, WaterMotion } from "./water.js";
@@ -2935,6 +2936,10 @@ function layoutMachine(): void {
   const barH = document.getElementById("menubar")?.offsetHeight ?? 0;
   const w = machineEl.clientWidth, h = machineEl.clientHeight - barH;
   if (!w || h <= 0) return;
+  // Zen is the desk picture: only the glass, filling the room at a
+  // whole-number device scale. The case art hides by CSS; the layout
+  // below is the cased path.
+  if (zen) { layoutZenFill(w, h, barH); return; }
   // Both art layers use the same viewport as the tank's placement.
   for (const shell of [shellEl, rearShellEl]) {
     shell.style.top = `${barH}px`;
@@ -2992,6 +2997,46 @@ function layoutMachine(): void {
       backEl.style.height = `${(hole.h + pad * 2) * s}px`;
     }
   }
+}
+
+/** Zen desk fill: only the glass, the tank at the largest whole-number
+ * device scale that fits the room (web/zenfill.ts), centered on the
+ * black surround. The case art hides by CSS (body.zen #machine), so
+ * the glass *is* the tank rect — the CRT raster box is the whole
+ * glass and the tube effect still runs over it. */
+function layoutZenFill(w: number, h: number, barH: number): void {
+  const dpr = window.devicePixelRatio || 1;
+  const s = zenFillScale(w, h, dpr);
+  if (s <= 0) return;
+  const bw = TANK.width * s, bh = TANK.height * s;
+  // Center on the device grid too — a half-px offset unevenly clips
+  // the raster's edge columns.
+  screenEl.style.left = `${Math.round((w - bw) / 2 * dpr) / dpr}px`;
+  screenEl.style.top = `${barH + Math.round((h - bh) / 2 * dpr) / dpr}px`;
+  screenEl.style.width = `${bw}px`;
+  screenEl.style.height = `${bh}px`;
+  // Sub-1x can't be pixel-crisp anyway — a smooth downscale beats a
+  // ragged pixelated one in a tiny window.
+  canvas.style.imageRendering = s >= 1 ? "pixelated" : "auto";
+  canvas.style.left = "0px";
+  canvas.style.top = "0px";
+  canvas.style.width = `${bw}px`;
+  canvas.style.height = `${bh}px`;
+  crtEl.style.left = "0px";
+  crtEl.style.top = "0px";
+  crtEl.style.width = `${bw}px`;
+  crtEl.style.height = `${bh}px`;
+  crt?.setRasterBox({ x: 0, y: 0, w: 1, h: 1 });
+  if (backEl) backEl.style.display = "none";
+  // The shell layers are display:none in zen; keep their box sane for
+  // the exit layout, which re-runs this function's cased sibling.
+  for (const shell of [shellEl, rearShellEl]) {
+    shell.style.top = `${barH}px`;
+    shell.style.height = `${h}px`;
+  }
+  // The shader only re-reads the box on a render — repaint so entering
+  // zen while paused doesn't keep the old placement.
+  requestPaint();
 }
 
 // A machine switch must not swap the shell markup and layout in one
@@ -3260,12 +3305,30 @@ function setSimSpeed(v: unknown): void {
 // trigger all hide. The sim, the lamp and the bubbler keep running;
 // it's the relaxation toy with every piece of chrome gone.
 let zen = false;
+/** The pointer rests while the desk picture sits: after this long
+ * without movement the cursor hides (body.zen-idle), and any move or
+ * tap brings it straight back — the picture must not keep a cursor
+ * artifact, but the owner must never lose the pointer. */
+const ZEN_IDLE_MS = 2500;
+let zenIdleTimer: number | undefined;
+function zenPointerActive(): void {
+  if (!zen) return;
+  document.body.classList.remove("zen-idle");
+  clearTimeout(zenIdleTimer);
+  zenIdleTimer = window.setTimeout(() => {
+    if (zen) document.body.classList.add("zen-idle");
+  }, ZEN_IDLE_MS);
+}
 function setZen(on: boolean): boolean {
   zen = on;
   document.body.classList.toggle("zen", on);
   if (on) {
     closeInfo(); // the card is chrome too
     fishTip.style.display = "none";
+    zenPointerActive(); // cursor visible at first, then it rests
+  } else {
+    clearTimeout(zenIdleTimer);
+    document.body.classList.remove("zen-idle");
   }
   // Zen hides the menu bar — the case reclaims its 20 px (or pays it
   // back on exit).
@@ -3273,6 +3336,11 @@ function setZen(on: boolean): boolean {
   requestPaint();
   return zen; // like togglePause: the native menu retitles at once
 }
+// Any movement or tap over the page is activity: the cursor comes
+// back and the idle clock restarts. Registered once; no-ops outside
+// zen (zenPointerActive returns early).
+window.addEventListener("pointermove", zenPointerActive);
+window.addEventListener("pointerdown", zenPointerActive);
 // Touch devices have no Escape or menu bar: a double-tap on the water
 // leaves zen. Single taps still feed and tap the glass — zen is a
 // view mode, not a lock.
