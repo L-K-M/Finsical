@@ -222,3 +222,63 @@ describe("what the catch-up did not record", () => {
     expect(lines.some((l) => /older/.test(l))).toBe(false);
   });
 });
+
+describe("after a death, nothing cheerful follows", () => {
+  const death = { kind: "died" as const, name: "Bubbles", detail: "Old age" };
+
+  it("skips the aging line", () => {
+    const lines = sitReportLines(facts({ events: [death] }), first);
+    expect(lines.some((l) => /grew|older/.test(l))).toBe(false);
+  });
+
+  it("skips the content feeder line", () => {
+    const lines = sitReportLines(facts({
+      events: [death], begging: 0, feederOn: false,
+    }), first);
+    expect(lines.some((l) => /content|seems to mind/i.test(l))).toBe(false);
+  });
+
+  it("keeps the begging feeder line (a need, not cheerful)", () => {
+    const lines = sitReportLines(facts({
+      events: [death], begging: 3, feederOn: false,
+    }), first);
+    expect(lines.some((l) => /begging|hungry/i.test(l))).toBe(true);
+  });
+
+  it("skips the 'water is fine' line", () => {
+    const lines = sitReportLines(facts({ events: [death] }), first);
+    expect(lines.some((l) => /good shape|just fine/i.test(l))).toBe(false);
+  });
+
+  it("keeps water problem lines (a need, not cheerful)", () => {
+    const lines = sitReportLines(facts({
+      events: [death],
+      water: { ...wellWater, chlorine: 1 },
+    }), first);
+    expect(lines.some((l) => /chlorine/i.test(l))).toBe(true);
+  });
+});
+
+describe("long absences read naturally", () => {
+  it("365 days reads 'a year', not '365 days'", () => {
+    const lines = sitReportLines(facts({
+      awayMs: 365 * 86400000, agedMinutes: 365 * 1440,
+    }), first);
+    expect(lines[0]).toContain("a year");
+    expect(lines[0]).not.toContain("365");
+  });
+
+  it("60 days reads '2 months'", () => {
+    const lines = sitReportLines(facts({
+      awayMs: 60 * 86400000, agedMinutes: 60 * 1440,
+    }), first);
+    expect(lines[0]).toContain("2 months");
+  });
+
+  it("2 years reads '2 years'", () => {
+    const lines = sitReportLines(facts({
+      awayMs: 730 * 86400000, agedMinutes: 730 * 1440,
+    }), first);
+    expect(lines[0]).toContain("2 years");
+  });
+});
