@@ -359,6 +359,19 @@ def clamp_to_visible(frame: Rect, area: Rect) -> Rect:
     return Rect(x, y, frame.w, frame.h)
 
 
+def placed_machine_frame(frame: Rect, area: Rect, can_move: bool) -> Rect:
+    """A tank window resized by a machine-case change, kept reachable in
+    the work area: moved into it where the app can place windows (X11,
+    macOS clampToVisible), else — Wayland leaves placement to the
+    compositor, only the size can be set — shrunk to fit the area at the
+    case's aspect, the top-left pinned."""
+    if can_move:
+        return clamp_to_visible(frame, area)
+    aspect = frame.w / frame.h
+    w = min(frame.w, area.w, area.h * aspect)
+    return Rect(frame.x, frame.y, round(w), round(w / aspect))
+
+
 def centered(size: Size, area: Rect) -> Rect:
     return Rect(
         area.x + (area.w - size.w) // 2,

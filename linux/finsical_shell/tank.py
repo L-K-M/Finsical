@@ -270,10 +270,13 @@ class TankWindow:
                 frame, old.w, machine.w, machine.h
             )
         # The swap keeps the top-left, so a taller case could push the
-        # bottom under a panel or off the monitor: keep it all visible.
-        area = work_area(self.window) if self.x11 else None
+        # bottom under a panel or off the monitor: keep it reachable —
+        # moved into the work area on X11, shrunk to fit it under Wayland,
+        # where the compositor places the window and only the size can
+        # be set.
+        area = work_area(self.window)
         if area is not None:
-            new = logic.clamp_to_visible(new, area)
+            new = logic.placed_machine_frame(new, area, self.x11)
         self._set_min_size()
         self.window.set_default_size(new.w, new.h)
         if self.x11 and (new.x, new.y) != (frame.x, frame.y):
