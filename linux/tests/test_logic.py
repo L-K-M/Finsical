@@ -1381,9 +1381,10 @@ class TestCrashExhaustedPanel(unittest.TestCase):
         web/main.ts on older ones)."""
         web = LINUX_DIR.parent / "web"
         for name in ("tanksave.ts", "main.ts"):
-            match = re.search(
-                r'SAVE_KEY = "([^"]+)"', (web / name).read_text("utf-8")
-            )
+            path = web / name
+            if not path.is_file():
+                continue
+            match = re.search(r'SAVE_KEY = "([^"]+)"', path.read_text("utf-8"))
             if match is not None:
                 self.assertEqual(logic.TANK_STORE_KEY, match.group(1))
                 return
