@@ -267,7 +267,7 @@ try {
     await evalJs("document.getElementById('dropmsg').textContent = ''");
     await evalJs(`__probe.dropFolder(${JSON.stringify(folder)}, ` +
                  `${JSON.stringify(files)})`);
-    await waitFor("__probe.said() !== ''");
+    await waitFor("__probe.said().startsWith('Added ')");
     return evalJs("__probe.said()");
   };
   const settled = (expected) => waitFor(
