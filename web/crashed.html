@@ -5,74 +5,135 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Finsical</title>
 <!-- The page the shells load when the tank page's web process keeps
-     dying: a plain sentence, Try Again, and Export the last saved tank.
-     Self-contained (no bundle) so it renders even when the tank page
-     cannot. Same app origin as the tank, so localStorage — the save —
-     is shared. -->
+     dying. Self-contained (no bundle) so it renders even when the tank
+     page cannot, but styled from the same sheets the alerts use:
+     osmium.css (frame, buttons, default ring, the Osmium Charcoal font
+     variable app.css also uses) and app.css (.alertwin and friends).
+     Same app origin as the tank, so localStorage — the save — is shared. -->
+<link rel="stylesheet" href="osmium.css">
+<link rel="stylesheet" href="app.css">
 <style>
-  body { margin: 0; min-height: 100vh; display: flex; align-items: center;
-         justify-content: center; background: #dddddd; color: #000;
-         font: 13px "Lucida Grande", "Helvetica Neue", Arial, sans-serif; }
-  .card { max-width: 34em; margin: 12px; padding: 18px 22px; background: #fff;
-          border: 1px solid #000; box-shadow: 2px 2px 0 #999; }
-  h1 { font-size: 15px; margin: 0 0 10px; }
-  p { margin: 0 0 14px; line-height: 1.4; }
-  .row { display: flex; gap: 10px; flex-wrap: wrap; }
-  button { font: inherit; padding: 4px 14px; background: #fff; color: #000;
-           border: 1px solid #000; border-radius: 3px; cursor: pointer; }
-  button:active { background: #dddddd; }
-  button[disabled] { color: #777; border-color: #999; cursor: default; }
-  #note { margin: 10px 0 0; min-height: 1em; font-size: 12px; color: #444; }
+  body { margin: 0; min-height: 100vh; background: #dddddd; }
+  /* Center the alert in the scrim, as the tank page's alerts are. */
+  .alertscrim { display: flex; align-items: center; justify-content: center; }
+  .alertwin { position: relative; width: min(26em, calc(100vw - 32px)); }
+  .crashline2 { margin-top: 9px; }
+  #crashnote { grid-column: 2; margin-top: 9px; min-height: 1em;
+               font-size: 11px; }
+  /* The window's title bar; stripes parted around the measured title. */
+  .crashtitlebar { position: relative; height: 20px; margin: -14px -14px 12px;
+                   border-bottom: 1px solid #000; }
+  .crashtitlebar .osm-title { position: static; display: block; text-align: center;
+                              top: auto; }
 </style>
 </head>
 <body>
-<div class="card">
-  <h1>Finsical</h1>
-  <p>The tank page stopped several times in a row, so Finsical stopped
-     restarting it. Your tank is saved &mdash; nothing was lost.</p>
-  <div class="row">
-    <button id="again">Try Again</button>
-    <button id="export">Export the last saved tank</button>
+<div class="alertscrim" style="position:fixed">
+  <div class="alertwin osm-system" role="alertdialog" aria-modal="true"
+       aria-label="Finsical" tabindex="-1">
+    <div class="crashtitlebar">
+      <div class="osm-stripes osm-stripes-l"></div>
+      <div class="osm-title" id="crashtitle">Finsical</div>
+      <div class="osm-stripes osm-stripes-r"></div>
+    </div>
+    <div class="alerticon" aria-hidden="true">
+      <svg width="32" height="32" viewBox="0 0 32 32">
+        <polygon points="16,3 30,28 2,28" fill="#ffff66" stroke="#000"/>
+        <rect x="15" y="10" width="2" height="10" fill="#000"/>
+        <rect x="15" y="23" width="2" height="2" fill="#000"/>
+      </svg>
+    </div>
+    <div class="alerttext">
+      The tank keeps stopping, so Finsical no longer restarts it by itself.
+      <div class="crashline2" id="crashline2"></div>
+      <div id="crashnote"></div>
+    </div>
+    <div class="alertbuttons">
+      <button class="osm-button" id="empty" hidden>Start with an Empty Tank</button>
+      <button class="osm-button" id="export">Export Saved Tank…</button>
+      <button class="osm-button osm-default" id="again">Try Again</button>
+    </div>
   </div>
-  <p id="note"></p>
 </div>
 <script>
 (function () {
   var SAVE_KEY = "finsical:tank";
   var saved = null;
   try { saved = localStorage.getItem(SAVE_KEY); } catch (e) { /* storage off */ }
+  // Read the store before saying anything about it.
+  document.getElementById("crashline2").textContent = saved
+    ? "The last saved tank is still here."
+    : "No saved tank was found.";
   var exportBtn = document.getElementById("export");
-  var note = document.getElementById("note");
-  if (!saved) {
-    exportBtn.disabled = true;
-    note.textContent = "No tank has been saved yet.";
-  }
-  document.getElementById("again").addEventListener("click", function () {
+  var note = document.getElementById("crashnote");
+  if (!saved) exportBtn.disabled = true;
+
+  // The shell appends ?failures=N: after the second failure in a row the
+  // tank page itself may be the crasher, so offer the empty start.
+  var failures = 0;
+  var m = /[?&]failures=(\d+)/.exec(location.href);
+  if (m) failures = parseInt(m[1], 10);
+  var emptyBtn = document.getElementById("empty");
+  if (failures >= 2 && saved) emptyBtn.hidden = false;
+
+  // Part the title stripes around the measured title, as window.ts does.
+  var title = document.getElementById("crashtitle");
+  var bar = title.parentElement;
+  var w = title.offsetWidth;
+  bar.style.setProperty("--osm-title-x", Math.max(24, (bar.clientWidth - w) / 2) + "px");
+  bar.style.setProperty("--osm-title-w", w + "px");
+
+  var again = document.getElementById("again");
+  again.addEventListener("click", function () {
     // Relative on purpose: finsical://app/crashed.html -> the tank page on
     // macOS, https://appassets.androidplatform.net/index.html on Android.
     location.href = "index.html";
   });
+  document.querySelector(".alertwin").addEventListener("keydown", function (e) {
+    if (e.key === "Enter") { e.preventDefault(); again.click(); }
+  });
+  again.focus({ preventScroll: true });
+
   exportBtn.addEventListener("click", function () {
     if (!saved) return;
-    var wk = window.webkit && window.webkit.messageHandlers &&
-             window.webkit.messageHandlers.finsical;
-    if (wk) {
-      // WKWebView ignores <a download>: ask the shell, which reads the
-      // save itself and shows a real save panel.
-      wk.postMessage({ op: "exportSavedTank" });
-      note.textContent = "Choose where to save the tank\u2026";
+    // The panel stays open whatever the export does.
+    try {
+      var wk = window.webkit && window.webkit.messageHandlers &&
+               window.webkit.messageHandlers.finsical;
+      if (wk) {
+        // WKWebView ignores <a download>: ask the shell, which reads the
+        // save itself and shows a real save panel.
+        wk.postMessage({ op: "exportSavedTank" });
+        note.textContent = "Choose where to save the tank…";
+        return;
+      }
+      // Android WebView (the download reaches the shell's save picker) and
+      // plain browsers (native download).
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([saved], { type: "application/json" }));
+      a.download = "finsical-tank.fins";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 10000);
+      note.textContent = "Saving finsical-tank.fins…";
+    } catch (e) {
+      note.textContent = "The saved tank could not be exported.";
+    }
+  });
+
+  emptyBtn.addEventListener("click", function () {
+    if (!saved) return;
+    try {
+      // Never delete the old save: keep it under the sidecar key first.
+      localStorage.setItem(SAVE_KEY + ".unreadable", saved);
+      localStorage.removeItem(SAVE_KEY);
+    } catch (e) {
+      note.textContent = "The old save could not be kept — it stays where it is.";
       return;
     }
-    // Android WebView (the download reaches the shell's save picker) and
-    // plain browsers (native download).
-    var a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([saved], { type: "application/json" }));
-    a.download = "finsical-tank.fins";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(function () { URL.revokeObjectURL(a.href); }, 10000);
-    note.textContent = "Saving finsical-tank.fins\u2026";
+    note.textContent = "The old save was kept under " + SAVE_KEY + ".unreadable.";
+    location.href = "index.html";
   });
 })();
 </script>

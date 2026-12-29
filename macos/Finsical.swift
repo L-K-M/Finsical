@@ -1018,6 +1018,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
     /// script ran (the native menu's entry points exist) and the case
     /// art went in, then exit with the verdict.
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        // A tank page that loaded fine resets the crash-page count.
+        if webView === self.webView, webView.url?.lastPathComponent == "index.html" {
+            crashPagesShown = 0
+        }
         guard smokeTest, navigation === tankLoad else { return }
         let js = "typeof window.finsical?.feedFish === 'function' && " +
                  "!!document.querySelector('#shell > *')"
@@ -1036,6 +1040,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
     /// window, and a global count would let one crasher starve every
     /// other window's reload.
     private var recentWebCrashes: [ObjectIdentifier: [Date]] = [:]
+    /// Crash pages shown since the tank page last loaded fine; from the
+    /// second in a row it offers to start with an empty tank.
+    private var crashPagesShown = 0
     /// Rolling window, retry cap, and settling delay for WebContent
     /// crash recovery.
     private static let crashRetryWindow: TimeInterval = 60
@@ -1061,8 +1068,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
             // Past the cap the tank window would stay blank; show the
             // crash page instead — a plain sentence, Try Again, and
             // Export the last saved tank (which needs no tank page).
+            // failures=N lets the page offer "Start with an Empty Tank"
+            // from the second crash page on: the save itself may be the
+            // crasher.
             if webView === self.webView {
-                webView.load(URLRequest(url: page("crashed.html")))
+                crashPagesShown += 1
+                var comps = URLComponents(url: page("crashed.html"),
+                                          resolvingAgainstBaseURL: false)!
+                comps.queryItems = [URLQueryItem(name: "failures",
+                                                 value: String(crashPagesShown))]
+                webView.load(URLRequest(url: comps.url!))
             }
             return
         }
