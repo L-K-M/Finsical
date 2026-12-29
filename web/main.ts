@@ -44,8 +44,10 @@ import { clampDecorCopies, decorCopyRoom, decorRefusal, fetchAddon,
   from "./import.js";
 import { SWAY_AMP, SWAY_BANDS, swayOffset } from "./sway.js";
 import { fileSoundRecords, qualifySoundNames } from "../core/data/snd.js";
-import { isLocalPack, LOCAL_PREFIX, localPacks, packDelete, packPut, sndsGet,
-         sndsMerge, sndsRemove } from "./store.js";
+import { isLocalPack, LOCAL_PREFIX, localPacks, packDelete, packPut, packGet,
+         sndsGet, sndsMerge, sndsRemove } from "./store.js";
+import { azpackLocalUrl, zipFiles, unzipFiles, readUnzipped }
+  from "./azpackstore.js";
 import { coverCrop, decorCanvases, gravelKey, imageCanvas,
          isBackdropImage, isGravelImage,
          previewOf, sizedDecorCanvases, soundIcon, swimCanvas }
@@ -1407,10 +1409,12 @@ function spawnFish(sheetIdx: number, species: string, pack?: string,
 
 /** A drop-time spawn: splash on success, say why on refusal — after
  * the idx guard, spawnFish only declines a full tank. Drops have no
- * panel to ack, so the explanation goes to the console. */
-function spawnFromDrop(idx: number, species: string): Fish | null {
+ * panel to ack, so the explanation goes to the console. `pack` records
+ * which add-on the fish came from so removeAddon can find it. */
+function spawnFromDrop(idx: number, species: string,
+                       pack?: string): Fish | null {
   if (idx < 0) return null;
-  const f = spawnFish(idx, species);
+  const f = spawnFish(idx, species, pack);
   if (f) audio.splash(panFor(f.x, TANK.width));
   else console.warn(`Tank is full — ${FISH_CAP} fish max. ` +
     "Release one from Tank Overview first.");
@@ -3456,6 +3460,38 @@ const packFetch = async (p: string): Promise<Uint8Array> => {
 // Add-ons the launch-time restore couldn't fetch — retried in the
 // background by retryRestores once the chain settles.
 let restoreFailed: Importable[] = [];
+/** Restore dropped .azpack folders from their stored zip blobs. Each
+ *  local: URL in installedAddons that ends in .azpack was a folder drop;
+ *  the zip is unpacked and loaded like a fresh drop. A damaged or
+ *  missing blob is skipped with a message — it must not take down the
+ *  rest of the launch. */
+async function restoreStoredAzpacks(): Promise<void> {
+  for (const it of installedAddons) {
+    if (!isLocalPack(it.url) || !it.url.endsWith(".azpack")) continue;
+    try {
+      const blob = await packGet(it.url);
+      if (!blob) {
+        console.warn(`stored azpack ${it.url}: no blob, skipped`);
+        continue;
+      }
+      const files = unzipFiles(blob);
+      const read = readUnzipped(files);
+      const pack = await loadAzpack(read);
+      const idx = usePack(pack, read);
+      if (idx >= 0) sheetBySpecies.set(pack.manifest.tag, idx);
+      const imgs: IndexedImage[] = [];
+      for (const c of pack.manifest.chunks) {
+        if (!c.image) continue;
+        try { imgs.push(await decodeIndexedPng(await read(c.image))); }
+        catch { /* keep going without that image */ }
+      }
+      pickBackdrop(imgs, it.url, false);
+      console.info(`stored azpack restored: ${it.url}`);
+    } catch (e) {
+      console.warn(`stored azpack ${it.url} damaged, skipped:`, e);
+    }
+  }
+}
 // Sound records the launch restored from storage (dropped files and
 // installed sound add-ons alike).
 let storedSounds = 0;
@@ -3479,8 +3515,14 @@ void (async () => {
   })
   // Saved add-ons re-import after the bundled pack; once they've landed,
   // rebind saved fish to their species' actual sheet slot and heal
-  // pre-spawning rosters that never gained their fish.
-  .then(() => importPanel.restore([...installedAddons], stillListed))
+  // pre-spawning rosters that never gained their fish. Stored .azpack
+  // folders are restored by restoreStoredAzpacks above — importAddon
+  // can't decode their zip blobs, so they are filtered out here.
+  .then(() => restoreStoredAzpacks())
+  .then(() => importPanel.restore(
+    [...installedAddons].filter((a) =>
+      !(isLocalPack(a.url) && a.url.endsWith(".azpack"))),
+    stillListed))
   .then((failed) => {
     restoreFailed = failed;
     // The user's chosen scenery wins over install-recency — applied
@@ -3716,19 +3758,39 @@ window.addEventListener("drop", (e) => {
     };
     if (flat.has("manifest.json")) {
       const pack = await loadAzpack(readFile);
+      // Store the folder as a single zip blob so it survives a restart.
+      // A full store must never cost the tank's own save: the pack still
+      // applies for this session, but the keeper is told it won't persist.
+      const folderName = entries[0]?.name ?? pack.manifest.tag ?? "dropped";
+      const localUrl = azpackLocalUrl(folderName);
+      const allFiles = new Map<string, Uint8Array>();
+      for (const [path, file] of flat)
+        allFiles.set(path, new Uint8Array(await file.arrayBuffer()));
+      const stored = await packPut(localUrl, zipFiles(allFiles))
+        .catch(() => null);
+      const persisted = stored === true;
+      const srcUrl = persisted ? localUrl : "";
       const idx = usePack(pack, readFile);
-      const spawn = spawnFromDrop(idx, pack.manifest.tag);
+      const spawn = spawnFromDrop(idx, pack.manifest.tag,
+                                  persisted ? localUrl : undefined);
       const imgs: IndexedImage[] = [];
       for (const c of pack.manifest.chunks) {
         if (!c.image) continue;
         try { imgs.push(await decodeIndexedPng(await readFile(c.image))); }
         catch { /* keep going without that image */ }
       }
-      pickBackdrop(imgs, "", true);
-      dropSay(idx >= 0 && !spawn
+      pickBackdrop(imgs, srcUrl, true);
+      if (persisted)
+        recordInstall({ section: "fish",
+                        inner: pack.manifest.tag ?? folderName,
+                        url: localUrl });
+      dropSay(!persisted
+        ? "Store is full — this add-on lasts for this session only."
+        : idx >= 0 && !spawn
         ? fishRefusal("fish") ?? "The tank is full."
         : `Added ${pack.manifest.tag?.trim() || "the add-on"}.`);
-      console.info(`azpack imported: ${flat.size} files`);
+      console.info(`azpack imported: ${flat.size} files` +
+        (persisted ? ` (stored as ${localUrl})` : " (session only)"));
       return;
     }
     // Audio files (mp3/wav/…) and 'snd ' resource forks — a dropped
