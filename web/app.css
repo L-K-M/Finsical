@@ -453,6 +453,16 @@ body.crt canvas#tank { opacity: 0; }
 .ocell-name { position: relative; flex: 1; min-width: 150px; padding-left: 50px; }
 .ocell-kind { flex: none; width: 96px; }
 .ocell-status { flex: 0 1 136px; min-width: 0; }
+/* At a 340px window the columns overflow by ~66px (Name min 150 +
+   Kind 96 + Status 136 against ~316px of content area) and Status
+   absorbs all of it, shrinking to ~70px — "Swimming, full" truncates
+   to "Swimmin…". The Kind column carries short values ("Fish",
+   "Plant"); below 400px, narrow it to 72px so Status keeps ~94px and
+   the common status labels fit. "Accessory" (9 chars) still fits in
+   72px minus padding. */
+@media (max-width: 400px) {
+  .ohead-kind, .ocell-kind { width: 72px; }
+}
 /* The name truncates itself, so a selected name's ellipsis stays white
    on the highlight. */
 .oname {
