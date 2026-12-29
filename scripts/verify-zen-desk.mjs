@@ -196,9 +196,12 @@ try {
     assert.equal(h, 200 * s, `glass height ${h} != ${200 * s}`);
     assert.equal(x, Math.round((1000 - 320 * s) / 2), "not centered horizontally");
     assert.equal(y, Math.round((760 - 200 * s) / 2), "not centered vertically");
-    // The canvas fills the glass exactly, and the CRT canvas spans it.
+    // The canvas fills the glass exactly. The CRT canvas is
+    // display:none while the tube is off (app.css: canvas#crt),
+    // so it measures zero here; the tube test below asserts its span.
     assert.deepEqual(g.canvas, g.screen, "canvas does not fill the glass");
-    assert.deepEqual(g.crt, g.screen, "CRT canvas does not span the glass");
+    assert.deepEqual(g.crt, [0, 0, 0, 0],
+      "CRT canvas visible while the tube is off");
     console.log(`  [1000x760] glass ${w}x${h} at ${x},${y} (scale ${s})`);
     await shot("f4-zen-fill-1000x760.png");
   });

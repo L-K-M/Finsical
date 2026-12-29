@@ -526,6 +526,13 @@ body.zen .nametag, body.zen #audio-hint {
    from #machine's box, and a display:none container measures 0 and
    would skip the zen layout entirely. */
 body.zen #shell, body.zen #shell-back { display: none; }
+/* A desk picture never scrolls. Without this the transient overflow
+   while the window is being resized makes a scrollbar appear, the
+   layout measures the reduced room, and stays stale once the
+   scrollbar vanishes (no resize event fires) — the glass ends up
+   off-center. Probed: 390x844@dpr2 after a 1920x1080 size measured
+   28,315 without the rule, 35,322 (exactly centered) with it. */
+body.zen { overflow: hidden; }
 /* Inside a native shell the page is normally transparent — the bezel
    supplies the window's shape. Zen hides the bezel too, so the desk
    picture paints its own black surround there as well. */
