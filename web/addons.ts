@@ -3,6 +3,7 @@ import { openBus, TANK_QUIET_MS } from "./bus.js";
 import { qualifySoundNames } from "../core/data/snd.js";
 import { showAlert } from "./alert.js";
 import { BACKDROP_MIN, sortClientDrop } from "./drop.js";
+import { capSoundDrop, DROP_SOUNDS_MAX } from "./dropcap.js";
 import { mountImportPanel } from "./import.js";
 import { previewOf } from "./render.js";
 import { LOCAL_PREFIX, packPut, sndsMerge } from "./store.js";
@@ -90,7 +91,10 @@ async function takeInFiles(dropped: Iterable<File>): Promise<void> {
                      data: new Uint8Array(await file.arrayBuffer()) });
       } catch (err) { console.warn("drop skip:", file.name, err); }
     }
-    const { sounds: recs, pictures, refused } = sortClientDrop(files);
+    const { sounds: allRecs, pictures, refused } = sortClientDrop(files);
+    // Same cap the tank's own drop uses (web/dropcap.ts): a folder of
+    // hundreds of audio files must not decode them all.
+    const { kept: recs, skipped: sndSkipped } = capSoundDrop(allRecs);
     if (recs.length) {
       qualifySoundNames(recs);
       try {
@@ -144,9 +148,12 @@ async function takeInFiles(dropped: Iterable<File>): Promise<void> {
       notes.push(`Couldn't save ${unsaved > 1 ? "those pictures"
         : "the dropped picture"}. If storage is full, remove some add-ons ` +
         "to make room.");
+    if (sndSkipped)
+      notes.push(`${sndSkipped} sound${sndSkipped > 1 ? "s were" : " was"} ` +
+        `skipped — ${DROP_SOUNDS_MAX} per drop is plenty.`);
     if (notes.length)
       showNote(notes.join(" "), failed.length || unheard.length || refused ||
-        unsaved ? "caution" : "note");
+        unsaved || sndSkipped ? "caution" : "note");
 }
 
 window.addEventListener("dragover", (e) => e.preventDefault());
