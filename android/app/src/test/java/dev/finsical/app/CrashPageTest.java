@@ -9,8 +9,9 @@ import org.junit.Test;
 
 /**
  * Pins the crash page's words for the Android shell: the page is served
- * from the APK's bundled web root (web/crashed.html), and the coordinator
- * fixed this wording across all three shells.
+ * from the APK's bundled web root (web/crashed.html). All three shells
+ * (macOS, Android, Linux) serve this one page, so the owner reads the
+ * same words on every system.
  */
 public class CrashPageTest {
     private static String crashPage() throws Exception {
@@ -20,7 +21,7 @@ public class CrashPageTest {
     }
 
     @Test
-    public void hasTheFixedWording() throws Exception {
+    public void hasTheSharedWording() throws Exception {
         String html = crashPage();
         assertTrue(html.contains("Finsical"));
         assertTrue(html.contains("The tank keeps stopping, so Finsical no " +
