@@ -632,6 +632,73 @@ describe("deriveStats", () => {
     expect(hint).toMatch(/Rust Remedy/);
     expect(hint).not.toMatch(/uses up oxygen/i);
   });
+
+  // ---- Re-dosing advice and computed O2 cost (sixth stretch) ----
+
+  it("White Spot needs a second dose: the hint says so", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }], // White Spot
+      aquarium: { doses: [] },
+    });
+    const hint = s.advice.join(" ");
+    // Measured (medicines.txt, 20 seeds): White Spot needs 2 doses of
+    // Green Remedy, 2-3 of Methylene Blue. One dose is not enough.
+    expect(hint).toMatch(/one dose isn't enough|second dose|next dose|again|another dose/i);
+  });
+
+  it("Red Rust needs a second dose: the hint says so", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 5 }], // Red Rust
+      aquarium: { doses: [] },
+    });
+    const hint = s.advice.join(" ");
+    // Measured: Red Rust needs 2-3 doses of Rust Remedy.
+    expect(hint).toMatch(/one dose isn't enough|second dose|next dose|again|another dose/i);
+  });
+
+  it("Bellworm is cured in one dose: no re-dosing advice", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 2 }], // Bellworm
+      aquarium: { doses: [] },
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).not.toMatch(/one dose isn't enough|second dose|next dose|another dose/i);
+  });
+
+  it("when a dose is dissolving, says to give the next when it has dissolved", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }], // White Spot
+      aquarium: { doses: [{ id: 1100, ml: 150 }] }, // Green Remedy dissolving
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/wait/i);
+    // For a multi-dose disease, the hint should say to re-dose after.
+    expect(hint).toMatch(/next|again|another|second/i);
+  });
+
+  it("O2 cost is computed from medicine perMl data, not a hand-written list", () => {
+    // Green Remedy perMl.o2 = -0.05, Methylene Blue = -4.5, Rust Remedy = none.
+    // curesFor must order by the perMl data itself, not a literal list:
+    const byCost = [...MEDICINES]
+      .filter((m) => m.kind === 1 && (m.cures >> 0 & 1))
+      .sort((a, b) => Math.abs(a.perMl.o2 ?? 0) - Math.abs(b.perMl.o2 ?? 0))
+      .map((m) => m.name);
+    expect(curesFor(0)).toEqual(byCost);
+    expect(curesFor(0)[0]).toBe("Green Remedy"); // 0.05 < 4.5, from data
+    // The care hint never recommends the costly one, not even with a
+    // warning: Methylene Blue at the label dose costs 13.5 mg/L of O2 at
+    // 100 L and cures nothing Green Remedy doesn't (good-owner.txt), so
+    // naming it next to a cheap cure makes an obedient owner lose fish.
+    // (Changed from #601's version, which expected Methylene Blue to be
+    // named with an oxygen warning — that contradicts the decision.)
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }], // White Spot
+      aquarium: { doses: [] },
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Green Remedy/);
+    expect(hint).not.toMatch(/Methylene Blue/);
+  });
 });
 
 describe("labels", () => {
