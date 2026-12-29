@@ -567,7 +567,16 @@ document.body.appendChild(tankFile);
 tankFile.addEventListener("change", () => {
   const f = tankFile.files?.[0];
   tankFile.value = ""; // picking the same file twice must re-fire
-  if (!f || !tankOwner) return;
+  if (!f) return;
+  // A view-only copy must not close the picker without a word: say it,
+  // the way setArrange does.
+  if (!tankOwner) {
+    showAlert({ icon: "caution",
+                text: "This copy of the tank is view only — an imported " +
+                      "tank would not be saved here.",
+                buttons: [{ title: "OK", default: true, cancel: true }] });
+    return;
+  }
   // A saved tank is a few KB of JSON; anything bigger isn't one, and
   // a huge file would freeze the tab in JSON.parse before parseTank
   // ever saw it.
