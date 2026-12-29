@@ -373,7 +373,8 @@ AquaZone did:
 | Change Water | The water change |
 | The Auto Feed timer trips | The timer chime, when that sound is installed |
 | A fish becomes hungry enough to beg | The timer chime as a dinner bell |
-| A fish is born, dies, falls sick or recovers | The corresponding life-event sound and a notice |
+| A fish is born | The corresponding life-event sound and a diary entry in Tank Stats, with no event notice |
+| A fish dies, falls sick or recovers | The corresponding life-event sound and a notice |
 | The lamp goes on or off | The light switch |
 | An alert opens (the tap sign, a refused feed, a tank-file problem) | The game's caution sound (pipopa) when the sound set carries it; otherwise, a synthesized classic Mac beep |
 
