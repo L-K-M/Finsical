@@ -34,4 +34,10 @@ describe("capSnds", () => {
     expect(out.map((r) => r.name)).toEqual(["x", "y"]);
     expect(dropped).toBe(0);
   });
+
+  it("keeps a record that exactly fills the cap", () => {
+    const { out, dropped } = capSnds(null, [rec("exact", 100)], 100);
+    expect(out.map((r) => r.name)).toEqual(["exact"]);
+    expect(dropped).toBe(0);
+  });
 });

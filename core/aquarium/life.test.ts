@@ -1,7 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { Cause, cure, eat, newLife, rescaleStomach, sanitizeLife,
-         startSickness, stepAge, shock, stomachSize, susceptibleTo,
-         vitalityAt, waterReadings, worstOutsideIdeal } from "./life.js";
 import { DISEASES, WHITE_SPOT } from "./disease.js";
 import { tapWater } from "./water.js";
 import { makeRng } from "../rng.js";
@@ -262,5 +259,44 @@ describe("water readings (C25-14)", () => {
     expect(waterReadings(w).mineral).toBe(600);
     w.calcium = 327.68 * 100; w.magnesium = 0; // exactly the wrap point
     expect(waterReadings(w).mineral).toBeCloseTo(327.68, 5);
+  });
+});
+describe("owner rule regressions", () => {
+  const ctxFor = (rand: () => number) => ({
+    rand, care: DEFAULT_CARE, weight: 25,
+    events: { died: () => {}, sick: () => {}, recovered: () => {} },
+  });
+
+  it("includes the upper bound in a random integer", () => {
+    expect(randInt(() => 0.999999, 1, 5)).toBe(5);
+  });
+
+  it("uses the original vitality divisor for damage", () => {
+    const rand = makeRng(1);
+    const life = newLife(rand, DEFAULT_CARE, 0);
+    life.health = 100;
+    life.vitality = 20;
+    lowerHealth(life, 20, Cause.oxygen, ctxFor(rand));
+    expect(life.health).toBe(100);
+  });
+
+  it("keeps the sick healing multiplier", () => {
+    const life = newLife(makeRng(2), DEFAULT_CARE, 0);
+    life.health = 50;
+    life.vitality = 99;
+    life.sick = { disease: 0, amount: 1 };
+    raiseHealth(life, 20);
+    expect(life.health).toBe(51);
+  });
+
+  it("starts old age only beyond the life span", () => {
+    const rand = makeRng(3);
+    const life = newLife(rand, DEFAULT_CARE, 0);
+    life.age = DEFAULT_CARE.lifeSpan - 600;
+    life.health = 100;
+    life.vitality = life.vitalityBase = 0;
+    life.clock.old = 0;
+    stepAge(life, 600, false, ctxFor(rand));
+    expect(life.health).toBe(100);
   });
 });

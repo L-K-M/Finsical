@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as water from "./water.js";
 import { makeRng } from "../rng.js";
 import { DEFAULT_CARE } from "../data/species.js";
 import type { SpeciesCare } from "../data/species.js";
@@ -14,6 +15,11 @@ const DAY = 24 * 60;
 /** Run live, an hour at a time: longer single steps are catch-up. */
 function live(a: Aquarium, minutes: number, fish: Resident[]): void {
   for (let m = minutes; m > 0; m -= 60) a.advanceMinutes(Math.min(60, m), fish);
+}
+
+/** Make a zero-time guard observable without changing production code. */
+function pendingMinute(a: Aquarium): void {
+  (a as unknown as { carry: number }).carry = 1;
 }
 
 function resident(id: number, rand: () => number,
@@ -192,6 +198,19 @@ describe("plants", () => {
       expect(idle.water.o2).toBeCloseTo(bare.water.o2, 6);
       expect(idle.water.co2).toBeCloseTo(bare.water.co2, 6);
       expect(idle.water.nitrate).toBeCloseTo(bare.water.nitrate, 6);
+    }
+  });
+
+  it("does not issue plant writes at plantSize 0", () => {
+    const spy = vi.spyOn(water, "addElement");
+    try {
+      const a = new Aquarium(makeRng(1));
+      a.plantSize = 0;
+      a.advanceMinutes(60, []);
+      expect(spy.mock.calls.filter(([, element]) => element === "co2"))
+        .toHaveLength(0);
+    } finally {
+      spy.mockRestore();
     }
   });
 });
@@ -403,6 +422,20 @@ describe("review round 1", () => {
     expect(r.life.dead?.cause).toBe(Cause.oxygen);
   });
 
+  it("ignores a zero real-time step with a pending minute", () => {
+    const a = new Aquarium(makeRng(32));
+    pendingMinute(a);
+    a.advance(0, []);
+    expect(a.minutes).toBe(0);
+  });
+
+  it("ignores a zero minute step with a pending minute", () => {
+    const a = new Aquarium(makeRng(32));
+    pendingMinute(a);
+    a.advanceMinutes(0, []);
+    expect(a.minutes).toBe(0);
+  });
+
   it("ignores an infinite time step", () => {
     const a = new Aquarium(makeRng(32));
     a.advance(Infinity, []);
@@ -466,6 +499,12 @@ describe("water change", () => {
     w.nitrate = 1000;
     mixIn(w, tapWater(100, 26, true), 0.9);
     expect(w.nitrate).toBeCloseTo(100, 6);
+  });
+  it("clamps a zero water change to the minimum fraction", () => {
+    const a = new Aquarium(makeRng(10));
+    a.food = 100;
+    a.changeWater(0, 26, []);
+    expect(a.food).toBe(99);
   });
 
   it("caps oxygen at the mixed temperature's saturation", () => {
