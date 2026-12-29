@@ -25,7 +25,8 @@ const browser = findBrowser();
 // the shipped API.
 const probe = `
 window.__probe = {
-  sim, audio, tankOwner, onBusMessage, tankSnapshot, tickSim, feedFish,
+  sim, audio, get tankOwner() { return claim.owned; },
+  onBusMessage, tankSnapshot, tickSim, feedFish,
   applySoundConfig, applyLighting, applyEffects, setNames, setCrt, setPaused,
   toggleAutoFeed, openInfo, render, noteGlassTap, addMedicine, showAlert, alertOpen,
   machineId: () => machine.id, machineAsset: id => machineById(id).image,

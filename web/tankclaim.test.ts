@@ -290,4 +290,25 @@ describe("tank lease", () => {
     expect(c.owned).toBe(true); // our own release is not a loss
     vi.unstubAllGlobals();
   });
+
+  it("owned is false on pagehide after a rival took the lease", () => {
+    // A hidden tab whose heartbeat never ran is closed after a rival
+    // took over: its pagehide release must not count as ownership, or
+    // the saveTank listener after it writes the older tank over the
+    // new owner's.
+    const { store, setRaw } = fakeStore();
+    let pagehide: (() => void) | null = null;
+    const win = { addEventListener: (t: string, fn: () => void) => {
+      if (t === "pagehide") pagehide = fn;
+    } };
+    vi.stubGlobal("window", win);
+    const c = claimTank(() => {}, store);
+    expect(c.owned).toBe(true);
+    setRaw(JSON.stringify({ id: "b", at: Date.now() }));
+    expect(c.owned).toBe(false);
+    pagehide!();
+    expect(c.owned).toBe(false);
+    expect(readLease(store.get())?.id).toBe("b"); // rival untouched
+    vi.unstubAllGlobals();
+  });
 });
