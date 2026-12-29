@@ -85,6 +85,20 @@ export async function backfillStarterSounds(
   markSoundsHandled();
 }
 
+/**
+ * When the first-launch dialog may be built: only once the tank has
+ * painted a frame that also ran a sim tick — or the tank is paused, so
+ * no tick will ever come. Building the dialog any earlier gates the
+ * first frame and the first tick on dialog construction (measured on a
+ * cold profile: ~60 ms at 1x CPU, ~90 ms at 4x; see the PR that added
+ * this gate). `ticked` counts frames that rendered after running at
+ * least one sim tick; the gate opens at the first of them and stays
+ * open, so the caller can clear its pending flag once it fires.
+ */
+export function welcomeGate(ticked: number, paused: boolean): boolean {
+  return ticked > 0 || paused;
+}
+
 /** Offer the starter set, or on a "retry" launch what's left of it.
  * The welcome counts as unanswered until a button is pressed. Once
  * stocking starts, an unfinished run (a failure or Stop, then Not Now,
