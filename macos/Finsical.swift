@@ -233,11 +233,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         // Windows (Cmd-`) unless it opts in, as the floating tank does.
         w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary,
                                 .participatesInCycle]
-        // A saved frame that only grazes a screen (left on a display
-        // unplugged since) restores as a sliver a borderless window can't
-        // be grabbed from — hold client windows to the tank's own rule
-        // (restoreTankFrame) and open them beside the tank instead.
-        if fresh || !AppDelegate.grabbable(w.frame),
+        // A saved frame that leaves only the window's lower half on a
+        // screen (parked on a display unplugged since) restores with
+        // its title bar off-screen, and a client window drags by the
+        // title bar only — so clients get their own rule (below), not
+        // the tank's whole-frame one (restoreTankFrame; the case drags
+        // from anywhere). host.show above has already expanded a
+        // window folded to its title bar, so w.frame is full height.
+        if fresh || !AppDelegate.grabbableClient(w.frame),
            let vis = (window.screen ?? NSScreen.main)?.visibleFrame {
             w.setFrameTopLeftPoint(AppDelegate.besideTank(
                 window.frame, size: w.frame.size, visible: vis,
@@ -269,6 +272,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         NSScreen.screens.contains {
             let i = $0.visibleFrame.intersection(f)
             return i.width >= 64 && i.height >= 44
+        }
+    }
+
+    /// A client window's title-bar height: the page's 22 px collapsed
+    /// window plus the shell's 1 pt shadow (Osmium's shadedH). A
+    /// windowshaded window is exactly this tall.
+    private static let clientTitleBar: CGFloat = 23
+
+    /// Whether `f` shows a grabbable piece of its title bar on some
+    /// screen: the top min(23, height) points must lie fully inside a
+    /// screen's visible frame (whole strip height, not a cut sliver)
+    /// and be at least 64 pt wide there. Same rule as the Linux
+    /// shell's client_grabbable_on_any. Client windows drag by their
+    /// title bar, so anything less strands an unmovable window.
+    private static func grabbableClient(_ f: NSRect) -> Bool {
+        let barH = min(clientTitleBar, f.height)
+        let strip = NSRect(x: f.minX, y: f.maxY - barH,
+                           width: f.width, height: barH)
+        return NSScreen.screens.contains {
+            let i = $0.visibleFrame.intersection(strip)
+            return i.width >= 64 && i.height >= barH
         }
     }
 
