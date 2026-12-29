@@ -843,15 +843,15 @@ describe("care from the life model", () => {
     expect(hint({ filterDirt: 90 })).toMatch(/clogging/);
   });
 
-  it("ammonia warns at its ideal edge, nitrate a quarter of the way past it", () => {
+  it("ammonia warns at its ideal edge, nitrate at 37.5% past it", () => {
     const hint = (a: object): string =>
       deriveStats({ ...base, aquarium: { ...water, ...a } }).advice.join(" ");
     // Ammonia: idealMax=2.
     expect(hint({ ammonia: 1.9 })).not.toMatch(/Ammonia/);
     expect(hint({ ammonia: 2 })).toMatch(/Ammonia/);
-    // Nitrate: idealMax=8, liveMax=40, a quarter of the way is 16.
-    expect(hint({ nitrate: 15.9 })).not.toMatch(/Nitrate/);
-    expect(hint({ nitrate: 16 })).toMatch(/Nitrate/);
+    // Nitrate: idealMax=8, liveMax=40; 37.5% of the way is 20.
+    expect(hint({ nitrate: 19.9 })).not.toMatch(/Nitrate/);
+    expect(hint({ nitrate: 20 })).toMatch(/Nitrate/);
     // No hint at nitrate's ideal edge.
     expect(hint({ nitrate: 8 })).not.toMatch(/Nitrate/);
   });

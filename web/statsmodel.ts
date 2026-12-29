@@ -373,9 +373,13 @@ function pctPastIdeal(idealMax: number, liveMax: number, x: number): number {
   return (x - idealMax) * 100 / (liveMax - idealMax);
 }
 
-/** How far past the ideal edge nitrate may climb before its hint. It
- *  harms slowly, so there is time to change water after the hint. */
-const NITRATE_HINT_PCT = 25;
+/** How far past the ideal edge nitrate may climb before its hint. Nitrate
+ *  harms slowly, so the hint can wait: in 90-day good-owner runs it never
+ *  rose above 1.44 mg/L, so thresholds of 8, 12, 16 and 20 mg/L all kept
+ *  the same fish. The highest tested, 20 mg/L, is 37.5 % of the way from
+ *  the ideal edge (8) to the survivable edge (40). Ammonia kills quickly
+ *  and the cure takes days, so its hint fires at the ideal edge itself. */
+const NITRATE_HINT_PCT = 37.5;
 
 function advice(st: TankStats, water: number): string[] {
   const w = st.water;
@@ -427,12 +431,14 @@ function advice(st: TankStats, water: number): string[] {
       "catch up." });
 
   if (w) {
-    // Both hints follow the most sensitive living species. Ammonia fires
-    // at the edge of its ideal range: it kills quickly and the cure takes
-    // days. In 90 simulated days of 24 well-fed fish, ten seeds, a hint
-    // at 2 mg/L (the edge) kept 23 to 24 alive on average, at 3 mg/L
-    // only 12 to 20. Below the edge it saved nobody and spoke up to three
-    // times as often.
+    // Both hints follow the most sensitive living species, but need not
+    // share a percentage: ammonia kills quickly and the cure takes days,
+    // so it warns at the ideal edge. In 90-day good-owner runs (10 seeds,
+    // 1/6/12/24 fish, daily and twice-daily visits), 2 mg/L kept 23.2 to
+    // 24.0 of 24 fish alive (12 fish: 11.7 to 12.0); 3 mg/L dropped to
+    // 12.3 and 19.9. Below 2 mg/L no more fish lived and the hint showed
+    // inside the ideal range on 3 and 1 days at 12 fish, 13.8/14.9 and
+    // 7.8/8.0 days at 24 fish. Six fish never reached 1 mg/L.
     if (w.ammonia >= w.ammoniaIdealMax)
       waterProblems.push({ urgency: 4, hint:
         "Ammonia is building up — change some water. A filter " +
