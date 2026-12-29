@@ -36,6 +36,7 @@ import { tankLayout } from "../core/data/azn.js";
 import type { TankLayout } from "../core/data/azn.js";
 import { bindDialogKeys, mountList, mountPopup, mountWindow, pushButton,
          setButtonTitle } from "osmium-ui";
+import { focusReturn, trapTab } from "./focustrap.js";
 
 const BASE = "https://archive.org/download";
 export const DEFAULT_ITEM = "aquazonewithguppiesandaddons";
@@ -1264,6 +1265,7 @@ export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
   // window it fills the window's content.
   const ov = opts?.host ? null : el("div", "ov");
   let card: HTMLElement;
+  let overlayWin: HTMLElement | null = null;
   if (ov) {
     ov.style.display = "none";
     const win = el("div", "iwin");
@@ -1271,6 +1273,7 @@ export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
     win.setAttribute("aria-label", "Import add-ons");
     ov.appendChild(win);
     document.body.appendChild(ov);
+    overlayWin = win;
     card = mountWindow(win, {
       title: "Import Add-ons",
       onClose: () => close(),
@@ -1280,6 +1283,13 @@ export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
     card = opts!.host!;
   }
   card.classList.add("imp");
+
+  // Keyboard focus stays inside the overlay while it is up and returns
+  // to whatever opened it when it closes (web/focustrap.ts). In the
+  // Import Add-ons window (host mode) the window's own keys apply.
+  const returnFocus = focusReturn();
+  if (ov && overlayWin)
+    trapTab(overlayWin, () => ov.style.display !== "none");
 
   const head = el("div", "ihead");
   const showLabel = el("label", "osm-popup-title ishow", "Show:");
@@ -2051,6 +2061,7 @@ export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
     // which must work after a reopen. The Blob URL goes when the pane
     // is rebuilt.
     stopSound();
+    returnFocus.restore();
   }
   if (ov) {
     ov.addEventListener("pointerdown", (e) => {
@@ -2072,8 +2083,12 @@ export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
   return {
     open() {
       if (ov) {
+        const opening = ov.style.display === "none";
         ov.style.display = "block";
         placeOverlay();
+        // Remember the opener before the overlay takes focus, so
+        // close() can hand focus back to it.
+        if (opening) returnFocus.capture();
       }
       listHost.focus({ preventScroll: true });
       if (!loaded) { loaded = true; loadListing(); }

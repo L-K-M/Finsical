@@ -7,6 +7,7 @@
  */
 import { MENU_SEPARATOR, mountMenuBar, mountWindow, pushButton,
          registerSprites } from "osmium-ui";
+import { focusReturn, trapTab } from "./focustrap.js";
 import { ICON_PALETTE, ICON_SPRITES, MENU_GLYPH } from "./icons.js";
 import { inNativeShell } from "./bus.js";
 import { clockLabel } from "../core/light.js";
@@ -170,6 +171,12 @@ function showDocWindow(title: string,
   document.body.append(ov);
   placeDoc(win);
 
+  // Tab cycles inside the window while it is up, and closing hands
+  // focus back to whatever opened it (web/focustrap.ts).
+  const returnFocus = focusReturn();
+  returnFocus.capture();
+  const detachTrap = trapTab(win, () => docWin === win);
+
   const onResize = () => placeDoc(win);
   const onBackdrop = (e: Event) => { if (e.target === ov) dismiss(); };
   const onKey = (e: KeyboardEvent) => {
@@ -186,8 +193,10 @@ function showDocWindow(title: string,
     window.removeEventListener("resize", onResize);
     ov.removeEventListener("pointerdown", onBackdrop);
     window.removeEventListener("keydown", onKey);
+    detachTrap();
     ov.remove();
     docWin = null;
+    returnFocus.restore();
   }
   docWin = win;
   // A short window scrolls; begin at the document's heading while
