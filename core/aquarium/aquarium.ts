@@ -149,7 +149,7 @@ export class Aquarium {
     if (this.stepWaste(this.clocks.waste) === "applied") this.clocks.waste = 0;
     for (const d of [...this.doses]) {
       d.clock += m;
-      if (this.stepDose(d, fish, catchUp) === "applied") d.clock = 0;
+      if (this.stepDose(d, fish) === "applied") d.clock = 0;
     }
   }
 
@@ -276,7 +276,7 @@ export class Aquarium {
    * 0.2 ml (water treatments). A medicine acts once a release is strong
    * enough for the tank (strength × ml ÷ litres ≥ 1): it cures matching
    * diseases 89% of the time, and past 5 it poisons the fish. */
-  private stepDose(d: Dose, fish: readonly Resident[], catchUp: boolean): Step {
+  private stepDose(d: Dose, fish: readonly Resident[]): Step {
     const med = medicineById(d.medicine);
     if (!med || d.ml <= 0) {
       this.doses.splice(this.doses.indexOf(d), 1);
@@ -287,11 +287,14 @@ export class Aquarium {
     d.clock = Math.min(d.clock, MAX_DOSE_CLOCK);
     const n = Math.min(Math.floor(d.clock * dissolveRate(med.kind)), d.ml);
     if (n < 1) return "wait";
-    // Medicines don't act on fish during catch-up; the original kept
-    // them undissolved until the next live visit, which then released
-    // the whole dose at once as an overdose. Here the dose dissolves
-    // into the water, without its effect on the fish.
-    if (med.kind === 1 && !catchUp) {
+    // Medicines act on fish during catch-up too, in the same steps in
+    // which they dissolve. The clock cap (MAX_DOSE_CLOCK) and the n cap
+    // keep each release the same size as a 60-minute live step, so a
+    // closed laptop cannot release an overdose — it simply lets the
+    // medicine finish curing while the owner is away. (Before, the dose
+    // dissolved during catch-up without touching the fish: the owner
+    // returned to medicine gone and fish still sick.)
+    if (med.kind === 1) {
       // The batching window is unconditional — a sub-threshold dose
       // can still be topped up into an effective one. Past the window,
       // only dissolve what can still reach an effective concentration;
