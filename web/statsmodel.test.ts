@@ -128,24 +128,273 @@ describe("deriveStats", () => {
     expect(s.advice.join(" ")).not.toMatch(/healthy/);
   });
 
-  it("keeps chlorine and oxygen ahead of feeding advice, even when starving", () => {
+  it("combines chlorine and low oxygen into one sentence when both are true", () => {
     const s = deriveStats({ ...base, waterQuality: 0.4,
-      fish: [{ hunger: 0.9, state: "drift" }],
+      fish: [{ hunger: 0.6, state: "drift" }],
       aquarium: { oxygenSat: 0.2, chlorine: 0.5, filterDirt: 95 },
     });
     expect(s.advice).toHaveLength(2);
-    expect(s.advice[0]).toMatch(/chlorine/);
-    expect(s.advice[1]).toMatch(/Oxygen/);
+    // One combined water hint, not two separate ones.
+    expect(s.advice[0]).toMatch(/[Cc]hlorine/);
+    expect(s.advice[0]).toMatch(/oxygen/i);
+    expect(s.advice[1]).toMatch(/hungry/i);
   });
 
-  it("prioritizes chlorine and oxygen before treatment in a sick tank", () => {
+  it("#403: chlorine and oxygen are never hidden by a starving fish", () => {
+    // The acute water danger takes the first slot; the fish problem
+    // takes the second. Neither hides the other.
+    const s = deriveStats({ ...base, waterQuality: 0.4,
+      fish: [
+        { species: "Betta", hunger: 0.95, state: "drift" },
+        { species: "Guppy", hunger: 0.1, state: "drift" },
+        { species: "Tetra", hunger: 0.1, state: "drift" },
+      ],
+      aquarium: { oxygenSat: 0.2, chlorine: 0.5, filterDirt: 95 },
+    });
+    expect(s.advice).toHaveLength(2);
+    expect(s.advice[0]).toMatch(/[Cc]hlorine/);
+    expect(s.advice[0]).toMatch(/oxygen/i);
+    expect(s.advice[1]).toMatch(/Betta.*starving/);
+  });
+
+  it("#403: chlorine and oxygen are never hidden by a sick fish", () => {
     const s = deriveStats({ ...base, waterQuality: 0.2,
-      fish: [{ species: "Guppy", hunger: 0.9, sick: 0 }],
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }],
       aquarium: { oxygenSat: 0.2, chlorine: 0.5 },
     });
     expect(s.advice).toHaveLength(2);
-    expect(s.advice[0]).toMatch(/chlorine/);
-    expect(s.advice[1]).toMatch(/Oxygen/);
+    expect(s.advice[0]).toMatch(/[Cc]hlorine/);
+    expect(s.advice[0]).toMatch(/oxygen/i);
+    expect(s.advice[1]).toMatch(/Guppy.*White Spot/);
+  });
+
+  it("fish/water split: dead fish (water) and sick fish (fish) share the two slots", () => {
+    // No chlorine or oxygen: dead fish is the worst water problem,
+    // sick fish is the worst fish problem. Dead (urgency 2) ties with
+    // sick (urgency 2); water wins the tie.
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 },
+        { species: "Tetra", hunger: 0.3, dead: 12 },
+      ],
+    });
+    expect(s.advice).toHaveLength(2);
+    expect(s.advice[0]).toMatch(/dead/i);
+    expect(s.advice[1]).toMatch(/Guppy.*White Spot/);
+  });
+
+  it("fish/water split: chlorine (water) and sick fish (fish) share the slots", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }],
+      aquarium: { chlorine: 0.5 },
+    });
+    expect(s.advice).toHaveLength(2);
+    expect(s.advice[0]).toMatch(/[Cc]hlorine/);
+    expect(s.advice[1]).toMatch(/Guppy.*White Spot/);
+  });
+
+  it("fish/water split: when only fish have problems, fish gets both slots", () => {
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 },
+        { species: "Betta", hunger: 0.95, state: "drift" },
+        { species: "Tetra", hunger: 0.1, state: "drift" },
+      ],
+    });
+    // avgHunger = (0.3 + 0.95 + 0.1) / 3 = 0.45 < HUNGER_FEED, so the
+    // starving hint fires. Sick (urgency 2) beats starving (urgency 3).
+    expect(s.advice).toHaveLength(2);
+    expect(s.advice[0]).toMatch(/Guppy.*White Spot/);
+    expect(s.advice[1]).toMatch(/Betta.*starving/);
+  });
+
+  it("fish/water split: when only water has problems, water gets both slots", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, state: "drift" }],
+      aquarium: { chlorine: 0.5, ammonia: 3 },
+    });
+    expect(s.advice).toHaveLength(2);
+    expect(s.advice[0]).toMatch(/[Cc]hlorine/);
+    expect(s.advice[1]).toMatch(/[Aa]mmonia/);
+  });
+
+  it("combination of three problems: chlorine, sick, and starving", () => {
+    const s = deriveStats({ ...base, waterQuality: 0.4,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 },
+        { species: "Betta", hunger: 0.95, state: "drift" },
+        { species: "Tetra", hunger: 0.1, state: "drift" },
+        { species: "Molly", hunger: 0.1, state: "drift" },
+      ],
+      aquarium: { chlorine: 0.5 },
+    });
+    // avgHunger = (0.3+0.95+0.1+0.1)/4 = 0.36 < HUNGER_FEED → starving fires.
+    // Water: [chlorine(1)]. Fish: [sick(2), starving(3)].
+    // Slot 1 = chlorine (water, 1 <= 2), slot 2 = sick (worst fish).
+    expect(s.advice).toHaveLength(2);
+    expect(s.advice[0]).toMatch(/[Cc]hlorine/);
+    expect(s.advice[1]).toMatch(/Guppy.*White Spot/);
+    // Starving is third and hidden — but chlorine and sick are both visible.
+    expect(s.advice.join(" ")).not.toMatch(/starving/);
+  });
+
+  it("combination of four problems: chlorine, oxygen, dead, sick", () => {
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 },
+        { species: "Tetra", hunger: 0.3, dead: 12 },
+      ],
+      aquarium: { chlorine: 0.5, oxygenSat: 0.2 },
+    });
+    // Water: [chlorine+oxygen(1), dead(2)]. Fish: [sick(2)].
+    // Slot 1 = chlorine+oxygen (water, 1), slot 2 = sick (fish, 2).
+    // Dead fish (water[1]) is hidden — chlorine+oxygen is more urgent.
+    expect(s.advice).toHaveLength(2);
+    expect(s.advice[0]).toMatch(/[Cc]hlorine/);
+    expect(s.advice[0]).toMatch(/oxygen/i);
+    expect(s.advice[1]).toMatch(/Guppy.*White Spot/);
+  });
+
+  it("F9: all sick fish are named, not just the first", () => {
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 },
+        { species: "Tetra", hunger: 0.3, sick: 0 },
+        { species: "Molly", hunger: 0.3, sick: 0 },
+      ],
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Guppy/);
+    expect(hint).toMatch(/Tetra/);
+    expect(hint).toMatch(/Molly/);
+    expect(hint).toMatch(/White Spot/);
+  });
+
+  it("F9: sick fish with different diseases are all named", () => {
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 },
+        { species: "Tetra", hunger: 0.3, sick: 1 },
+      ],
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Guppy/);
+    expect(hint).toMatch(/White Spot/);
+    expect(hint).toMatch(/Tetra/);
+    expect(hint).toMatch(/Tailrot/);
+  });
+
+  it("F9: two sick fish with the same disease share one hint", () => {
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 },
+        { species: "Tetra", hunger: 0.3, sick: 0 },
+      ],
+    });
+    const sickHints = s.advice.filter((a) => /White Spot/.test(a));
+    expect(sickHints).toHaveLength(1);
+    expect(sickHints[0]).toMatch(/Guppy/);
+    expect(sickHints[0]).toMatch(/Tetra/);
+  });
+
+  it("cures: one medicine treats all diseases present — name it", () => {
+    // White Spot (0) and Tailrot (1): both Green Remedy and Methylene
+    // Blue cure both. The intersection names both.
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 },
+        { species: "Tetra", hunger: 0.3, sick: 1 },
+      ],
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Green Remedy/);
+    expect(hint).toMatch(/Methylene Blue/);
+    // Must NOT name Rust Remedy — it cures neither disease.
+    expect(hint).not.toMatch(/Rust Remedy/);
+  });
+
+  it("cures: diseases needing different medicines name cures per disease", () => {
+    // White Spot (0): Green Remedy or Methylene Blue.
+    // Red Rust (5): only Rust Remedy. No single medicine cures both.
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 },
+        { species: "Molly", hunger: 0.3, sick: 5 },
+      ],
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/White Spot/);
+    expect(hint).toMatch(/Red Rust/);
+    expect(hint).toMatch(/Rust Remedy/);
+    // The hint must not imply Green Remedy treats Red Rust.
+    expect(hint).toMatch(/White Spot: Green Remedy/);
+    expect(hint).toMatch(/Red Rust: Rust Remedy/);
+  });
+
+  it("cures: every pair of the seven curable diseases", () => {
+    // Diseases 0-6 all have at least one cure. For each pair, either
+    // one medicine cures both (name it) or the hint names cures per
+    // disease. The hint must never join incompatible cures with "or".
+    for (let d1 = 0; d1 < 7; d1++) {
+      for (let d2 = d1 + 1; d2 < 7; d2++) {
+        const s = deriveStats({ ...base,
+          fish: [
+            { species: "FishA", hunger: 0.3, sick: d1 },
+            { species: "FishB", hunger: 0.3, sick: d2 },
+          ],
+        });
+        const hint = s.advice.join(" ");
+        const cures1 = curesFor(d1);
+        const cures2 = curesFor(d2);
+        const common = cures1.filter((c) => cures2.includes(c));
+        if (common.length > 0) {
+          // One medicine treats both: it must be named.
+          for (const c of common)
+            expect(hint, `pair ${d1},${d2} should name ${c}`).toMatch(
+              new RegExp(c));
+        } else {
+          // No common cure: each disease's cures must be named
+          // separately, not joined with "or".
+          for (const c of cures1)
+            expect(hint, `pair ${d1},${d2} should name ${c} for d${d1}`)
+              .toMatch(new RegExp(c));
+          for (const c of cures2)
+            expect(hint, `pair ${d1},${d2} should name ${c} for d${d2}`)
+              .toMatch(new RegExp(c));
+        }
+      }
+    }
+  });
+
+  it("cures: ARDS has no known cure and says so", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 7 }],
+    });
+    expect(s.advice.join(" ")).toMatch(/no known cure/i);
+  });
+
+  it("name cap: more than three sick fish with the same disease shows 'and N more'", () => {
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Alpha", hunger: 0.3, sick: 0 },
+        { species: "Beta", hunger: 0.3, sick: 0 },
+        { species: "Gamma", hunger: 0.3, sick: 0 },
+        { species: "Delta", hunger: 0.3, sick: 0 },
+        { species: "Epsilon", hunger: 0.3, sick: 0 },
+      ],
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Alpha/);
+    expect(hint).toMatch(/Beta/);
+    expect(hint).toMatch(/Gamma/);
+    expect(hint).toMatch(/and 2 more/);
+    // Delta and Epsilon are NOT named individually.
+    expect(hint).not.toMatch(/Delta/);
+    expect(hint).not.toMatch(/Epsilon/);
+    // No Oxford comma, no "— and": "Alpha, Beta, Gamma and 2 more".
+    expect(hint).toMatch(/Alpha, Beta, Gamma and 2 more/);
+    expect(hint).not.toMatch(/, and/);
+    expect(hint).not.toMatch(/— and/);
   });
 
   it("does not report low oxygen at half saturation or without fish", () => {
