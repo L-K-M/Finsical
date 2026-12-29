@@ -130,9 +130,10 @@ function dispatchKeys(e: KeyboardEvent): void {
   if (!alert) return;
   const keys = dialogKeys.get(alert);
   if (!keys) return;
-  const t = e.target as HTMLElement | null;
-  if (t?.closest("input:not([type=checkbox]):not([type=range]), " +
-                 "textarea, [contenteditable], button, .osm-menu"))
+  const t = e.target;
+  if (t instanceof Element &&
+      t.closest("input:not([type=checkbox]):not([type=range]), " +
+                "textarea, [contenteditable], button, .osm-menu"))
     return;
   const isOk = e.key === "Enter";
   const isCancel = e.key === "Escape" || (e.metaKey && e.key === ".");
