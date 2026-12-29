@@ -155,7 +155,9 @@ final class PanelLayer extends ViewGroup {
         }
     }
 
-    private int visibleCount() {
+    /** Visible, non-pending panels right now; MainActivity re-applies the
+     *  tank pause from it on start. */
+    int visibleCount() {
         int count = 0;
         for (Panel panel : panels.values()) {
             if (!panel.pending) {

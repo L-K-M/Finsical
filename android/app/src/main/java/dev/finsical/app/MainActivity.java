@@ -122,6 +122,10 @@ public final class MainActivity extends Activity {
     /** The page's file input waiting for the document picker's answer. */
     private ValueCallback<Uri[]> pendingFileChooser;
     private boolean restarting;
+    /** Between onStart and onStop. */
+    private boolean started;
+    /** Set while the tank WebView is paused because panels cover it. */
+    private boolean tankPausedForPanel;
     /**
      * Renderer-loss restarts in this process. Static: recreate() replaces
      * the Activity but keeps the process, so the count survives it. UI
@@ -638,6 +642,30 @@ public final class MainActivity extends Activity {
             dispatcher.unregisterOnBackInvokedCallback(panelBack);
             panelBack = null;
         }
+        syncTankPauseForPanels(visiblePanels);
+    }
+
+    // While a panel covers the tank, pause the tank's WebView: the page
+    // then gets its hidden visibilitychange — saves the tank, suspends
+    // audio, stops the rAF loop — instead of simulating at full rate
+    // behind the panel. Resuming needs no catch-up: the page clamps a
+    // long frame gap to a couple of ticks, so tank time simply did not
+    // advance while the panel was up. Never pauseTimers(): it is global
+    // to every WebView in the process, panels included.
+    private void syncTankPauseForPanels(int visiblePanels) {
+        TankPausePolicy.Action action =
+            TankPausePolicy.next(visiblePanels, started, tankPausedForPanel);
+        if (action == TankPausePolicy.Action.NONE) {
+            return;
+        }
+        tankPausedForPanel = action == TankPausePolicy.Action.PAUSE;
+        if (tank != null) {
+            if (tankPausedForPanel) {
+                tank.onPause();
+            } else {
+                tank.onResume();
+            }
+        }
     }
 
     // API 24-32 only: with enableOnBackInvokedCallback, API 33+ sends Back
@@ -663,9 +691,12 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        started = true;
         for (WebView view : webViews()) {
             view.onResume();
         }
+        // A panel may still be open from before the stop: re-apply.
+        syncTankPauseForPanels(panels != null ? panels.visibleCount() : 0);
     }
 
     @Override
@@ -673,6 +704,10 @@ public final class MainActivity extends Activity {
         for (WebView view : webViews()) {
             view.onPause();
         }
+        started = false;
+        // Cleared without an onResume: onStart resumed every view above
+        // and re-applies the panel pause itself. The two stay balanced.
+        tankPausedForPanel = false;
         super.onStop();
     }
 
