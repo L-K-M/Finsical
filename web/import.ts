@@ -331,16 +331,26 @@ async function fetchTimed<T>(url: string,
 /** Most bytes one archive body may hold. The cache keeps at most
  * ZIP_CACHE_BYTES resolved zips, but that cap counts only what landed —
  * an in-flight body is streamed whole into memory with no limit, so a
- * hostile or misbehaving server could pin gigabytes. Outer zips in the
- * wild run to tens of MB; 512 MB leaves a wide margin. */
+ * hostile or misbehaving server could pin gigabytes. Largest known
+ * importable body today (per ANALYSIS-HISTORY.md / FOLLOW-UPS.md): the
+ * US fish collection zips at 115.7 MB of entries, with all collections
+ * together at about 161 MB (JPN fish 39.5 MB, bonus zip 5.6 MB) —
+ * 512 MB leaves >3x headroom over the largest whole-body import. The
+ * single largest item on archive.org, the Deluxe II hybrid ISO at
+ * 541,442,048 bytes, is read entry-by-entry via Range, never as one
+ * body, so it is not a body case. */
 const MAX_BODY_BYTES = 512 << 20;
 /** Listing pages are HTML: a few MB at most. */
 const MAX_PAGE_BYTES = 4 << 20;
 /** Total decompressed bytes one add-on URL may pull out of its archives.
  * Each zip entry is capped at MAX_ENTRY, but many entries each near
  * that cap would still add up without bound — a crafted zip could ask
- * for 128 MB per pack entry. The real collections decompress to a few
- * tens of MB; 512 MB is a wide margin. */
+ * for 128 MB per pack entry. Largest known real case (per
+ * ANALYSIS-HISTORY.md): all of today's collections together decompress
+ * to about 161 MB (US fish zips 115.7 MB, JPN fish 39.5 MB, bonus zip
+ * 5.6 MB); the largest single collection is the US fish zip set at
+ * 115.7 MB. 512 MB leaves >3x headroom over the largest known entry
+ * total, so nothing importable today is refused. */
 const ZIP_ENTRY_BUDGET = 512 << 20;
 /** Body bytes via a reader so each arrived chunk can kick the stall
  * clock — `r.arrayBuffer()` would give no progress signal. `maxBytes`
