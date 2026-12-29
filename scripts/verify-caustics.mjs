@@ -1,12 +1,12 @@
 // Real Canvas 2D checks. Set FINSICAL_CHROMIUM to a Chrome/Chromium binary.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildSync } from "esbuild";
-import { findBrowser } from "./lib/browser.mjs";
+import { findBrowser, removeTemp } from "./lib/browser.mjs";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const BROWSER_TIMEOUT_MS = 30_000;
@@ -216,4 +216,4 @@ try {
   assert.ok(report.passed.length + report.failures.length > 0, "No Canvas checks ran");
   for (const name of report.passed) console.log("PASS: " + name);
   assert.equal(report.failures.length, 0, report.failures.join("\n"));
-} finally { rmSync(temp, { recursive: true, force: true }); }
+} finally { removeTemp(temp); }

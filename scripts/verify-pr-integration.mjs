@@ -96,6 +96,10 @@ const indexHtml = (await readFile(join(WEB, "index.html"), "utf8"))
            '<script src="fixture.js"></script><script src="bundle.js">');
 assert.notEqual(indexHtml.indexOf("fixture.js"), -1,
                 "index.html no longer loads bundle.js directly");
+// Read once up front like the bundle: a missing install fails here,
+// before Chrome spawns or a request handler can reject.
+const osmiumCss =
+  await readFile(join(ROOT, "node_modules/osmium-ui/osmium.css"));
 const server = createServer(async (request, response) => {
   const pathname = new URL(request.url, "http://localhost").pathname;
   const held = holds.get(pathname);
@@ -114,8 +118,7 @@ const server = createServer(async (request, response) => {
   }
   if (pathname === "/osmium.css") {
     response.setHeader("Content-Type", "text/css");
-    response.end(await readFile(
-      join(ROOT, "node_modules/osmium-ui/osmium.css"))); return;
+    response.end(osmiumCss); return;
   }
   const file = resolve(WEB, "." + (pathname === "/" ? "/index.html" : pathname));
   if (!file.startsWith(WEB + "/")) {
