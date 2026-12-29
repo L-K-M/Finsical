@@ -1,9 +1,11 @@
 // Pins the crash page's words — the shells (macOS, Android, Linux) all
 // serve web/crashed.html, and the coordinator fixed this wording.
-import { readFileSync } from "node:fs";
+// Raw import, the alert.test.ts pattern (web tests have no node types).
 import { describe, expect, it } from "vitest";
 
-const html = readFileSync(new URL("./crashed.html", import.meta.url), "utf8");
+const html = import.meta.glob<string>("./crashed.html", {
+  query: "?raw", import: "default", eager: true,
+})["./crashed.html"]!;
 
 describe("crashed.html wording", () => {
   it("has the fixed title, text, second lines and buttons", () => {
