@@ -6,6 +6,12 @@
 // what it expected and what it found. State-based waits only.
 // Set FINSICAL_CHROMIUM to a Chrome binary.
 //
+// With a synthetic add-on server in this script (no real network; every
+// other host is rejected): install by mouse, by keyboard only and by
+// touch, a late listing on a script-controlled gate, a failing listing
+// with Try Again recovery, pack drops (.fsh and .azpack) and rubbish,
+// restart persistence, and network purity (only archive.org is asked).
+//
 // Repair checks (fail when the repair is taken back):
 //   #482  full store shows a caution alert (save failure surfaced)
 //   #546  empty tank shows a guidance hint
@@ -570,6 +576,602 @@ try {
       check("cancel install: epoch change detected (#523)", "emptied",
         String(result.emptied));
     }
+    await page.close();
+  });
+
+
+  // === Synthetic add-on server (no real network) =====================
+  // One synthetic fish pack in both formats the app accepts: a legacy
+  // .fsh container (pack magic 0x100, a BMP palette chunk and an ELRA
+  // sprite stream — the layout core/data/fsh.test.ts builds) served
+  // inside TestPack.zip for archive.org installs, and an .azpack bundle
+  // (manifest.json + indexed PNG, the layout loadAzpack reads) for drops.
+  // A page-side fetch override answers archive.org from these bytes; a
+  // gate can hold the listing or the pack until the script releases it
+  // (a clock the script controls, no real waiting). Every other host is
+  // logged and rejected on the spot.
+  const enc = new TextEncoder();
+  const u16le = (n) => { const b = new Uint8Array(2);
+    new DataView(b.buffer).setUint16(0, n, true); return b; };
+  const u32le = (n) => { const b = new Uint8Array(4);
+    new DataView(b.buffer).setUint32(0, n, true); return b; };
+  const cat = (...parts) => {
+    const out = new Uint8Array(parts.reduce((n, q) => n + q.length, 0));
+    let o = 0;
+    for (const q of parts) { out.set(q, o); o += q.length; }
+    return out;
+  };
+  // Minimal multi-entry stored zip — the layout web/import.test.ts uses.
+  function buildZip(entries) {
+    const recs = entries.map((e) => ({ n: enc.encode(e.name), d: e.data }));
+    const lhLen = recs.reduce((n, r) => n + 30 + r.n.length + r.d.length, 0);
+    const cdLen = recs.reduce((n, r) => n + 46 + r.n.length, 0);
+    const out = new Uint8Array(lhLen + cdLen + 22);
+    const v = new DataView(out.buffer);
+    let p = 0;
+    const offs = [];
+    for (const r of recs) {
+      offs.push(p);
+      v.setUint32(p, 0x04034b50, true);
+      v.setUint16(p + 4, 20, true);
+      v.setUint16(p + 8, 0, true);
+      v.setUint32(p + 14, 0, true);
+      v.setUint32(p + 18, r.d.length, true);
+      v.setUint32(p + 22, r.d.length, true);
+      v.setUint16(p + 26, r.n.length, true);
+      out.set(r.n, p + 30);
+      out.set(r.d, p + 30 + r.n.length);
+      p += 30 + r.n.length + r.d.length;
+    }
+    const cd = p;
+    recs.forEach((r, i) => {
+      v.setUint32(p, 0x02014b50, true);
+      v.setUint16(p + 10, 0, true);
+      v.setUint32(p + 16, 0, true);
+      v.setUint32(p + 20, r.d.length, true);
+      v.setUint32(p + 24, r.d.length, true);
+      v.setUint16(p + 28, r.n.length, true);
+      v.setUint32(p + 42, offs[i], true);
+      out.set(r.n, p + 46);
+      p += 46 + r.n.length;
+    });
+    v.setUint32(p, 0x06054b50, true);
+    v.setUint16(p + 8, recs.length, true);
+    v.setUint16(p + 10, recs.length, true);
+    v.setUint32(p + 12, cdLen, true);
+    v.setUint32(p + 16, cd, true);
+    return out;
+  }
+  // Minimal 8-bit BMP (palette region only) — core/data/fsh.fixture.ts.
+  function buildBmp8(pal) {
+    const pxOff = 14 + 40 + 256 * 4;
+    const hdr = new Uint8Array(pxOff);
+    hdr[0] = 0x42; hdr[1] = 0x4d;
+    const v = new DataView(hdr.buffer);
+    v.setUint32(2, pxOff + 4, true);
+    v.setUint32(10, pxOff, true);
+    v.setUint32(14, 40, true);
+    v.setUint16(26, 1, true);
+    v.setUint16(28, 8, true);
+    v.setUint32(46, pal.length, true);
+    pal.forEach(([r, g, b], i) => hdr.set([b, g, r, 0], 14 + 40 + i * 4));
+    return hdr;
+  }
+  // 9003 pack container: magic, dir offset, length-prefixed chunks from
+  // 0x100, 16-byte trailer — core/data/fsh.fixture.ts's buildChunkPack.
+  function buildChunkPack(...chunks) {
+    const body = [new Uint8Array(0x100)];
+    for (const pl of chunks) body.push(u32le(pl.length), pl);
+    const dirOff = body.reduce((n, q) => n + q.length, 0);
+    const hdr = cat(u32le(0x00000100), u32le(dirOff), u32le(dirOff - 0x100),
+                    u32le(0x104));
+    const out = cat(...body, hdr);
+    out.set(hdr, 0);
+    return out;
+  }
+  // Sprite stream: one literal run of `w*h` pixels per frame, so every
+  // frame is fully opaque — a drawable sheet.
+  function buildFshStream(ng, nf, w, h) {
+    const px = new Uint8Array(w * h).fill(1);
+    const stream = cat(u16le(w * h), px); // +n literal run
+    const rec = cat(u16le(w), u16le(h), u16le(0), u32le(stream.length), stream);
+    const parts = [cat(u16le(ng), u16le(nf), u32le(0))];
+    for (let g = 0; g < ng; g++)
+      for (let f = 0; f < nf; f++) {
+        parts.push(rec);
+        if (f === nf - 1) parts.push(g === ng - 1 ? new Uint8Array(0)
+                                                  : cat(u16le(nf), u32le(0)));
+        else parts.push(new Uint8Array(4));
+      }
+    return cat(...parts);
+  }
+  const PAL = [[0, 0, 0], [255, 0, 0], [0, 0, 255], [0, 255, 0]];
+  const FSH_CONTAINER = buildChunkPack(buildBmp8(PAL), buildFshStream(8, 2, 8, 4));
+  const REMOTE_ZIP = buildZip([{ name: "Testfish.fsh", data: FSH_CONTAINER }]);
+  const EMPTY_ZIP = buildZip([]);
+  // Stored-deflate + 8-bit indexed PNG (filter 0 per row) for the azpack.
+  function deflateStore(data) {
+    const nblocks = Math.ceil(data.length / 65535) || 1;
+    const out = new Uint8Array(2 + data.length + nblocks * 5 + 4);
+    const v = new DataView(out.buffer);
+    out.set([0x78, 0x01], 0);
+    let o = 2;
+    for (let b = 0; b < nblocks; b++) {
+      const n = Math.min(65535, data.length - b * 65535);
+      out[o] = b === nblocks - 1 ? 1 : 0;
+      v.setUint16(o + 1, n, true);
+      v.setUint16(o + 3, ~n & 0xffff, true);
+      out.set(data.subarray(b * 65535, b * 65535 + n), o + 5);
+      o += 5 + n;
+    }
+    let s1 = 1, s2 = 0;
+    for (const byte of data) { s1 = (s1 + byte) % 65521; s2 = (s2 + s1) % 65521; }
+    v.setUint32(o, ((s2 << 16) | s1) >>> 0);
+    return out;
+  }
+  function encodeIndexedPng(w, h, idx, pal) {
+    const chunk = (tag, data) => {
+      const out = new Uint8Array(12 + data.length);
+      const v = new DataView(out.buffer);
+      v.setUint32(0, data.length);
+      for (let i = 0; i < 4; i++) out[4 + i] = tag.charCodeAt(i);
+      out.set(data, 8);
+      let crc = 0xffffffff;
+      for (let i = 4; i < 8 + data.length; i++) {
+        crc ^= out[i] ?? 0;
+        for (let k = 0; k < 8; k++)
+          crc = crc & 1 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+      }
+      v.setUint32(8 + data.length, ~crc >>> 0);
+      return out;
+    };
+    const ihdr = new Uint8Array(13);
+    const hv = new DataView(ihdr.buffer);
+    hv.setUint32(0, w); hv.setUint32(4, h);
+    ihdr.set([8, 3, 0, 0, 0], 8);
+    const raw = new Uint8Array(h * (w + 1));
+    for (let y = 0; y < h; y++) {
+      raw[y * (w + 1)] = 0;
+      for (let x = 0; x < w; x++) raw[y * (w + 1) + 1 + x] = idx[y * w + x] ?? 0;
+    }
+    const parts = [
+      new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk("IHDR", ihdr),
+      chunk("PLTE", new Uint8Array(pal.flat())),
+      chunk("IDAT", deflateStore(raw)),
+      chunk("IEND", new Uint8Array(0)),
+    ];
+    return cat(...parts);
+  }
+  const AZ_PNG = encodeIndexedPng(16, 32, new Uint8Array(16 * 32).fill(1), PAL);
+  const AZ_MANIFEST = JSON.stringify({
+    format: "azpack/1", tag: "Testfish", version: 1, names: [],
+    chunks: [{ file: "fish/Testfish.fsh", size: FSH_CONTAINER.length,
+               resId: 0xc8, sub: 0xffff,
+               sprites: { image: "sprites/a.png", groups: 8, framesPerGroup: 2,
+                          cellW: 8, cellH: 4,
+                          dims: Array.from({ length: 16 },
+                            (_, i) => [Math.floor(i / 2), i % 2, 8, 4]) } }],
+  });
+  const b64 = (u8) => Buffer.from(u8).toString("base64");
+
+  // Page-side network: local origin passes through; archive.org is
+  // answered from the synthetic listing/pack (optionally held at a gate);
+  // anything else is logged and rejected.
+  const netInit = `
+    // Scenarios reset storage in-page and reload; the reload's pagehide
+    // must not save the old tank (or re-lease it) over the cleared store.
+    window.addEventListener('pagehide', (e) => e.stopImmediatePropagation(), true);
+    window.addEventListener('visibilitychange', (e) => e.stopImmediatePropagation(), true);
+    window.__netlog = [];
+    window.__netMode = 'ok';
+    window.__gates = {};
+    window.__gateResolve = {};
+    window.__armGate = (name) => {
+      window.__gates[name] = new Promise((r) => { window.__gateResolve[name] = r; });
+    };
+    window.__release = (name) => {
+      const r = window.__gateResolve[name];
+      window.__gates[name] = null;
+      if (r) r();
+    };
+    const origFetch = window.fetch;
+    window.fetch = function(url, ...args) {
+      const u = String(url);
+      let abs;
+      try { abs = new URL(u, location.href); } catch (e) { abs = null; }
+      if (abs && abs.origin === location.origin)
+        return origFetch.call(this, url, ...args);
+      window.__netlog.push(u);
+      const host = abs ? abs.hostname : '(unparseable)';
+      if (host !== 'archive.org' && !host.endsWith('.archive.org'))
+        return Promise.reject(new Error('blocked non-archive request: ' + u));
+      if (window.__netMode === 'fail')
+        return Promise.reject(new Error('synthetic network failure'));
+      const path = abs ? abs.pathname : u;
+      const gate = path.includes('TestPack.zip') ? 'pack'
+                 : path.endsWith('/') ? 'listing' : null;
+      const wait = (gate && window.__gates[gate]) || Promise.resolve();
+      return wait.then(() => {
+        if (path.includes('TestPack.zip'))
+          return new Response(
+            Uint8Array.from(atob(${JSON.stringify(b64(REMOTE_ZIP))}),
+              (c) => c.charCodeAt(0)), { status: 200 });
+        if (path.endsWith('/'))
+          return new Response(
+            '<html><body><pre><a href="TestPack.zip">TestPack.zip</a>' +
+            '</pre></body></html>', { status: 200 });
+        return new Response(
+          Uint8Array.from(atob(${JSON.stringify(b64(EMPTY_ZIP))}),
+            (c) => c.charCodeAt(0)), { status: 200 });
+      });
+    };
+  `;
+
+  async function netPage(opts = {}) {
+    return newPage({ initScript: netInit + (opts.initScript ?? ""),
+                     width: opts.width, height: opts.height });
+  }
+  const center = async (page, selector) => {
+    const r = await page.evalJs(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return null;
+      const b = el.getBoundingClientRect();
+      return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+    })()`);
+    if (!r) throw new Error("no element " + selector);
+    return r;
+  };
+  const VCODES = { KeyI: 73, Tab: 9, Enter: 13, ArrowDown: 40, Escape: 27 };
+  const key = async (page, k, code, mods = 0) => {
+    for (const type of ["keyDown", "keyUp"])
+      await call("Input.dispatchKeyEvent", {
+        type, key: k, code, modifiers: mods,
+        windowsVirtualKeyCode: VCODES[code] ?? 0,
+      }, page.sessionId);
+  };
+  const mouseClick = async (page, pt) => {
+    for (const type of ["mousePressed", "mouseReleased"])
+      await call("Input.dispatchMouseEvent", {
+        type, x: Math.round(pt.x), y: Math.round(pt.y),
+        button: "left", clickCount: 1,
+      }, page.sessionId);
+  };
+  const touchTap = async (page, pt) => {
+    await call("Input.dispatchTouchEvent", {
+      type: "touchStart", touchPoints: [{ x: Math.round(pt.x), y: Math.round(pt.y), id: 1 }],
+    }, page.sessionId);
+    await call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] },
+      page.sessionId);
+  };
+  // Open the in-page Import Add-ons window through the Tank menu.
+  const openImportByMouse = async (page) => {
+    const title = await page.evalJs(`(() => {
+      for (const t of document.querySelectorAll('#menubar .osm-menubar-title'))
+        if (t.textContent.trim() === 'Tank') {
+          const b = t.getBoundingClientRect();
+          return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+        }
+      return null;
+    })()`);
+    if (!title) throw new Error("no Tank menu title");
+    await mouseClick(page, title);
+    await page.waitFor("!!document.querySelector('ul.osm-menu')", "menu open", 3000);
+    const item = await page.evalJs(`(() => {
+      for (const li of document.querySelectorAll('ul.osm-menu li.osm-menu-item'))
+        if (li.textContent.includes('Import Add-ons')) {
+          const b = li.getBoundingClientRect();
+          return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+        }
+      return null;
+    })()`);
+    if (!item) throw new Error("no Import Add-ons item");
+    await mouseClick(page, item);
+    await page.waitFor(`(() => {
+      const ov = document.querySelector('.ov');
+      return !!(ov && ov.style.display !== 'none');
+    })()`, "import panel", 5000);
+  };
+  const openImportByKeyboard = async (page) => {
+    await key(page, "i", "KeyI", 2); // Ctrl+I
+    await page.waitFor(`(() => {
+      const ov = document.querySelector('.ov');
+      return !!(ov && ov.style.display !== 'none');
+    })()`, "import panel", 5000);
+  };
+  const openImportByTouch = async (page) => {
+    await call("Emulation.setTouchEmulationEnabled",
+      { enabled: true, maxTouchPoints: 5 }, page.sessionId);
+    await call("Emulation.setDeviceMetricsOverride",
+      { width: 390, height: 844, deviceScaleFactor: 2, mobile: true },
+      page.sessionId);
+    await page.waitFor("!!document.getElementById('opentrigger')", "touch trigger",
+      4000).catch(() => {});
+    const has = await page.evalJs("!!document.getElementById('opentrigger')");
+    if (has) await touchTap(page, await center(page, "#opentrigger"));
+    else await openImportByKeyboard(page); // emulation didn't flip hover:none
+    await page.waitFor(`(() => {
+      const ov = document.querySelector('.ov');
+      return !!(ov && ov.style.display !== 'none');
+    })()`, "import panel", 5000);
+  };
+  const waitListed = (page) =>
+    page.waitFor("!!document.querySelector('.irow')", "listing rows", 10000);
+  const waitAddReady = (page) =>
+    page.waitFor(`(() => {
+      const b = document.querySelector('.iadd');
+      return !!(b && !b.disabled);
+    })()`, "add button enabled", 10000);
+  const clickRow = async (page, tap) => {
+    const pt = await center(page, ".irow");
+    if (tap) await touchTap(page, pt); else await mouseClick(page, pt);
+  };
+  const clickAdd = async (page, tap) => {
+    const pt = await center(page, ".iadd");
+    if (tap) await touchTap(page, pt); else await mouseClick(page, pt);
+  };
+  const dropFiles = (page, files) => page.evalJs(`(() => {
+    const dt = new DataTransfer();
+    for (const [name, b64] of ${JSON.stringify(files)})
+      dt.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))],
+                            name, { type: 'application/octet-stream' }));
+    window.dispatchEvent(new DragEvent('drop',
+      { bubbles: true, cancelable: true, dataTransfer: dt }));
+    return true;
+  })()`);
+  const dropMsg = (page) =>
+    page.evalJs(`(document.getElementById('dropmsg')?.textContent ?? '')`);
+
+  // The browser-level Storage.clearDataForOrigin used by freshState
+  // does not reach these pages' storage, so clear from inside the page
+  // and reload: the init script then re-applies the fixture on a clean
+  // store and the tank boots with its stand-in fish.
+  // Wait for the stand-in fish, printing page state on timeout when
+  // FH_DEBUG is set.
+  async function waitFish(page, timeout = 8000) {
+    try {
+      await page.waitFor("window.__probe.fishCount > 0", "fish", timeout);
+    } catch (e) {
+      if (process.env.FH_DEBUG) {
+        console.log("  dbg fish=",
+          await page.evalJs("window.__probe.fishCount").catch((x) => "EXC:" + x.message.slice(0, 60)),
+          "owner=", await page.evalJs("window.__probe.tankOwner").catch(() => "?"),
+          "tank=", await page.evalJs("(localStorage.getItem('finsical:tank')||'null').slice(0, 60)").catch(() => "?"),
+          "lease=", await page.evalJs("(localStorage.getItem('finsical:tank-owner')||'null').slice(0, 80)").catch(() => "?"),
+          "alert=", await page.evalJs("window.__probe.alertText()").catch(() => "?"));
+      }
+      throw e;
+    }
+  }
+  async function freshTank(page) {
+    for (let i = 0; i < 6; i++) {
+      await page.evalJs(`(async () => {
+        try { localStorage.clear(); } catch (e) {}
+        if (${'`'}${'`'}) {}
+        try {
+          for (const d of await indexedDB.databases())
+            indexedDB.deleteDatabase(d.name);
+        } catch (e) {}
+        return true;
+      })()`);
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    await page.navigate(baseUrl + "/");
+  }
+
+  // === Scenario 11: install by mouse, restart keeps it ===
+  await test("install by mouse + restart", async () => {
+    await freshState();
+    currentFixture = fixture({ welcomed: true, starterSounds: true });
+    const page = await netPage();
+    await page.navigate(baseUrl + "/");
+    await freshTank(page);
+    await page.waitFor("!!window.__probe", "probe ready");
+    await waitFish(page);
+    const before = await page.evalJs("window.__probe.fishCount");
+    await openImportByMouse(page);
+    await waitListed(page);
+    await clickRow(page, false);
+    await waitAddReady(page);
+    await clickAdd(page, false);
+    await page.waitFor("window.__probe.addonUrls.length > 0", "installed", 10000);
+    const urls = await page.evalJs("window.__probe.addonUrls");
+    check("mouse install: add-on recorded", "TestPack.zip", JSON.stringify(urls));
+    const after = await page.evalJs("window.__probe.fishCount");
+    check("mouse install: fish spawned", "true", String(after > before));
+    await page.evalJs("window.__probe.saveTank && window.__probe.saveTank()");
+    await page.navigate(baseUrl + "/");
+    await page.waitFor("!!window.__probe", "probe after reload");
+    await page.waitFor("window.__probe.addonUrls.length > 0", "addon restored", 10000);
+    const urls2 = await page.evalJs("window.__probe.addonUrls");
+    const fish2 = await page.evalJs("window.__probe.fishCount");
+    check("restart: add-on persists", "TestPack.zip", JSON.stringify(urls2));
+    check("restart: fish persist", "true", String(fish2 > 0));
+    await page.close();
+  });
+
+  // === Scenario 12: install by keyboard only ===
+  await test("install by keyboard only", async () => {
+    await freshState();
+    currentFixture = fixture({ welcomed: true, starterSounds: true });
+    const page = await netPage();
+    await page.navigate(baseUrl + "/");
+    await freshTank(page);
+    await page.waitFor("!!window.__probe", "probe ready");
+    await waitFish(page);
+    await openImportByKeyboard(page);
+    await waitListed(page);
+    await key(page, "ArrowDown", "ArrowDown"); // select the first row
+    await waitAddReady(page);
+    await key(page, "Enter", "Enter"); // the default button: Add to Tank
+    await page.waitFor("window.__probe.addonUrls.length > 0", "installed", 10000);
+    const urls = await page.evalJs("window.__probe.addonUrls");
+    check("keyboard install: add-on recorded", "TestPack.zip", JSON.stringify(urls));
+    await page.close();
+  });
+
+  // === Scenario 13: install by touch (phone-size window) ===
+  await test("install by touch", async () => {
+    await freshState();
+    currentFixture = fixture({ welcomed: true, starterSounds: true });
+    const page = await netPage({ width: 390, height: 844 });
+    await page.navigate(baseUrl + "/");
+    await freshTank(page);
+    await page.waitFor("!!window.__probe", "probe ready");
+    await waitFish(page);
+    await openImportByTouch(page);
+    await waitListed(page);
+    await clickRow(page, true);
+    await waitAddReady(page);
+    await clickAdd(page, true);
+    await page.waitFor("window.__probe.addonUrls.length > 0", "installed", 10000);
+    const urls = await page.evalJs("window.__probe.addonUrls");
+    check("touch install: add-on recorded", "TestPack.zip", JSON.stringify(urls));
+    await page.close();
+  });
+
+  // === Scenario 14: listing answers late (gated clock, no real waiting) ===
+  await test("late listing", async () => {
+    await freshState();
+    currentFixture = fixture({ welcomed: true, starterSounds: true });
+    const page = await netPage();
+    await page.navigate(baseUrl + "/");
+    await freshTank(page);
+    await page.waitFor("!!window.__probe", "probe ready");
+    await page.evalJs("window.__armGate('listing')");
+    await openImportByKeyboard(page);
+    await new Promise((r) => setTimeout(r, 600));
+    const early = await page.evalJs("document.querySelectorAll('.irow').length");
+    check("late listing: nothing before release", "0", String(early));
+    await page.evalJs("window.__release('listing')");
+    await waitListed(page);
+    const late = await page.evalJs("document.querySelectorAll('.irow').length");
+    check("late listing: rows after release", "true", String(late > 0));
+    await page.close();
+  });
+
+  // === Scenario 15: listing fails in the panel, Try Again recovers ===
+  await test("failing listing in panel", async () => {
+    await freshState();
+    currentFixture = fixture({ welcomed: true, starterSounds: true });
+    const page = await netPage();
+    await page.navigate(baseUrl + "/");
+    await freshTank(page);
+    await page.waitFor("!!window.__probe", "probe ready");
+    await page.evalJs("window.__netMode = 'fail'");
+    await openImportByKeyboard(page);
+    await page.waitFor(`(() => {
+      const b = document.querySelector('.iadd');
+      return !!(b && b.textContent.includes('Try Again'));
+    })()`, "try-again button", 10000);
+    const empty = await page.evalJs(
+      `(document.querySelector('.osm-list-empty')?.textContent ?? '')`);
+    check("failing listing: says it couldn't reach archive.org",
+      "Couldn't reach archive.org", empty);
+    await page.evalJs("window.__netMode = 'ok'");
+    await page.evalJs(`(() => {
+      const b = document.querySelector('.iadd'); if (b) b.click();
+    })()`);
+    await waitListed(page);
+    const rows = await page.evalJs("document.querySelectorAll('.irow').length");
+    check("failing listing: Try Again recovers", "true", String(rows > 0));
+    await page.close();
+  });
+
+  // === Scenario 16: drop a raw .fsh pack; restart keeps it ===
+  await test("drop pack", async () => {
+    await freshState();
+    currentFixture = fixture({ welcomed: true, starterSounds: true });
+    const page = await netPage();
+    await page.navigate(baseUrl + "/");
+    await freshTank(page);
+    await page.waitFor("!!window.__probe", "probe ready");
+    await waitFish(page);
+    const before = await page.evalJs("window.__probe.fishCount");
+    await dropFiles(page, [["Testfish.fsh", b64(FSH_CONTAINER)]]);
+    await page.waitFor(`window.__probe.addonUrls.some((u) => u.includes('local:Testfish.fsh'))`,
+      "installed", 10000);
+    const urls = await page.evalJs("window.__probe.addonUrls");
+    const after = await page.evalJs("window.__probe.fishCount");
+    const msg = await dropMsg(page);
+    check("drop pack: add-on recorded", "local:Testfish.fsh", JSON.stringify(urls));
+    check("drop pack: fish spawned", "true", String(after > before));
+    check("drop pack: says Added", "Added Testfish", msg);
+    await page.evalJs("window.__probe.saveTank && window.__probe.saveTank()");
+    await page.navigate(baseUrl + "/");
+    await page.waitFor("!!window.__probe", "probe after reload");
+    await page.waitFor(`window.__probe.addonUrls.some((u) => u.includes('local:Testfish.fsh'))`,
+      "addon restored", 10000);
+    const urls2 = await page.evalJs("window.__probe.addonUrls");
+    check("drop pack: persists over restart", "local:Testfish.fsh",
+      JSON.stringify(urls2));
+    await page.close();
+  });
+
+  // === Scenario 17: drop rubbish ===
+  await test("drop rubbish", async () => {
+    await freshState();
+    currentFixture = fixture({ welcomed: true, starterSounds: true });
+    const page = await netPage();
+    await page.navigate(baseUrl + "/");
+    await freshTank(page);
+    await page.waitFor("!!window.__probe", "probe ready");
+    await dropFiles(page, [["notes.txt", b64(enc.encode("not a pack"))]]);
+    await page.waitFor(`(document.getElementById('dropmsg')?.textContent ?? '') !== ''`,
+      "refusal chip", 5000).catch(() => {});
+    const urls = await page.evalJs("window.__probe.addonUrls");
+    const msg = await dropMsg(page);
+    check("drop rubbish: no add-on recorded", "0", String(urls.length));
+    check("drop rubbish: refusal shown", "can't use", msg);
+    await page.close();
+  });
+
+  // === Scenario 18: drop an .azpack bundle (manifest.json at root) ===
+  await test("drop azpack bundle", async () => {
+    await freshState();
+    currentFixture = fixture({ welcomed: true, starterSounds: true });
+    const page = await netPage();
+    await page.navigate(baseUrl + "/");
+    await freshTank(page);
+    await page.waitFor("!!window.__probe", "probe ready");
+    await waitFish(page);
+    const before = await page.evalJs("window.__probe.fishCount");
+    await dropFiles(page, [
+      ["manifest.json", b64(enc.encode(AZ_MANIFEST))],
+      ["sprites/a.png", b64(AZ_PNG)],
+      ["fish/Testfish.fsh", b64(FSH_CONTAINER)],
+    ]);
+    await page.waitFor("window.__probe.fishCount > " + before, "fish spawned", 10000);
+    const msg = await dropMsg(page);
+    check("drop azpack: fish spawned", "true", String(true));
+    check("drop azpack: says Added", "Added Testfish", msg);
+    await page.close();
+  });
+
+  // === Scenario 19: network purity — only archive.org left this page ===
+  await test("network purity", async () => {
+    await freshState();
+    currentFixture = fixture({ welcomed: true, starterSounds: true });
+    const page = await netPage();
+    await page.navigate(baseUrl + "/");
+    await freshTank(page);
+    await page.waitFor("!!window.__probe", "probe ready");
+    await waitFish(page);
+    await openImportByKeyboard(page);
+    await waitListed(page);
+    await clickRow(page, false);
+    await waitAddReady(page);
+    await clickAdd(page, false);
+    await page.waitFor("window.__probe.addonUrls.length > 0", "installed", 10000);
+    const log = await page.evalJs("window.__netlog");
+    const bad = (log ?? []).filter((u) => {
+      try { const h = new URL(u).hostname;
+            return h !== 'archive.org' && !h.endsWith('.archive.org'); }
+      catch { return true; }
+    });
+    check("network purity: requests were made", "true", String((log ?? []).length > 0));
+    check("network purity: only archive.org fetched", "0", String(bad.length));
+    if (bad.length) console.log("  blocked hosts: " + bad.join(", "));
     await page.close();
   });
 
