@@ -68,7 +68,7 @@ import { fitThenReplace } from "./sceneryfit.js";
 import { fileSoundRecords, qualifySoundNames } from "../core/data/snd.js";
 import { isLocalPack, LOCAL_PREFIX, localPacks, packDelete, packPut, packGet,
          sndsGet, sndsMerge, sndsRemove } from "./store.js";
-import { azpackStorageKey, zipFiles, unzipFiles, readUnzipped }
+import { azpackName, azpackStorageKey, zipFiles, unzipFiles, readUnzipped }
   from "./azpackstore.js";
 import { coverCrop, decorCanvases, gravelKey, gravelStripHeight, imageCanvas,
          isBackdropImage, isGravelImage,
@@ -2542,9 +2542,9 @@ const wholePackUrls = new Set<string>();
  * saved with that URL and every rebind looks there: the launch, and any
  * restore retry later in the session. Without it they would lose their
  * art and swim as stand-ins. */
-function bindFolderSheet(idx: number, tag: string, url: string): void {
+function bindFolderSheet(idx: number, name: string, url: string): void {
   if (idx < 0) return;
-  sheetBySpecies.set(tag, idx);
+  sheetBySpecies.set(name, idx);
   sheetByPack.set(url, idx);
   packBySheet.set(idx, url);
   wholePackUrls.add(url);
@@ -4559,7 +4559,7 @@ async function restoreStoredAzpacks(): Promise<void> {
       const files = unzipFiles(blob);
       const read = readUnzipped(files);
       const pack = await loadAzpack(read);
-      bindFolderSheet(usePack(pack, read), pack.manifest.tag, it.url);
+      bindFolderSheet(usePack(pack, read), it.inner, it.url);
       const imgs: IndexedImage[] = [];
       for (const c of pack.manifest.chunks) {
         if (!c.image) continue;
@@ -4872,10 +4872,13 @@ function importDroppedFiles(entries: FileSystemEntry[],
     // Strip a shared top-level folder so manifest.json sits at the root.
     const first = [...files.keys()][0] ?? "";
     let flat = new Map(files);
+    let folder = "";
     if (!flat.has("manifest.json")) {
       const root = first.slice(0, first.indexOf("/") + 1);
-      if (root && [...flat.keys()].every((p) => p.startsWith(root)))
+      if (root && [...flat.keys()].every((p) => p.startsWith(root))) {
         flat = new Map([...flat].map(([p, f]) => [p.slice(root.length), f]));
+        folder = root.slice(0, -1);
+      }
     }
     // A dropped disc image with an HFS side (the AquaZone CD's image,
     // say) is unpacked through Blob.slice — the image never loads whole —
@@ -4949,49 +4952,53 @@ function importDroppedFiles(entries: FileSystemEntry[],
       // Store the folder as a single zip blob so it survives a restart.
       // A full store must never cost the tank's own save: the pack still
       // applies for this session, but the keeper is told it won't persist.
-      // The key carries the pack's own tag as well as the folder name, so
-      // two different packs in same-named folders never overwrite each
-      // other; a key already owned by a different tag takes a numbered
-      // suffix. The same pack re-dropped keeps its key and updates its
-      // display name.
-      const folderName = entries[0]?.name ?? pack.manifest.tag ?? "dropped";
-      const tag = pack.manifest.tag?.trim() || folderName;
-      const taken = new Map(installedAddons
-        .filter((a) => isLocalPack(a.url) && a.url.endsWith(".azpack"))
-        .map((a) => [a.url, a.inner] as const));
-      const localUrl = azpackStorageKey(tag, folderName, taken);
+      const name = azpackName(folder, pack.manifest.names);
       const allFiles = new Map<string, Uint8Array>();
       for (const [path, file] of flat)
         allFiles.set(path, new Uint8Array(await file.arrayBuffer()));
-      const stored = await packPut(localUrl, zipFiles(allFiles))
-        .catch(() => null);
-      const persisted = stored === true;
-      const srcUrl = persisted ? localUrl : "";
-      const idx = usePack(pack, readFile);
-      if (persisted) bindFolderSheet(idx, pack.manifest.tag, localUrl);
-      const spawn = spawnFromDrop(idx, pack.manifest.tag,
-                                  persisted ? localUrl : undefined);
       const imgs: IndexedImage[] = [];
       for (const c of pack.manifest.chunks) {
         if (!c.image) continue;
         try { imgs.push(await decodeIndexedPng(await readFile(c.image))); }
         catch { /* keep going without that image */ }
       }
+      const localUrl = azpackStorageKey(name, allFiles.get("manifest.json")!);
+      const deletions = bytesDeleted.get(localUrl) ?? 0;
+      const stored = await packPut(localUrl, zipFiles(allFiles))
+        .catch(() => null);
+      // As for a dropped file: Empty Tank, or a Remove of the same pack,
+      // wins over a drop that was still being stored. The next launch
+      // sweeps the bytes. Nothing below waits, so neither can come
+      // between the fish and their record.
+      if (epoch !== tankEpoch ||
+          (bytesDeleted.get(localUrl) ?? 0) !== deletions) {
+        console.warn(`drop: ${name}: taken away while it was stored`);
+        dropHush();
+        return;
+      }
+      const persisted = stored === true;
+      const srcUrl = persisted ? localUrl : "";
+      const idx = usePack(pack, readFile);
+      if (persisted) bindFolderSheet(idx, name, localUrl);
+      const spawn = spawnFromDrop(idx, name,
+                                  persisted ? localUrl : undefined);
       pickBackdrop(imgs, srcUrl, true);
       if (persisted) {
-        // Re-dropping the same pack updates its display name; a new key
-        // records a fresh add-on.
-        const existing = installedAddons.find((a) => a.url === localUrl);
-        if (existing) { existing.inner = tag; saveTank(); }
-        else
-          recordInstall({ section: "fish", inner: tag, url: localUrl });
+        // What a drop shows becomes the choice, or an earlier choice
+        // would come back at the next launch (handleImages).
+        if (backdropSrc === localUrl) chooseScenery("backdrop", localUrl);
+        if (gravelSrc === localUrl) chooseScenery("gravel", localUrl);
+        const section = idx >= 0 ? "fish"
+          : backdropByPack.has(localUrl) ? "backgrounds"
+          : gravelByPack.has(localUrl) ? "gravel" : "sounds";
+        recordInstall({ section, inner: name, url: localUrl });
       }
       dropSay(!persisted
         ? "Store is full — this add-on lasts for this session only."
         : azpackDropMessage({
             idx,
             spawned: spawn !== null,
-            tag: pack.manifest.tag?.trim() || "the add-on",
+            tag: name,
             hasImages: imgs.length > 0,
             full: idx >= 0 ? fishRefusal("fish") : null,
           }));
