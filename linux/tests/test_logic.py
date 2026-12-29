@@ -1593,5 +1593,25 @@ class TestSources(unittest.TestCase):
         self.assertFalse(imported & {"gi", "cairo"})
 
 
+class TestFlatpakManifest(unittest.TestCase):
+    def test_grants_the_session_bus_the_global_menu_needs(self):
+        """The shell serves the menu bar over the session bus (shell.py's
+        do_startup calls dbusmenu.session_bus(), and KDE's Global Menu
+        widget reads it). Inside the Flatpak that needs
+        --socket=session-bus: without it Gio.bus_get_sync fails, the
+        global menu is silently absent, and the smoke test skips its
+        GLOBAL_MENU step."""
+        shell = (LINUX_DIR / "finsical_shell" / "shell.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("dbusmenu.session_bus()", shell)
+        manifest = (LINUX_DIR / "dev.finsical.app.yml").read_text(
+            encoding="utf-8"
+        )
+        finish_args = manifest.split("finish-args:", 1)[1]
+        finish_args = finish_args.split("\nmodules:", 1)[0]
+        self.assertIn("- --socket=session-bus", finish_args)
+
+
 if __name__ == "__main__":
     unittest.main()
