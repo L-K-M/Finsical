@@ -1883,6 +1883,9 @@ describe("TankAudio device recovery", () => {
     await flush();
     expect(ac.state).toBe("suspended");
     expect(ac.loops()).toBe(1); // started before the drop, not restarted
+  });
+});
+
 describe("sound cache budget (L-05 / P-04)", () => {
   // A FakeBuffer's duration is its wav byte count at 8 kHz mono, so
   // decoded PCM costs 8000 * 4 = 32000 bytes per wav byte.

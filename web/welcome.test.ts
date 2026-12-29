@@ -37,6 +37,7 @@ describe("listingText", () => {
 
   it("offers the offline alternative in the slow hint", () => {
     expect(listingText(SLOW_LISTING_MS)).toContain("Import Add-ons");
+  });
 });
 
 describe("welcomeGate", () => {

@@ -1221,6 +1221,7 @@ window.addEventListener("pointerup", (e) => {
 });
 window.addEventListener("pointercancel", (e) => {
   if (e.pointerId === touchPointerId) clearTouchGesture();
+});
 
 // ---- the strip's long press -------------------------------------------
 // A touch press on the thermometer strip defers the knock so a long

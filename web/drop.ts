@@ -113,6 +113,8 @@ export function azpackDropMessage(opts: {
       : `Couldn't add ${tag}. The pack has no usable art.`;
   if (!spawned) return full ?? "The tank is full.";
   return `Added ${tag}.`;
+}
+
 /** What a dropped HFS disc image gave up. */
 export interface HfsDrop {
   /** Volume name from the image's master directory block. */
