@@ -514,7 +514,9 @@ describe("Sim", () => {
     sim.aquarium.water.protein = 400;         // 4 mg/L of organics
     sim.changeWater(0.5, 26);
     expect(sim.aquarium.water.protein).toBeCloseTo(200);
-    expect(sim.waterQuality).toBeCloseTo(0.6, 5);
+    // 2 mg/L organics left after the change: fully fouled at the
+    // rescaled MURK_ORGANICS (1.2 mg/L), where it read 0.6 at 5.
+    expect(sim.waterQuality).toBeCloseTo(0, 5);
     expect(sim.food.length).toBe(0);          // siphoned
   });
 
@@ -2034,5 +2036,24 @@ describe("rest prints", () => {
     // The prints are runtime-only by construction: they live on the
     // Sim, and the save whitelist is tankSnapshot's explicit per-fish
     // field list in web/main.ts, which never mentions them.
+  });
+});
+
+describe("murk scaling (C25-10)", () => {
+  it("overfeeding clouds the water within a day; a kept tank stays clear", () => {
+    const foul = new Sim({ width: 320, height: 200 }, 1);
+    foul.fish.length = 0;
+    // 1.2 mg/L dissolved organics — about a day of heavy overfeeding.
+    foul.aquarium.water.protein = 120;
+    foul.advanceLife(60);
+    // The murk render starts at quality 0.7 and food refusal at 0.3:
+    // both must be reachable from sustained overfeeding.
+    expect(foul.waterQuality).toBeLessThanOrEqual(0.3);
+    // A well-kept tank's organics (0.25 mg/L) must stay clear.
+    const kept = new Sim({ width: 320, height: 200 }, 1);
+    kept.fish.length = 0;
+    kept.aquarium.water.protein = 25;
+    kept.advanceLife(60);
+    expect(kept.waterQuality).toBeGreaterThan(0.7);
   });
 });

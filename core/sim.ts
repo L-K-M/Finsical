@@ -203,8 +203,11 @@ export const PELLET_UNITS = 3;
 /** Weight of a fish whose sprite size isn't known yet. */
 const DEFAULT_WEIGHT = 20;
 /** Dissolved organics (mg/L) at which the water reads fully fouled:
- * uneaten food clouds it until the filter traps it. */
-const MURK_ORGANICS = 5;
+ * uneaten food clouds it until the filter traps it. Measured reachable
+ * range: a kept tank sits near 0–0.25 mg/L, a day of heavy overfeeding
+ * reaches ~1–3 mg/L — so 1.2 puts "full murk" at sustained overfeeding
+ * while a kept tank stays clear (C25-10; see Finsical-checks/living-water.txt). */
+const MURK_ORGANICS = 1.2;
 /** Corpse drift, px/tick: rising belly-up, then sinking. */
 const CORPSE_RISE = 0.25;
 const CORPSE_SINK = 0.5;
