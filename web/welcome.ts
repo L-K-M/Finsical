@@ -19,9 +19,9 @@ const WELCOMED_KEY = "finsical:welcomed";
  * backfillStarterSounds for an older tank. */
 const SOUNDS_KEY = "finsical:starterSounds";
 
-const WELCOME_TEXT = "Welcome to Finsical. Your tank has four stand-in " +
-  "fish. Finsical can stock it with the original Aquazone fish, plants, " +
-  "scenery and sound effects from the Internet Archive.";
+export const WELCOME_TEXT = "Welcome to Finsical. Your tank has four stand-in " +
+  "fish. Stock it with fish, plants, scenery and sounds from the " +
+  "Internet Archive.";
 const RETRY_TEXT = "Finsical couldn't finish stocking your tank. Try again?";
 
 export type StarterOffer = "welcome" | "retry";
