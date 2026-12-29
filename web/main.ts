@@ -9,7 +9,7 @@ import { planFrame } from "../core/loop.js";
 import type { SavedAquarium } from "../core/aquarium/aquarium.js";
 import { DEFAULT_CARE, sanitizeCare } from "../core/data/species.js";
 import type { SpeciesCare } from "../core/data/species.js";
-import { conditionLabel, eventText, noticeText } from "./lifecopy.js";
+import { conditionLabel, eventText, moodLine, noticeText } from "./lifecopy.js";
 import { decodeIndexedPng, loadAzpack, SpriteSheet } from "../core/data/azpack.js";
 import { isPack } from "../core/data/fsh.js";
 import { isBmp } from "../core/data/bmp.js";
@@ -1275,8 +1275,7 @@ function layoutInfo(): void {
   const health = f.life?.dead ? conditionLabel(conditionOf(f))
     : `Health ${f.life?.health ?? 100}%`;
   const hunger = f.life?.dead ? "" : `Hunger ${Math.round(f.hunger * 100)}%`;
-  const mood = f.life?.sick && !f.life.dead
-    ? conditionLabel(conditionOf(f)) : stateLabel(f.state);
+  const mood = moodLine(conditionOf(f), stateLabel(f.state));
   // A rename from Overview lands here too. The title waits while the
   // field is up, so the edit isn't overwritten under the typing.
   const label = fishLabel(f);
@@ -1291,6 +1290,7 @@ function layoutInfo(): void {
     card.hunger.textContent = hunger;
   card.hunger.hidden = !hunger;
   if (card.mood.textContent !== mood) card.mood.textContent = mood;
+  card.mood.hidden = !mood;
 }
 
 // A knocking spree gets the public aquarium's sign (web/scold.ts).

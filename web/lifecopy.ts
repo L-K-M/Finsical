@@ -48,3 +48,14 @@ export function conditionLabel(c: Condition): string {
   if (typeof c.health === "number" && c.health < 30) return "Weak";
   return "Healthy";
 }
+
+/** The Get Info card's mood line. A body shows nothing — the health
+ * line already carries "Dead: <cause>", and repeating "Dead" under it
+ * was redundant. A sick fish shows its disease; a healthy one its
+ * swim state, passed in by the caller (the state labels live with the
+ * Overview's column). */
+export function moodLine(c: Condition, swimState: string): string {
+  if (typeof c.dead === "number") return "";
+  if (typeof c.sick === "number") return conditionLabel(c);
+  return swimState;
+}

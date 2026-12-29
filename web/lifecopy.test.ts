@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { conditionLabel, eventText, noticeText } from "./lifecopy.js";
+import { conditionLabel, eventText, moodLine, noticeText } from "./lifecopy.js";
 
 describe("life copy", () => {
   it("words each event", () => {
@@ -23,5 +23,20 @@ describe("life copy", () => {
     expect(conditionLabel({ health: 10, sick: 1 })).toBe("Sick: Tailrot");
     expect(conditionLabel({ sick: 1, dead: 13 })).toBe("Dead: Disease");
     expect(conditionLabel({ dead: 99 })).toBe("Dead: Unknown");
+  });
+
+  it("moodLine is empty for a body, the disease for the sick, the swim state otherwise", () => {
+    // A dead fish: the health line already carries "Dead: <cause>" —
+    // repeating "Dead" on the mood line was redundant.
+    expect(moodLine({ dead: 1 }, "Dead")).toBe("");
+    // A fish that was sick and then died: still empty, dead wins.
+    expect(moodLine({ sick: 0, dead: 1 }, "Dead")).toBe("");
+    // A sick fish shows its disease.
+    expect(moodLine({ sick: 0 }, "Swimming")).toBe("Sick: White Spot");
+    expect(moodLine({ health: 50, sick: 3 }, "Swimming"))
+      .toBe("Sick: Chilodonella");
+    // A healthy fish shows its swim state, passed in by the caller.
+    expect(moodLine({ health: 80 }, "Swimming")).toBe("Swimming");
+    expect(moodLine({}, "Looking for food")).toBe("Looking for food");
   });
 });
