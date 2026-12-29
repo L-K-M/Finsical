@@ -413,11 +413,12 @@ function advice(st: TankStats, water: number): string[] {
     if (st.avgHunger !== null && st.avgHunger >= HUNGER_FEED)
       fishProblems.push({ urgency: 4, hint:
         "Fish are hungry — press F (or click above the waterline) " +
-        "for about two pellets per fish; more only rots on the gravel." });
+        "for about two pellets per fish a day; more only rots on the " +
+        "gravel." });
     else if (st.hungriest && st.hungriest.hunger >= HUNGER_STARVING)
       fishProblems.push({ urgency: 3, hint:
         `${st.hungriest.name} is starving — feed now, about two ` +
-        "pellets per fish; uneaten pellets rot on the gravel." });
+        "pellets per fish a day; uneaten pellets rot on the gravel." });
   }
 
   if (st.foodSettled > 0 && canFeed && water < 0.7)
