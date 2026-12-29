@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { zipFiles, unzipFiles, azpackLocalUrl, azpackStorageKey,
-         readUnzipped } from "./azpackstore.js";
+import { azpackLocalUrl, azpackName, azpackStorageKey, readUnzipped,
+         unzipFiles, zipFiles } from "./azpackstore.js";
 
 describe("zipFiles / unzipFiles round-trip", () => {
   it("preserves file names and bytes", () => {
@@ -75,87 +75,50 @@ describe("azpackLocalUrl", () => {
   });
 });
 
+describe("azpackName", () => {
+  it("is the folder's own name without the extension", () => {
+    expect(azpackName("NeonTetra.azpack")).toBe("NeonTetra");
+    expect(azpackName("Leopard Catfish")).toBe("Leopard Catfish");
+    expect(azpackName("魚.AZPACK")).toBe("魚");
+  });
+
+  it("falls back to the first name in the pack for loose files", () => {
+    expect(azpackName("", [{ name: "Neon Tetra" }, { name: "David" }]))
+      .toBe("Neon Tetra");
+    expect(azpackName("", [])).toBe("Dropped folder");
+    // An untrusted manifest can hold anything there.
+    expect(azpackName("", [{ name: 7 }])).toBe("Dropped folder");
+    expect(azpackName(".azpack", [{ name: "  " }])).toBe("Dropped folder");
+  });
+});
+
 describe("azpackStorageKey", () => {
-  it("keys by tag and folder name", () => {
-    const key = azpackStorageKey("Alpha", "Pack", new Map());
-    expect(key).toBe("local:Alpha_Pack.azpack");
+  const manifest = (names: string): Uint8Array =>
+    new TextEncoder().encode(`{"tag":"XXXX","names":["${names}"]}`);
+
+  it("keeps the key of a pack that is dropped again", () => {
+    const key = azpackStorageKey("NeonTetra", manifest("Neon Tetra"));
+    expect(key).toMatch(/^local:NeonTetra-[0-9a-f]{8}\.azpack$/);
+    expect(azpackStorageKey("NeonTetra", manifest("Neon Tetra"))).toBe(key);
   });
 
-  it("gives different tags in same-named folders different keys (H1)", () => {
-    const taken = new Map<string, string>();
-    const keyAlpha = azpackStorageKey("Alpha", "Pack", taken);
-    taken.set(keyAlpha, "Alpha");
-    const keyBeta = azpackStorageKey("Beta", "Pack", taken);
-    expect(keyAlpha).not.toBe(keyBeta);
-    expect(keyBeta).toBe("local:Beta_Pack.azpack");
+  it("tells packs in same-named folders apart", () => {
+    expect(azpackStorageKey("out", manifest("Neon Tetra")))
+      .not.toBe(azpackStorageKey("out", manifest("Angelfish")));
   });
 
-  it("same pack re-dropped keeps its key", () => {
-    const taken = new Map<string, string>([
-      ["local:Alpha_Pack.azpack", "Alpha"],
-    ]);
-    const key = azpackStorageKey("Alpha", "Pack", taken);
-    expect(key).toBe("local:Alpha_Pack.azpack");
+  it("tells copies of a pack in differently named folders apart", () => {
+    const same = manifest("Neon Tetra");
+    expect(azpackStorageKey("Red", same))
+      .not.toBe(azpackStorageKey("Blue", same));
+    // Names that clean to the same characters, too.
+    expect(azpackStorageKey("日本語", same))
+      .not.toBe(azpackStorageKey("한국어", same));
   });
 
-  it("takes a numbered suffix when the base key is owned by another tag", () => {
-    // Same tag string but the existing owner record carries a
-    // different inner (e.g. the tag was edited between drops, or two
-    // distinct packs share a tag and folder name).
-    const taken = new Map<string, string>([
-      ["local:Alpha_Pack.azpack", "OtherPack"],
-    ]);
-    const key = azpackStorageKey("Alpha", "Pack", taken);
-    expect(key).toBe("local:Alpha_Pack_2.azpack");
-  });
-
-  it("increments the suffix until a free key is found", () => {
-    const taken = new Map<string, string>([
-      ["local:Alpha_Pack.azpack", "Other"],
-      ["local:Alpha_Pack_2.azpack", "Other"],
-      ["local:Alpha_Pack_3.azpack", "Other"],
-    ]);
-    const key = azpackStorageKey("Alpha", "Pack", taken);
-    expect(key).toBe("local:Alpha_Pack_4.azpack");
-  });
-
-  it("reuses the suffix key the same tag already owns (no copy accumulation)", () => {
-    // Two tags that clean to the same characters (e.g. two Japanese
-    // names of the same length — every non-ASCII char becomes "_").
-    // Drop A, then B three times: A keeps the base key, B keeps _2.
-    // Without reusing the owned suffix, each B drop would mint a new
-    // key and every copy would stay in the store.
-    const tagA = "日本語"; // cleans to "___"
-    const tagB = "한국어"; // also cleans to "___"
-    const taken = new Map<string, string>();
-
-    // Drop A.
-    const keyA = azpackStorageKey(tagA, "Pack", taken);
-    taken.set(keyA, tagA);
-
-    // Drop B — base is owned by A, so B takes _2.
-    const keyB1 = azpackStorageKey(tagB, "Pack", taken);
-    taken.set(keyB1, tagB);
-    expect(keyB1).not.toBe(keyA);
-
-    // Drop B again — must reuse _2, not mint _3.
-    const keyB2 = azpackStorageKey(tagB, "Pack", taken);
-    expect(keyB2).toBe(keyB1);
-
-    // Drop B a third time — still _2.
-    const keyB3 = azpackStorageKey(tagB, "Pack", taken);
-    expect(keyB3).toBe(keyB1);
-
-    // Exactly two keys at the end.
-    expect(taken.size).toBe(2);
-  });
-
-  it("sanitizes special characters in tag and folder name", () => {
-    const key = azpackStorageKey("My Pack!", "Folder/Sub", new Map());
-    expect(key.startsWith("local:")).toBe(true);
-    expect(key.endsWith(".azpack")).toBe(true);
-    expect(key).not.toContain("/");
-    expect(key).not.toContain("!");
+  it("sanitizes special characters in the folder name", () => {
+    const key = azpackStorageKey("My Pack!/Sub", manifest("x"));
+    expect(key).toMatch(/^local:My_Pack__Sub-[0-9a-f]{8}\.azpack$/);
   });
 });
 

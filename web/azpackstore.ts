@@ -36,29 +36,29 @@ export function azpackLocalUrl(name: string): string {
   return `${LOCAL_PREFIX}${safe}.azpack`;
 }
 
-/** The storage key for a dropped .azpack folder, keyed by the pack's
- *  own tag as well as the folder name — two different packs in
- *  same-named folders must not overwrite each other. When the base key
- *  is already owned by a different pack (its add-on record carries a
- *  different tag), a numbered suffix is tried until a key that is
- *  either free or already owned by the same tag is found — so the same
- *  pack re-dropped keeps its key instead of accumulating copies.
- *  `taken` maps existing keys to the tag that owns them (from
- *  installedAddons' inner field). Tags that clean to the same
- *  characters (two Japanese names of the same length, say) share a
- *  base key; the suffix keeps them apart. */
-export function azpackStorageKey(
-    tag: string, folderName: string,
-    taken: ReadonlyMap<string, string>): string {
-  const base = azpackLocalUrl(`${tag} ${folderName}`);
-  const owner = taken.get(base);
-  if (owner === undefined || owner === tag) return base;
-  for (let i = 2; ; i++) {
-    const candidate = azpackLocalUrl(`${tag} ${folderName} ${i}`);
-    const candidateOwner = taken.get(candidate);
-    if (candidateOwner === undefined || candidateOwner === tag)
-      return candidate;
-  }
+/** What a dropped .azpack folder is called: its own name without the
+ *  extension, as a dropped file is. Files dropped without their folder
+ *  take the first name in the pack. The manifest's tag names nothing:
+ *  it is the original file's type, "XXXX" in every fish pack. */
+export function azpackName(folder: string,
+                           names: readonly { name?: unknown }[] = []): string {
+  const own = folder.replace(/\.azpack$/i, "").trim();
+  if (own) return own;
+  const inside = names[0]?.name;
+  return typeof inside === "string" && inside.trim() || "Dropped folder";
+}
+
+/** The storage key of a dropped .azpack folder: its name, and a checksum
+ *  of the name and the pack's manifest. The same pack dropped again
+ *  keeps its key and replaces its stored copy. Another pack from a
+ *  folder of the same name ("out", say) gets a key of its own, and so
+ *  do names that clean to the same characters. */
+export function azpackStorageKey(name: string, manifest: Uint8Array): string {
+  let h = 0x811c9dc5; // FNV-1a
+  for (const bytes of [new TextEncoder().encode(`${name}\n`), manifest])
+    for (const b of bytes) h = Math.imul(h ^ b, 0x01000193);
+  return azpackLocalUrl(
+    `${name}-${(h >>> 0).toString(16).padStart(8, "0")}`);
 }
 
 /** A read function over an unzipped folder, matching the signature
