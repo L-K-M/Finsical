@@ -166,19 +166,30 @@ export function susceptibleTo(care: SpeciesCare, idx: number): boolean {
   return !!d && diseaseIdsOf(care).includes(d.id);
 }
 
+/** Effective vitality: the age curve with the active disease's severity
+ * taken back off. The curve is authoritative, so stepAge can recompute
+ * both halves together as the fish grows older; without this the age
+ * step silently erased the sickness knockdown after eleven minutes. */
+function vitalityFor(l: FishLife, care: SpeciesCare): number {
+  const curve = vitalityAt(l.vitalityBase, l.age, care);
+  const d = l.sick ? DISEASES[l.sick.disease] : undefined;
+  return d ? curve - trunc(curve * d.severity / 100) : curve;
+}
+
 /** Start_New_Fish_Sick: the disease knocks the fish's vitality and
  * resilience down by its severity %, and starts at that much sickness. */
 export function startSickness(l: FishLife, idx: number, ctx: LifeCtx): void {
   const d = DISEASES[idx];
   if (!d || l.sick || l.dead) return;
-  l.vitality -= trunc(l.vitality * d.severity / 100);
+  l.sick = { disease: idx, amount: d.severity };
+  l.vitality = vitalityFor(l, ctx.care);
   l.resilience = Math.max(1, l.resilience -
     trunc(l.resilience * d.severity / 100));
-  l.sick = { disease: idx, amount: d.severity };
   ctx.events.sick(idx);
 }
 
-/** Cure_Sick_Fish: part of the lost resilience comes back. */
+/** Cure_Sick_Fish: part of the lost resilience comes back, and the
+ * disease's vitality knockdown lifts with it. */
 export function cure(l: FishLife, ctx: LifeCtx): void {
   if (!l.sick) return;
   const d = DISEASES[l.sick.disease]!;
@@ -186,6 +197,7 @@ export function cure(l: FishLife, ctx: LifeCtx): void {
     trunc(l.resilience * d.severity / 100));
   const idx = l.sick.disease;
   l.sick = null;
+  l.vitality = vitalityFor(l, ctx.care);
   ctx.events.recovered(idx);
 }
 
@@ -329,7 +341,7 @@ export function stepAge(l: FishLife, minutes: number, catchUp: boolean,
     if (s === "died") return s;
     l.clock.old = s === "applied" ? 0 : old;
   }
-  if (!l.dead) l.vitality = vitalityAt(l.vitalityBase, l.age, ctx.care);
+  if (!l.dead) l.vitality = vitalityFor(l, ctx.care);
   rescaleStomach(l, ctx.weight);
   return "applied";
 }

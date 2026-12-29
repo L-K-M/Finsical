@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { Cause, newLife, rescaleStomach, sanitizeLife, stepAge,
-         shock, stomachSize, susceptibleTo } from "./life.js";
+import { Cause, cure, newLife, rescaleStomach, sanitizeLife,
+         startSickness, stepAge, shock, stomachSize, susceptibleTo,
+         vitalityAt } from "./life.js";
 import { makeRng } from "../rng.js";
 import { DEFAULT_CARE } from "../data/species.js";
 import type { SpeciesCare } from "../data/species.js";
@@ -125,5 +126,30 @@ describe("shock", () => {
     expect(step).toBe("applied");       // the shock lands either way
     expect(life.sick).toBeNull();       // as damage, not as sickness
     expect(life.health).toBeLessThan(100);
+  });
+});
+
+describe("sickness vitality", () => {
+  it("keeps the disease knockdown through age steps until the cure", () => {
+    const rand = makeRng(8);
+    const care = DEFAULT_CARE;
+    const life = newLife(rand, care, 0);
+    const ctx = { rand, care, weight: 25,
+                  events: { died: () => {}, sick: () => {}, recovered: () => {} } };
+    life.vitalityBase = 50;
+    life.age = 0;
+    life.vitality = vitalityAt(life.vitalityBase, life.age, care);
+
+    startSickness(life, 0, ctx); // White Spot, severity 18
+    const knocked = life.vitality;
+    expect(knocked).toBeLessThan(50);
+
+    stepAge(life, 11, false, ctx);
+    const curve = vitalityAt(life.vitalityBase, life.age, care);
+    expect(life.vitality).toBeLessThan(curve);
+    expect(life.vitality).toBe(curve - Math.trunc(curve * 18 / 100));
+
+    cure(life, ctx);
+    expect(life.vitality).toBe(curve);
   });
 });
