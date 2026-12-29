@@ -39,7 +39,10 @@ describe("Import panel Choose files… button", () => {
   });
 
   it("the tank page's overlay runs picks through the drop path", () => {
-    expect(mainSrc).toMatch(/pickFiles: \(files\) =>/);
+    // pickFiles is a PanelOptions (second) argument of mountImportPanel,
+    // not an ImportHandlers member — the button reads opts.pickFiles.
+    expect(mainSrc).toMatch(
+      /preview: previewOf, \}, \{[^}]{0,500}pickFiles: \(files\) =>/);
     // The shared drop function takes the flat picked list with no
     // folder entries.
     expect(mainSrc).toMatch(

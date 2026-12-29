@@ -1967,6 +1967,7 @@ const importPanel = mountImportPanel({
     !tankOwner ? "This copy of the tank is view only."
       : fishRefusal(it.section, fish) ?? decorRefusal(decors, it),
   preview: previewOf,
+}, {
   // The Import panel's "Choose files…" button: picked files run through
   // the tank's own drop path (importDroppedFiles with no folder
   // entries), so they get the same limits and messages as a drop.
