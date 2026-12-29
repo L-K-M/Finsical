@@ -606,7 +606,8 @@ describe("time", () => {
     a.waste = 2;
     a.advanceMinutes(5, []);
     const b = Aquarium.fromJSON(JSON.parse(JSON.stringify(a)), makeRng(1));
-    expect(b.toJSON().clocks).toEqual({ filter: 5, food: 5, waste: 5 });
+    expect(b.toJSON().clocks)
+      .toEqual({ filter: 5, food: 5, waste: 5, feeder: 5 });
   });
 
   it("restores uneaten food in a save", () => {
