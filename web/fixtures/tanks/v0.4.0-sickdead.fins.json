@@ -1,0 +1,110 @@
+{
+ "v": 2,
+ "tickCount": 523,
+ "waterQuality": 1,
+ "fish": [
+  {
+   "id": 1,
+   "species": "neon",
+   "x": 66.25400469533578,
+   "y": 71.60646383046789,
+   "facing": 1,
+   "heading": 0.8340601014552931,
+   "speed": 1,
+   "cruise": 1,
+   "vy": 0.7406653454591301,
+   "bandY": 50,
+   "hunger": 0.8,
+   "scale": 1,
+   "life": {
+    "health": 30,
+    "age": 20000,
+    "vitality": 60,
+    "vitalityBase": 55,
+    "resilience": 50,
+    "stomach": 1,
+    "ate": 0.2,
+    "sick": {
+     "disease": 2,
+     "amount": 0.5,
+     "progress": 0
+    },
+    "dead": null,
+    "clock": {
+     "hunger": 10,
+     "age": 5,
+     "health": 3,
+     "sick": 2,
+     "old": 0
+    }
+   }
+  },
+  {
+   "id": 3,
+   "species": "neon",
+   "x": 92.51064681846006,
+   "y": 62.17371653643787,
+   "facing": 1,
+   "heading": -0.4422080914142583,
+   "speed": 1,
+   "cruise": 1,
+   "vy": -0.4279361994529552,
+   "bandY": 50,
+   "hunger": 0.8,
+   "scale": 1,
+   "life": {
+    "health": 90,
+    "age": 20000,
+    "vitality": 60,
+    "vitalityBase": 55,
+    "resilience": 50,
+    "stomach": 1,
+    "ate": 0.2,
+    "sick": null,
+    "dead": null,
+    "clock": {
+     "hunger": 10,
+     "age": 5,
+     "health": 3,
+     "sick": 2,
+     "old": 0
+    }
+   }
+  }
+ ],
+ "addons": [],
+ "scenery": {},
+ "aquarium": {
+  "water": {
+   "litres": 100,
+   "temp": 26.5,
+   "pH": 7,
+   "gH": 4,
+   "o2": 786,
+   "co2": 1500,
+   "nitrate": 0,
+   "ammonia": 0,
+   "chlorine": 0,
+   "calcium": 4200,
+   "magnesium": 1000,
+   "protein": 0,
+   "carbohydrate": 0,
+   "fat": 0,
+   "vitamin": 0
+  },
+  "target": 26.5,
+  "dirt": 0,
+  "food": 0,
+  "waste": 0,
+  "doses": [],
+  "speed": 1,
+  "minutes": 0,
+  "clocks": {
+   "filter": 0,
+   "food": 0,
+   "waste": 0
+  }
+ },
+ "savedAt": 1798562162336,
+ "care": {}
+}
