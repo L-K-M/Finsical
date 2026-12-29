@@ -49,6 +49,22 @@ const useBtn = document.getElementById("ouse") as HTMLButtonElement;
 const emptyBtn = document.getElementById("oempty") as HTMLButtonElement;
 const removeBtn = document.getElementById("oremove") as HTMLButtonElement;
 const renameBtn = document.getElementById("orename") as HTMLButtonElement;
+
+// #oheads has no scrollbar but #olist does — osmium-ui always attaches
+// a 16px custom scrollbar and shifts .osm-list-view left by 15px
+// (osmium.css: .osm-list.osm-has-scrollbar .osm-list-view { right: 15px }).
+// The header columns therefore sit 15px right of their cells. Pad the
+// header's right side by the measured shift so labels align with their
+// column text. Re-measured on render and on resize.
+function syncScrollbarPad(): void {
+  const view = listEl.querySelector(".osm-list-view");
+  if (!view) return;
+  const shift = Math.round(
+    listEl.getBoundingClientRect().right -
+    view.getBoundingClientRect().right);
+  headsEl.style.paddingRight = shift > 0 ? `${shift}px` : "";
+}
+window.addEventListener("resize", syncScrollbarPad);
 // A hidden live region confirms a removal to screen readers (visually
 // hidden, not display:none — some screen readers won't announce those).
 const removeStatus = document.createElement("span");
@@ -381,6 +397,7 @@ function render(scroll: ListScroll = "keep"): void {
     // A status-only re-tag can flip the selected row's `use` — "In
     // tank" becoming "Showing" — without a rebuild to run syncRemove.
     syncRemove();
+    syncScrollbarPad();
     return;
   }
   lastStructure = structure;
@@ -390,6 +407,7 @@ function render(scroll: ListScroll = "keep"): void {
   list.setRows(items.map((it) => row(it, need)),
                { keep: items.findIndex((i) => i.key === keep), scroll });
   syncRemove();
+  syncScrollbarPad();
   paintThumbs();
   // Rows were just rebuilt — drop thumb state for keys that died with
   // them (removed fish, uninstalled add-ons) so the maps stay bounded.
