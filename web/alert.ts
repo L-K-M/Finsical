@@ -174,7 +174,14 @@ export function showAlert(spec: AlertSpec): Alert {
   field.autocomplete = "off";
   field.hidden = true;
   const row = div("alertbuttons");
-  win.append(icon, text, field, bar, row);
+  // The icon, text, field and progress bar scroll together inside
+  // .alertbody when the alert is taller than the window; the frame
+  // and the buttons stay put, so the default button is always in
+  // sight. (I-6: previously .alertwin itself scrolled, taking the
+  // bevel and the buttons with it.)
+  const body = div("alertbody");
+  body.append(icon, text, field, bar);
+  win.append(body, row);
   scrim.append(win);
 
   // Nothing under a modal alert may act: presses outside it are
