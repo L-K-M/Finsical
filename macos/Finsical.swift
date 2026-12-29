@@ -233,7 +233,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         // Windows (Cmd-`) unless it opts in, as the floating tank does.
         w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary,
                                 .participatesInCycle]
-        if fresh, let vis = (window.screen ?? NSScreen.main)?.visibleFrame {
+        // A saved frame that only grazes a screen (left on a display
+        // unplugged since) restores as a sliver a borderless window can't
+        // be grabbed from — hold client windows to the tank's own rule
+        // (restoreTankFrame) and open them beside the tank instead.
+        if fresh || !AppDelegate.grabbable(w.frame),
+           let vis = (window.screen ?? NSScreen.main)?.visibleFrame {
             w.setFrameTopLeftPoint(AppDelegate.besideTank(
                 window.frame, size: w.frame.size, visible: vis,
                 gap: clientGap))
@@ -255,18 +260,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         return NSPoint(x: x, y: top)
     }
 
-    /// Apply the saved tank frame, or center. OsmiumFrameStore.restore
-    /// accepts any 1 pt edge overlap with any screen — a tank parked
-    /// 99 % off a now-smaller display restores as an unreachable
-    /// sliver. Require a patch big enough to see and grab (the case
-    /// drags from anywhere, but 44 pt is the drag strip twice over).
+    /// Whether `f` shows a patch big enough to see and grab on some
+    /// screen (the case drags from anywhere, but 44 pt is the drag
+    /// strip twice over). OsmiumFrameStore.restore accepts any 1 pt
+    /// edge overlap, which strands a window parked 99 % off a
+    /// now-smaller or unplugged display as an unreachable sliver.
+    private static func grabbable(_ f: NSRect) -> Bool {
+        NSScreen.screens.contains {
+            let i = $0.visibleFrame.intersection(f)
+            return i.width >= 64 && i.height >= 44
+        }
+    }
+
+    /// Apply the saved tank frame, or center.
     private func restoreTankFrame() {
         let key = "FinsicalTank"
-        guard let f = frames.frame(for: key),
-              NSScreen.screens.contains(where: {
-                  let i = $0.visibleFrame.intersection(f)
-                  return i.width >= 64 && i.height >= 44
-              })
+        guard let f = frames.frame(for: key), AppDelegate.grabbable(f)
         else { window.center(); return }
         window.setFrame(f, display: false)
     }
@@ -831,8 +840,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         let defaults = UserDefaults.standard
         window.level = defaults.bool(forKey: WindowPref.float)
             ? .floating : .normal
+        // Stay in the Cmd-` window cycle on every Space too — without
+        // participatesInCycle the tank alone would drop out of it while
+        // its client windows stay in.
         window.collectionBehavior = defaults.bool(forKey: WindowPref.allSpaces)
-            ? [.canJoinAllSpaces, .fullScreenAuxiliary]
+            ? [.canJoinAllSpaces, .fullScreenAuxiliary, .participatesInCycle]
             : [.managed, .participatesInCycle]
         // Client windows and lifted panels track the tank both ways —
         // an About left floating after Float turns off would cover
