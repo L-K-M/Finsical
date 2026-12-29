@@ -1237,6 +1237,22 @@ class HangWatch:
 
 
 # ---------------------------------------------------------------------------
+# Quitting
+
+
+def quit_failure(via_timeout: bool, save_error: Optional[str]) -> Optional[str]:
+    """Why the quit sequence failed, or None when it did not: the tank
+    not answering its save before the timeout, or the save itself
+    erroring (a quit that could not save must not look like a clean one
+    to the smoke test)."""
+    if via_timeout:
+        return "the tank did not answer before the quit timeout"
+    if save_error is not None:
+        return f"the tank's save before quitting failed: {save_error}"
+    return None
+
+
+# ---------------------------------------------------------------------------
 # The app menu (right-click on any window; accelerators on every window)
 
 

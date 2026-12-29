@@ -1291,5 +1291,31 @@ class TestSources(unittest.TestCase):
         self.assertFalse(imported & {"gi", "cairo"})
 
 
+class TestQuitFailure(unittest.TestCase):
+    """The smoke test's quit step must fail when the quit sequence did
+    not save cleanly (logic.quit_failure is the rule smoke.py applies)."""
+
+    def test_a_clean_quit_passes(self):
+        self.assertIsNone(logic.quit_failure(False, None))
+
+    def test_a_timeout_fails(self):
+        self.assertEqual(
+            logic.quit_failure(True, None),
+            "the tank did not answer before the quit timeout",
+        )
+        # The timeout wins even if the late save then errored.
+        self.assertEqual(
+            logic.quit_failure(True, "boom"),
+            "the tank did not answer before the quit timeout",
+        )
+
+    def test_a_failed_save_fails(self):
+        self.assertEqual(
+            logic.quit_failure(False, "window.finsical.save missing"),
+            "the tank's save before quitting failed:"
+            " window.finsical.save missing",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
