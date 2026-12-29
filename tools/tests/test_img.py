@@ -81,11 +81,22 @@ class TestBmpGuards(unittest.TestCase):
         # 500k `FF 02` run commands with no end-of-line in a 8192-px row.
         # Rows keep only the first w bytes, so capping appends at w is
         # output-identical — but the old loop grew the row by 255 bytes
-        # per 2 stream bytes (~127M entries) before anything clipped it.
+        # per 2 stream bytes (~127 MB here) before anything clipped it.
+        # The output alone can't see that, so measure the memory too:
+        # without the cap this test peaks over 100 MB and fails.
+        import tracemalloc
         w = 8192
         px = b"\xff\x02" * 500_000
-        w2, h2, rgba, _ = read_bmp(self._rle_bmp(w, 1, px))
+        tracemalloc.start()
+        try:
+            w2, h2, rgba, _ = read_bmp(self._rle_bmp(w, 1, px))
+            _cur, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
         self.assertEqual((w2, h2), (w, 1))
+        # A few MB covers the palette, the 32 KB output and one row;
+        # the uncapped row buffer alone is ~127 MB.
+        self.assertLess(peak, 8 * 1024 * 1024)
         want = tuple(PAL[2])
         for x in range(w):
             i = x * 4
