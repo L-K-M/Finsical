@@ -1,4 +1,9 @@
-# Finsical — Implementation Plan
+# Finsical: Original implementation plan
+
+> **Status:** This is the original v1 plan, retained for its format research.
+> The current app also ships Linux and Android, and implements water chemistry,
+> disease and medicine. See [README.md](README.md) and
+> [CHANGELOG.md](CHANGELOG.md) for the current scope.
 
 A modern, lightweight virtual aquarium for macOS, in the spirit of the original
 90s **Aquazone** (9003inc): a floating window with little retro fish that you
@@ -45,7 +50,7 @@ Renderer keeps the crunch: nearest-neighbor scaling, original palettes,
 day/night tint over the backdrop. The sim runs on a fixed-step clock so the
 aquarium is reproducible and unit-testable.
 
-## v1 scope (deliberately small)
+## Original v1 scope (deliberately small)
 
 - One tank, fish that swim, turn, idle; smooth retro sprite animation
 - Feeding: drop food, fish seek and eat
