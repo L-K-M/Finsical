@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { capSnds, type StoredSnd } from "./store.js";
+import { capSnds, planPageEvict, type StoredSnd } from "./store.js";
 
 const rec = (name: string, n: number): StoredSnd =>
   ({ name, wav: new Uint8Array(n) });
@@ -33,5 +33,34 @@ describe("capSnds", () => {
       [rec("x", 10), rec("y", 20)], 100);
     expect(out.map((r) => r.name)).toEqual(["x", "y"]);
     expect(dropped).toBe(0);
+  });
+});
+
+describe("planPageEvict (L-06)", () => {
+  const st = (key: string, bytes: number, at: number) =>
+    ({ key, bytes, at });
+
+  it("drops oldest-first until both the byte budget and count cap hold", () => {
+    const stats = [st("page:a", 10, 3), st("page:b", 10, 1),
+                   st("page:c", 10, 2)];
+    // 30 bytes / 3 entries, budget 15, cap 2: b (oldest) and c go.
+    expect(planPageEvict(stats, 15, 2)).toEqual(["page:b", "page:c"]);
+    // Under both limits: nothing drops.
+    expect(planPageEvict(stats, 30, 3)).toEqual([]);
+  });
+
+  it("the count cap alone can force eviction under the byte budget", () => {
+    const stats = [st("page:a", 1, 1), st("page:b", 1, 2),
+                   st("page:c", 1, 3)];
+    expect(planPageEvict(stats, 100, 2)).toEqual(["page:a"]);
+  });
+
+  it("an entry larger than the budget alone still evicts when oldest", () => {
+    const stats = [st("page:big", 1000, 1), st("page:small", 10, 2)];
+    expect(planPageEvict(stats, 50, 64)).toEqual(["page:big"]);
+    // ...but the newest entry never evicts, even alone over budget —
+    // trimPages runs right after the newest page was written.
+    expect(planPageEvict([st("page:only", 1000, 1)], 50, 64))
+      .toEqual([]);
   });
 });
