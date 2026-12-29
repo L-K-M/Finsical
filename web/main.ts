@@ -2750,9 +2750,11 @@ function applySoundConfig(raw: unknown): void {
   savePreference(SOUND_KEY, JSON.stringify(soundCfg));
   postState();
 }
-const toggleMute = (): void => {
+const toggleMute = (): boolean => {
   audio.unlock(); // Tank > Mute Sound can be the first gesture
   applySoundConfig({ muted: !soundCfg.muted });
+  // The native menu's checkmark reads the reply, so it is right at once.
+  return soundCfg.muted;
 };
 
 // ---- fish music -----------------------------------------------------------
@@ -3149,9 +3151,11 @@ function feederDrop(): void {
 }
 /** Lamp switch: off holds the tank at night, on hands it back to the
  * Lighting mode. Persisted with the lighting settings. */
-function toggleLights(): void {
+function toggleLights(): boolean {
   audio.unlock(); // Tank > Lamp On can be the first gesture
   applyLighting({ lamp: !lighting.lamp });
+  // The native menu's checkmark reads the reply, so it is right at once.
+  return lighting.lamp;
 }
 // A souvenir PNG of the live tank at 2x, nearest-neighbor so the
 // pixels stay crisp. The 2D canvas always holds the scene, CRT or not.
@@ -3294,7 +3298,10 @@ const finsicalBridge = {
   feedFish, changeWater, toggleLights, takePicture,
   // Menu clicks land here via evaluateJavaScript — not always a
   // user activation, but unlock() is harmless if resume is blocked.
-  toggleCrt: () => { audio.unlock(); setCrt(!crtOn); }, toggleMute,
+  // The toggles return their new flag, so the native menu's checkmark is
+  // right at once instead of waiting for the next state push.
+  toggleCrt: (): boolean => { audio.unlock(); setCrt(!crtOn); return crtOn; },
+  toggleMute,
   // Returns the new flag, so the native menu retitles at once.
   togglePause: () => setPaused(!paused),
   toggleNames: () => setNames(!namesOn),
