@@ -9,9 +9,10 @@ A bundle is:
 """
 import json
 import os
+import struct
 import sys
 
-from .fsh import is_sprite_stream, iter_frames
+from .fsh import Frame, decode_pixels, is_sprite_stream, iter_frame_records
 from .img import bmp_palette, read_bmp_indexed, save_indexed_png
 from .macpics import mac_pictures
 from .pack import Pack
@@ -33,16 +34,17 @@ def _sprite_sheet(payload: bytes):
     """
     if not is_sprite_stream(payload):
         return None
-    frames = []
-    ng = nf = 0
-    for g, f, fr in iter_frames(payload):
-        frames.append((g, f, fr))
-        ng = max(ng, g + 1)
-        nf = max(nf, f + 1)
-    if not frames:
+    # Header records first, no pixels decoded: frames tile into
+    # cellW x cellH cells, so sum(w*h) <= sw*sh, and checking the cap
+    # here bounds all the RLE work before it starts — decoding first
+    # would let a small payload amplify into billions of pixel writes
+    # before the check ran (same as core/data/fsh.ts).
+    recs = list(iter_frame_records(payload))
+    if not recs:
         return None
-    cw = max(fr.w for _, _, fr in frames)
-    ch = max(fr.h for _, _, fr in frames)
+    ng, nf = struct.unpack_from("<HH", payload, 0)
+    cw = max(w for _, _, w, _, _, _ in recs)
+    ch = max(h for _, _, _, h, _, _ in recs)
     sw, sh = cw * nf, ch * ng
     # Same cap as core/data/fsh.ts: a corrupt header can claim a grid far
     # larger than the frames filling it, and the buffer below would be
@@ -50,6 +52,8 @@ def _sprite_sheet(payload: bytes):
     # return None so emit() records the reason on the chunk.
     if sw * sh > 1 << 26:
         raise ValueError(f"sprite sheet {sw}x{sh} exceeds 1<<26 pixels")
+    frames = [(g, f, Frame(w, h, a, decode_pixels(stream, w, h)))
+              for g, f, w, h, a, stream in recs]
     sheet = bytearray(sw * sh)
     for g, f, fr in frames:
         for y in range(fr.h):

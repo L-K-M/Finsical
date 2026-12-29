@@ -39,6 +39,29 @@ class TestSpriteSheet(unittest.TestCase):
         with self.assertRaises(ValueError):
             _sprite_sheet(blob)
 
+    def test_cap_is_checked_before_any_pixels_decode(self):
+        # Same over-cap grid, but every frame large enough that decoding
+        # all of them first is the expensive part: 63x63 frames of 512px
+        # decode ~1.04G pixels from a ~16 MB payload on the old path.
+        # The cap must raise from the header records alone.
+        import tools.az.emit as emit_mod
+        cells = [(512, 512, bytes(512 * 512))] * (63 * 63)
+        blob = build_fsh(63, cells)
+        orig = emit_mod.decode_pixels
+
+        def boom(*_a):
+            raise AssertionError("decode_pixels called before the cap")
+
+        emit_mod.decode_pixels = boom
+        try:
+            with self.assertRaises(ValueError):
+                _sprite_sheet(blob)
+        finally:
+            emit_mod.decode_pixels = orig
+        # And within budget, decoding does happen (positive control).
+        small = build_fsh(2, [(4, 4, bytes(16))] * 2)
+        self.assertIsNotNone(_sprite_sheet(small))
+
     def test_not_a_sprite_stream_reads_as_none(self):
         self.assertIsNone(_sprite_sheet(b"BM" + b"\0" * 64))
 
