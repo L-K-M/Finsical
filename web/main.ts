@@ -10,8 +10,10 @@ import type { SavedAquarium } from "../core/aquarium/aquarium.js";
 import { waterReadings, worstOutsideIdeal } from "../core/aquarium/life.js";
 import { DEFAULT_CARE, sanitizeCare } from "../core/data/species.js";
 import type { SpeciesCare } from "../core/data/species.js";
-import { conditionLabel, eventText, isWeak, moodLine, noticeText,
-         WEAK_HEALTH } from "./lifecopy.js";
+import { conditionLabel, causeName, diseaseName, eventText, isWeak,
+         moodLine, noticeText, WEAK_HEALTH } from "./lifecopy.js";
+import { sitDue, sitFitsScreen, sitReportLines } from "./sitreport.js";
+import type { SitEvent } from "./sitreport.js";
 import { decodeIndexedPng, loadAzpack, SpriteSheet } from "../core/data/azpack.js";
 import { isPack } from "../core/data/fsh.js";
 import { isBmp } from "../core/data/bmp.js";
@@ -502,6 +504,26 @@ if (roster.length || keepEmpty) {
 const pristine = placeholderIds.size > 0 &&
   placeholderIds.size === sim.fish.length && installedAddons.length === 0;
 
+// ---- sit report (W-18) ---------------------------------------------------
+// After more than a day away, one small window tells what the catch-up
+// did, in a neighbour's voice (web/sitreport.ts). Frame 0's runLife
+// replays the whole absence and raises the aquarium events, which are
+// diverted here; the sim events it raised (births) drain in tickSim and
+// are collected while the report is pending — the show gate waits for
+// that queue to empty, because a frame can run no tick at all. Every
+// line is built from these recorded facts and the live readings —
+// nothing is invented, and no save field changes.
+const sitAwayMs = saved && typeof saved.savedAt === "number" &&
+  Number.isFinite(saved.savedAt) ? Date.now() - saved.savedAt : 0;
+const sitHadRoster = roster.length > 0;
+// -1: no report due, or already shown; 0: the catch-up frame; 1 and up:
+// collecting, waiting for the event queue to drain and a clear moment.
+let sitFrame = sitDue(sitAwayMs, sitHadRoster) ? 0 : -1;
+let sitShown = false;
+const sitEvents: SitEvent[] = [];
+const sitSavedMinutes = saved?.aquarium &&
+  typeof saved.aquarium.minutes === "number" ? saved.aquarium.minutes : null;
+
 // ---- life clock and notices --------------------------------------------
 // Fish that die, fall sick or recover are announced like the original's
 // event dialogs; a burst (a long catch-up) folds into one notice.
@@ -513,7 +535,16 @@ function collectEvents(): void {
     if (e.kind === "feed") { feeds++; continue; }
     if (e.kind === "recovered") audio.recovery();
     const f = sim.fish.find((x) => x.id === e.fish);
-    pendingNotices.push(eventText(e, f?.name || f?.species || "A fish"));
+    const name = f?.name || f?.species || "A fish";
+    if (sitFrame === 0) {
+      // Frame 0's runLife replayed the whole absence: the sit report
+      // tells these in its own voice instead of the folded notice.
+      sitEvents.push({ kind: e.kind, name,
+        detail: e.kind === "died" ? causeName(e.cause)
+                                  : diseaseName(e.disease) });
+      continue;
+    }
+    pendingNotices.push(eventText(e, name));
   }
   // The feeder trips on the aquarium's own clock, so it agrees with hunger
   // at any speed and resumes mid-cycle after a restore. A catch-up burst
@@ -528,6 +559,47 @@ function showNotices(): void {
   // water instead of popping over the desktop.
   if (!pendingNotices.length || alertOpen() || bootActive(bootT0)) return;
   showAlert({ icon: "note", text: noticeText(pendingNotices.splice(0)),
+              buttons: [{ title: "OK", default: true, cancel: true }] });
+}
+
+/** The sit report: one small window after a long absence, shown once
+ *  the two collection frames have passed and no other window owns the
+ *  screen. Return closes it (the default button). */
+function maybeShowSitReport(): void {
+  if (sitFrame < 2 || sitShown) return;
+  if (!tankOwner) { sitFrame = -1; return; } // a spectator tab stays quiet
+  if (alertOpen() || bootActive(bootT0)) return;
+  // The catch-up's sim events (births above all) drain in tickSim, and
+  // a frame can run no tick at all: wait for the queue to empty so
+  // every event is collected before the report is built.
+  if (sim.events.length) return;
+  sitShown = true;
+  sitFrame = -1;
+  const a = sim.aquarium;
+  const r = waterReadings(a.water);
+  const live = sim.fish.filter((f) => f.state !== "dead");
+  const lines = sitReportLines({
+    awayMs: sitAwayMs,
+    paused,
+    events: sitEvents,
+    agedMinutes: sitSavedMinutes == null ? null : a.minutes - sitSavedMinutes,
+    hadRoster: sitHadRoster,
+    feederOn: autoFeed,
+    begging: live.filter((f) => sim.isBegging(f)).length,
+    liveCount: live.length,
+    water: { chlorine: r.chlorine, ammonia: r.ammonia, nitrate: r.nitrate,
+             filterDirt: a.filter.dirt, oxygenDeficit: a.oxygenDeficit(),
+             temp: a.water.temp, heaterTarget: a.heater.target },
+  }, makeRng(simSeed ^ 0x51f7));
+  if (!lines.length) return;
+  // The report runs longer than a notice: on a machine screen too
+  // small to hold it, it takes the whole viewport instead of the
+  // desktop, where it is never cut off (web/sitreport.ts measures the
+  // threshold). Omitting `bounds` keeps the host's wired placement.
+  const screen = alertScreenEl?.getBoundingClientRect();
+  const small = !screen || !sitFitsScreen(screen.width, screen.height);
+  showAlert({ icon: "note", text: lines.join("\n"),
+              ...(small ? { bounds: null } : {}),
               buttons: [{ title: "OK", default: true, cancel: true }] });
 }
 /** Run the aquarium up to now. Paused, time stands still (the
@@ -5127,6 +5199,10 @@ function tickSim(): void {
       audio.birth();
       rosterChanged = true; // the roster grew
       recordMilestone(`New fry: ${e.fish.species || "Unknown"}`, e.fish.id);
+      if (sitFrame >= 0) // collected while the report is pending
+        sitEvents.push({ kind: "born",
+          name: e.fish.name || e.fish.species || "A fry",
+          detail: e.fish.species || "A fish" });
     } else if (e.type === "golden") {
       recordMilestone("Golden meal!", e.fish.id);
       if (!goldenHeard) {
@@ -5234,6 +5310,10 @@ function frame(now: number): void {
   for (let i = 0; i < ticks; i++) tickSim();
   runLife();
   showNotices();
+  maybeShowSitReport();
+  // Count frames while the sit report is pending: the show gate wants
+  // two frames past the catch-up and an empty sim-event queue.
+  if (sitFrame >= 0) sitFrame++;
   // An open Get-Info card follows its fish, and moves with the window
   // on a resize, whether or not a tick runs.
   if (infoCard) layoutInfo();
