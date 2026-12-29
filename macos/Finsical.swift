@@ -704,6 +704,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         }
     }
 
+    /// Tank ▸ Revert to…: the page opens its autosave sheet over the tank.
+    @objc func revertTank() {
+        let js = "window.finsical?.revertTank ? window.finsical.revertTank()" +
+                 " : (() => { throw new Error('window.finsical.revertTank missing') })()"
+        webView?.evaluateJavaScript(js) { _, error in
+            if let error { NSLog("Finsical: revertTank JS failed: \(error.localizedDescription)") }
+        }
+    }
+
     @objc func toggleLights() {
         let js = "window.finsical?.toggleLights ? window.finsical.toggleLights()" +
                  " : (() => { throw new Error('window.finsical.toggleLights missing') })()"
@@ -1254,6 +1263,9 @@ enum FinsicalApp {
         delegate.setPauseMenuItem(pause)
         tankMenu.addItem(withTitle: "Take a Picture",
                          action: #selector(AppDelegate.takePicture),
+                         keyEquivalent: "")
+        tankMenu.addItem(withTitle: "Revert to…",
+                         action: #selector(AppDelegate.revertTank),
                          keyEquivalent: "")
         tankMenu.addItem(.separator())
         tankMenu.addItem(withTitle: "Support the Internet Archive",

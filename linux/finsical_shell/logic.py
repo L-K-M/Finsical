@@ -910,6 +910,7 @@ TANK_FUNCTIONS = frozenset(
         "togglePause",
         "takePicture",
         "save",
+        "revertTank",
     }
 )
 
@@ -1277,6 +1278,7 @@ APP_MENU: tuple[Optional[MenuEntry], ...] = (
     MenuEntry("mute", "Mute Sound", ("<Control><Alt>s",)),
     MenuEntry("pause", pause_label(False), ("<Control>p",)),
     MenuEntry("picture", "Take a Picture"),
+    MenuEntry("revert", "Revert to\u2026"),
     None,
     MenuEntry(
         "larger",
@@ -1327,6 +1329,7 @@ MENU_BAR: tuple[MenuBarMenu, ...] = (
             "mute",
             "pause",
             "picture",
+            "revert",
             None,
             "donate",
         ),

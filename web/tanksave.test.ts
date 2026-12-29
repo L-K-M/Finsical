@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { BACKUP_KEY, clearUnreadable, installSave, readRaw, SAVE_KEY,
-         stashUnreadable, UNREADABLE_KEY, writeSave }
+import { AUTOSAVE_CAP, autosaveLabel, autosaveSummary, autosaveWhen,
+         BACKUP_KEY, clearUnreadable, installSave, pushAutosave,
+         readAutosaves, readRaw, SAVE_KEY, stashUnreadable, UNREADABLE_KEY,
+         writeSave }
   from "./tanksave.js";
 import type { StorageLike } from "./tanksave.js";
 
@@ -100,5 +102,95 @@ describe("installSave", () => {
     expect(failing.data.get(SAVE_KEY)).toBe('{"v":2,"old":true}');
     expect(failing.data.get(BACKUP_KEY)).toBe('{"v":2,"old":true}');
     expect(store.getItem(SAVE_KEY)).toBe('{"v":2,"old":true}');
+  });
+});
+
+describe("autosave ring", () => {
+  const tank = (n: number) =>
+    JSON.stringify({ v: 2, fish: Array.from({ length: n }, () => ({})),
+                     waterQuality: 0.78 });
+
+  it("is empty when nothing was ever pushed", () => {
+    const { store } = fakeStore();
+    expect(readAutosaves(store)).toEqual([]);
+  });
+
+  it("appends oldest-first and reads back", () => {
+    const { store } = fakeStore();
+    expect(pushAutosave(store, tank(3), 1000)).toBe(true);
+    expect(pushAutosave(store, tank(4), 2000)).toBe(true);
+    expect(readAutosaves(store).map((a) => [a.at, a.json]))
+      .toEqual([[1000, tank(3)], [2000, tank(4)]]);
+  });
+
+  it("skips a snapshot identical to the newest entry", () => {
+    const { store } = fakeStore();
+    pushAutosave(store, tank(3), 1000);
+    expect(pushAutosave(store, tank(3), 2000)).toBe(true);
+    expect(readAutosaves(store)).toHaveLength(1);
+    expect(readAutosaves(store)[0]!.at).toBe(1000); // original time kept
+  });
+
+  it("drops the oldest past the cap", () => {
+    const { store } = fakeStore();
+    for (let i = 0; i < AUTOSAVE_CAP + 5; i++)
+      expect(pushAutosave(store, tank(i), 1000 + i)).toBe(true);
+    const ring = readAutosaves(store);
+    expect(ring).toHaveLength(AUTOSAVE_CAP);
+    expect(ring[0]!.at).toBe(1005); // the first five fell off
+    expect(ring[ring.length - 1]!.at).toBe(1000 + AUTOSAVE_CAP + 4);
+  });
+
+  it("reports false and keeps the old ring when the write fails", () => {
+    const { store, data } = fakeStore();
+    data.set("finsical:tank:autosaves",
+             JSON.stringify([{ at: 1, json: tank(1) }]));
+    const failing = fakeStore();
+    failing.store.setItem = () => {
+      throw new DOMException("quota", "QuotaExceededError");
+    };
+    failing.data.set("finsical:tank:autosaves",
+                     JSON.stringify([{ at: 1, json: tank(1) }]));
+    expect(pushAutosave(failing.store, tank(2), 2)).toBe(false);
+    expect(readAutosaves(failing.store)).toHaveLength(1);
+    expect(readAutosaves(store)).toHaveLength(1); // untouched
+  });
+
+  it("reads [] on damaged or malformed rings, keeping the good entries", () => {
+    const { store, data } = fakeStore();
+    data.set("finsical:tank:autosaves", "{not json");
+    expect(readAutosaves(store)).toEqual([]);
+    data.set("finsical:tank:autosaves", '{"not":"an array"}');
+    expect(readAutosaves(store)).toEqual([]);
+    data.set("finsical:tank:autosaves",
+             JSON.stringify([{ at: 1, json: tank(1) }, { at: "x" },
+                             { json: tank(2) }, null, "junk",
+                             { at: 2, json: tank(2) }]));
+    expect(readAutosaves(store).map((a) => a.at)).toEqual([1, 2]);
+  });
+});
+
+describe("autosave labels", () => {
+  it("summarizes a snapshot shallowly", () => {
+    expect(autosaveSummary('{"v":2,"fish":[{},{},{}],"waterQuality":0.783}'))
+      .toEqual({ fish: 3, water: 0.783 });
+    expect(autosaveSummary('{"v":2,"fish":[],"waterQuality":9}'))
+      .toEqual({ fish: 0, water: 1 }); // clamped
+    expect(autosaveSummary('{"v":2}')).toBeNull();
+    expect(autosaveSummary("not json")).toBeNull();
+  });
+
+  it("dates like the Mac's long form and adds the summary", () => {
+    // 2026-12-29 was a Tuesday.
+    const d = new Date(2026, 11, 29, 16, 12);
+    expect(autosaveWhen(d.getTime(), d)).toBe("Tuesday, 4:12 PM");
+    expect(autosaveLabel(d.getTime(), { fish: 14, water: 0.78 }, d))
+      .toBe("Tuesday, 4:12 PM — 14 fish, water 78%");
+    expect(autosaveLabel(d.getTime(), { fish: 14, water: null }, d))
+      .toBe("Tuesday, 4:12 PM — 14 fish");
+    expect(autosaveLabel(d.getTime(), null, d)).toBe("Tuesday, 4:12 PM");
+    // The short form for alert boxes too narrow for a summary.
+    expect(autosaveLabel(d.getTime(), { fish: 14, water: 0.78 }, d, true))
+      .toBe("Tue, 4:12 PM");
   });
 });

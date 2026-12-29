@@ -75,3 +75,92 @@ export function installSave(store: StorageLike,
   } catch { /* backup is best-effort */ }
   return writeSave(store, SAVE_KEY, json) ? "written" : "failed";
 }
+
+// ---- the autosave ring behind Revert to… -------------------------------
+// The last AUTOSAVE_CAP snapshots, oldest first, as one JSON array under
+// AUTOSAVE_KEY. One atomic write per push: a crash mid-write leaves the
+// previous ring intact. The ring is as untrusted as localStorage itself —
+// readAutosaves checks each entry's shape, and a revert validates through
+// parseTank before installing.
+export const AUTOSAVE_KEY = "finsical:tank:autosaves";
+export const AUTOSAVE_CAP = 20;
+
+export interface Autosave { at: number; json: string }
+
+/** The ring as stored; [] when absent or damaged. */
+export function readAutosaves(store: StorageLike): Autosave[] {
+  const raw = readRaw(store, AUTOSAVE_KEY);
+  if (raw === null) return [];
+  try {
+    const a: unknown = JSON.parse(raw);
+    if (!Array.isArray(a)) return [];
+    const out: Autosave[] = [];
+    for (const e of a) {
+      if (e !== null && typeof e === "object" &&
+          typeof (e as Autosave).at === "number" &&
+          Number.isFinite((e as Autosave).at) &&
+          typeof (e as Autosave).json === "string")
+        out.push({ at: (e as Autosave).at, json: (e as Autosave).json });
+    }
+    return out;
+  } catch { return []; }
+}
+
+/** Append one snapshot, dropping the oldest past `cap`. A snapshot
+ * identical to the newest entry adds nothing and is skipped. False when
+ * the write didn't land (full store) — autosaves are best-effort. */
+export function pushAutosave(store: StorageLike, json: string, at: number,
+                             cap = AUTOSAVE_CAP): boolean {
+  const ring = readAutosaves(store);
+  if (ring.length > 0 && ring[ring.length - 1]!.json === json) return true;
+  ring.push({ at, json });
+  while (ring.length > cap) ring.shift();
+  try { store.setItem(AUTOSAVE_KEY, JSON.stringify(ring)); return true; }
+  catch { return false; }
+}
+
+/** What a snapshot holds, for the Revert sheet's labels — read shallowly
+ * from the raw JSON; null when it isn't a tank shape at all. */
+export function autosaveSummary(json: string):
+    { fish: number; water: number | null } | null {
+  try {
+    const s = JSON.parse(json) as { fish?: unknown;
+                                     waterQuality?: unknown } | null;
+    if (!s || !Array.isArray(s.fish)) return null;
+    const w = s.waterQuality;
+    return { fish: s.fish.length,
+             water: typeof w === "number" && Number.isFinite(w)
+               ? Math.min(1, Math.max(0, w)) : null };
+  } catch { return null; }
+}
+
+/** "Tuesday, 4:12 PM" for a sheet row, the Mac's default long form.
+ * Weekday and time format separately: some ICU builds drop the comma
+ * between them in the combined pattern. */
+export function autosaveWhen(at: number, d = new Date(at)): string {
+  const day = new Intl.DateTimeFormat("en-US", { weekday: "long" })
+    .format(d);
+  const time = new Intl.DateTimeFormat("en-US",
+    { hour: "numeric", minute: "2-digit" }).format(d);
+  return `${day}, ${time}`;
+}
+
+/** One sheet row: "Tuesday, 4:12 PM — 14 fish, water 78%". With
+ * `short`, the date alone ("Tue, 4:12 PM") — for alert boxes too
+ * narrow for a summary to fit a button. */
+export function autosaveLabel(at: number,
+                              summary: { fish: number;
+                                         water: number | null } | null,
+                              d?: Date, short = false): string {
+  const date = d ?? new Date(at);
+  const day = new Intl.DateTimeFormat("en-US",
+    { weekday: short ? "short" : "long" }).format(date);
+  const time = new Intl.DateTimeFormat("en-US",
+    { hour: "numeric", minute: "2-digit" }).format(date);
+  const when = `${day}, ${time}`;
+  if (short || !summary) return when;
+  const bits = [`${summary.fish} fish`];
+  if (summary.water !== null)
+    bits.push(`water ${Math.round(summary.water * 100)}%`);
+  return `${when} — ${bits.join(", ")}`;
+}
