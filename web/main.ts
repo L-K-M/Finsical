@@ -152,6 +152,7 @@ ctx.imageSmoothingEnabled = false;
 // restore below calls setCrt, and kept mounted so a message that
 // arrives while it is empty is still announced.
 const sayEl = document.createElement("div");
+sayEl.id = "say"; // addressable for tests and aria-labelledby
 sayEl.setAttribute("role", "status");
 sayEl.setAttribute("aria-live", "polite");
 sayEl.setAttribute("aria-atomic", "true");
