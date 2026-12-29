@@ -1,17 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { MAX_UNEATEN, SURFACE } from "../core/sim.js";
-import { CLOCK_NIGHT_LIGHT, DEMO_NIGHT_LIGHT, lightAt, nightFloor }
-  from "../core/light.js";
+import { CLOCK_NIGHT_LIGHT, DEMO_NIGHT_LIGHT, lightAt, moonIllumination,
+         nightFloor, twilightTint } from "../core/light.js";
 import type { Lighting } from "../core/light.js";
 import { makeRng } from "../core/rng.js";
 import {
   bubbleOffset, bubblePops, bubbleSize, CAUSTIC_TILE_H, CAUSTIC_TILE_W, drawAir,
-  causticShimmer, causticTile, causticValue, feedPinch, feedRoom, murkParams,
-  MURK_BOTTOM, MURK_TOP, paintSmudges, pelletDrift, PINCH_CENTER_SPREAD,
-  PINCH_MAX, PINCH_SPREAD, REFRACT_ROWS,
+  causticShimmer, causticTile, causticValue, drawNight, feedPinch, feedRoom,
+  murkParams, MURK_BOTTOM, MURK_TOP, MOONBEAM_ALPHA, paintSmudges, pelletDrift,
+  PINCH_CENTER_SPREAD, PINCH_MAX, PINCH_SPREAD, REFRACT_ROWS,
   refractShift, SMUDGE_ALPHA, SMUDGE_SPREAD, smudgePrint, sunFactor,
   surfaceAlpha, torchRadius, torchShows,
 } from "./water.js";
+import type { NightInput } from "./water.js";
 import { SURFACE_MAX, SURFACE_W } from "./surface.js";
 
 describe("bubbles", () => {
@@ -416,5 +417,105 @@ describe("glass smudges", () => {
     // Resets globalAlpha to 1 when it finishes — the file's draw
     // helpers share that convention; it does not restore a prior value.
     expect(ctx.globalAlpha).toBe(1);
+  });
+});
+
+describe("drawNight", () => {
+  /** A mock context that counts gradient builds, transforms and fills. */
+  function nightCtx() {
+    let built = 0, transforms = 0;
+    const fills: unknown[] = [];
+    const ctx = {
+      fillStyle: "" as unknown,
+      globalCompositeOperation: "",
+      save: () => {}, restore: () => {},
+      transform: () => { transforms++; },
+      createLinearGradient: () => {
+        built++;
+        return { addColorStop: () => {} };
+      },
+      fillRect: () => { fills.push(ctx.fillStyle); },
+    } as unknown as CanvasRenderingContext2D;
+    return { ctx, built: () => built, transforms: () => transforms, fills };
+  }
+
+  const DEMO: Lighting = { mode: "demo", on: 8, off: 22, lamp: true };
+  const TIMER: Lighting = { mode: "timer", on: 8, off: 22, lamp: true };
+  /** core/light.ts counts lunations from this new moon (its comment). */
+  const NEW_MOON_MS = Date.UTC(2000, 0, 6, 18, 14);
+  let fullMs = NEW_MOON_MS;
+  while (moonIllumination(fullMs) < 0.99) fullMs += 3_600_000;
+
+  /** A demo-cycle dusk ramp: twilightTint is non-null at these cycles. */
+  const dusk = (cycle: number): NightInput => ({
+    light: 0.5, lighting: DEMO, minutes: 12 * 60, cycle, moonMs: fullMs,
+  });
+  /** A timer night outside the ramps, so only the moonbeam can draw. */
+  const timerNight = (moonMs: number): NightInput => ({
+    light: CLOCK_NIGHT_LIGHT, lighting: TIMER, minutes: 23 * 60,
+    cycle: 0, moonMs,
+  });
+
+  it("multiplies the night veil and lifts the shadows at the demo floor", () => {
+    const { ctx, fills } = nightCtx();
+    drawNight(ctx, { light: DEMO_NIGHT_LIGHT, lighting: DEMO, minutes: 0,
+      cycle: 0.08, moonMs: NEW_MOON_MS });
+    expect(fills).toEqual(["rgb(70,90,150)", "rgb(26,34,60)"]);
+  });
+
+  it("builds no gradient and fills nothing in full daylight", () => {
+    const { ctx, built, fills } = nightCtx();
+    drawNight(ctx, { light: 1, lighting: DEMO, minutes: 12 * 60,
+      cycle: 0.08, moonMs: fullMs });
+    expect(built()).toBe(0);
+    expect(fills).toEqual([]);
+  });
+
+  it("reuses the tint gradient until its stops actually change", () => {
+    // The two cycles must really move the alpha's third decimal,
+    // or the cache would have nothing to rebuild for.
+    const a = twilightTint(DEMO, 0, 0.35)!, b = twilightTint(DEMO, 0, 0.36)!;
+    expect(Math.min(1, 2 * a.a).toFixed(3))
+      .not.toBe(Math.min(1, 2 * b.a).toFixed(3));
+    const { ctx, built } = nightCtx();
+    drawNight(ctx, dusk(0.35));
+    expect(built()).toBe(1);
+    drawNight(ctx, dusk(0.35));
+    expect(built()).toBe(1); // same stops: no new object
+    drawNight(ctx, dusk(0.36));
+    expect(built()).toBe(2); // the alpha moved: a new gradient
+    drawNight(ctx, dusk(0.36));
+    expect(built()).toBe(2);
+  });
+
+  it("rebuilds for a different context instead of reusing a foreign gradient", () => {
+    const a = nightCtx(), b = nightCtx();
+    drawNight(a.ctx, dusk(0.35));
+    drawNight(a.ctx, dusk(0.35));
+    expect(a.built()).toBe(1); // a's own cache holds
+    drawNight(b.ctx, dusk(0.35));
+    expect(b.built()).toBe(1); // b builds its own, not a's
+    drawNight(a.ctx, dusk(0.35));
+    expect(a.built()).toBe(1); // a's slot is untouched by b
+  });
+
+  it("caches the moonbeam on its alpha and draws no beam at new moon", () => {
+    const { ctx, built, transforms } = nightCtx();
+    drawNight(ctx, timerNight(fullMs));
+    expect(built()).toBe(1);
+    expect(transforms()).toBe(1);
+    drawNight(ctx, timerNight(fullMs));
+    expect(built()).toBe(1); // the moon barely moved: same alpha string
+    expect(transforms()).toBe(2); // the beam still draws, from the cache
+    const later = fullMs + 3 * 24 * 3_600_000;
+    // Sanity: three days on, the beam's alpha string really changes.
+    expect((MOONBEAM_ALPHA * moonIllumination(later)).toFixed(3))
+      .not.toBe((MOONBEAM_ALPHA * moonIllumination(fullMs)).toFixed(3));
+    drawNight(ctx, timerNight(later));
+    expect(built()).toBe(2); // the alpha moved: a new gradient
+    expect(transforms()).toBe(3);
+    drawNight(ctx, timerNight(NEW_MOON_MS));
+    expect(built()).toBe(2); // no beam at new moon: nothing rebuilt
+    expect(transforms()).toBe(3); // and nothing drawn
   });
 });

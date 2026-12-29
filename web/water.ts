@@ -7,7 +7,9 @@
  * Sprites, tiles and gradients are built once on first use; the per-frame
  * draw calls allocate nothing beyond a few path points.
  */
-import { DEMO_NIGHT_LIGHT } from "../core/light.js";
+import { CLOCK_NIGHT_LIGHT, DEMO_NIGHT_LIGHT, moonIllumination,
+         twilightTint } from "../core/light.js";
+import type { Lighting } from "../core/light.js";
 import { BOTTOM_PAD, BUBBLE_RISE, FOOD_ROT_TICKS, MAX_UNEATEN, SURFACE }
   from "../core/sim.js";
 import { SURFACE_MAX } from "./surface.js";
@@ -961,4 +963,124 @@ export function drawLaser(ctx: CanvasRenderingContext2D, x: number,
   ctx.fillRect(x - 1, y - 1, 3, 3);
   ctx.fillStyle = "#ffe6e6";
   ctx.fillRect(x, y, 1, 1);
+}
+
+// ---- night ----------------------------------------------------------------
+
+/** Night's blue, multiplied over the scene at the darkest demo night:
+ * the water keeps its blues while warm colors fade. A dim blue screen
+ * then lifts the shadows, so fish read as moonlit gray rather than
+ * sinking into black. */
+const NIGHT_TINT = { r: 70, g: 90, b: 150 };
+const NIGHT_LIFT = { r: 26, g: 34, b: 60 };
+/** Moonbeam strength under a full moon. */
+export const MOONBEAM_ALPHA = 0.08;
+
+/** What drawNight reads from the page: the sim's light, the lighting
+ * settings, the wall clock as minutes past midnight, the demo cycle,
+ * the moon's time, and the tank's size (the module's W x H by default). */
+export interface NightInput {
+  light: number;
+  lighting: Lighting;
+  minutes: number;
+  cycle: number;
+  moonMs: number;
+  width?: number;
+  height?: number;
+}
+
+/** A cached gradient and the key of the stops it was built from. The
+ * key holds the exact stop strings, so a reused gradient is
+ * pixel-identical to a rebuilt one; drawAir keys its shade gradient the
+ * same way. Slots live in a WeakMap keyed by context because a gradient
+ * belongs to the context that created it — a second canvas (or another
+ * test's mock) builds its own rather than reusing a foreign gradient,
+ * and a dead context's slot is collected with it. */
+interface GradientSlot {
+  key: string;
+  gradient: CanvasGradient | null;
+}
+
+type GradientSlots = WeakMap<CanvasRenderingContext2D, GradientSlot>;
+
+function slotGradient(slots: GradientSlots, ctx: CanvasRenderingContext2D,
+                      key: string,
+                      build: () => CanvasGradient): CanvasGradient {
+  let slot = slots.get(ctx);
+  if (!slot) {
+    slot = { key: "", gradient: null };
+    slots.set(ctx, slot);
+  }
+  if (slot.gradient !== null && slot.key === key) return slot.gradient;
+  const gradient = build();
+  slot.key = key;
+  slot.gradient = gradient;
+  return gradient;
+}
+
+const tintSlots: GradientSlots = new WeakMap();
+const beamSlots: GradientSlots = new WeakMap();
+
+/** The night veil, the twilight tint and the timer moonbeam, drawn over
+ * the scene. The tint and beam gradients are cached on their exact stop
+ * strings: a timer night used to rebuild them on every rendered frame —
+ * ~30 a second for hours — while the moon moved imperceptibly. */
+export function drawNight(ctx: CanvasRenderingContext2D,
+                          n: NightInput): void {
+  const w = n.width ?? W, h = n.height ?? H;
+  const k = Math.min(1, (1 - n.light) / (1 - DEMO_NIGHT_LIGHT));
+  ctx.save();
+  if (k > 0.01) {
+    const mix = (c: number): number => Math.round(255 - (255 - c) * k);
+    ctx.globalCompositeOperation = "multiply";
+    ctx.fillStyle =
+      `rgb(${mix(NIGHT_TINT.r)},${mix(NIGHT_TINT.g)},${mix(NIGHT_TINT.b)})`;
+    ctx.fillRect(0, 0, w, h);
+    ctx.globalCompositeOperation = "screen";
+    ctx.fillStyle = `rgb(${Math.round(NIGHT_LIFT.r * k)},` +
+      `${Math.round(NIGHT_LIFT.g * k)},${Math.round(NIGHT_LIFT.b * k)})`;
+    ctx.fillRect(0, 0, w, h);
+  }
+  const tint = twilightTint(n.lighting, n.minutes, n.cycle);
+  if (tint) {
+    // Warmest at the surface, where the low sun comes in. Soft-light
+    // leaves black black and warms midtones — source-over lifted the
+    // whole tank toward brown mud instead.
+    const rgb = `${tint.r},${tint.g},${tint.b}`;
+    const top = Math.min(1, 2 * tint.a).toFixed(3);
+    const bottom = (0.6 * tint.a).toFixed(3);
+    const g = slotGradient(tintSlots, ctx,
+      `${w}x${h}|${rgb}|${top}|${bottom}`, () => {
+        const g = ctx.createLinearGradient(0, 0, 0, h);
+        g.addColorStop(0, `rgba(${rgb},${top})`);
+        g.addColorStop(1, `rgba(${rgb},${bottom})`);
+        return g;
+      });
+    ctx.globalCompositeOperation = "soft-light";
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  }
+  // Timer nights get a faint slanted moonbeam that waxes and wanes
+  // with the real moon, so an evening tank has something to glow.
+  const night = n.lighting.mode === "timer"
+    ? Math.min(1, (1 - n.light) / (1 - CLOCK_NIGHT_LIGHT)) : 0;
+  const beam = MOONBEAM_ALPHA * night * moonIllumination(n.moonMs);
+  if (beam > 0.002) {
+    const x0 = w * 0.62, slant = 70, half = 20;
+    const alpha = beam.toFixed(3);
+    const g = slotGradient(beamSlots, ctx, `${w}|${alpha}`, () => {
+      const g = ctx.createLinearGradient(x0 - half, 0, x0 + half, 0);
+      g.addColorStop(0, "rgba(200,220,255,0)");
+      g.addColorStop(0.5, `rgba(200,220,255,${alpha})`);
+      g.addColorStop(1, "rgba(200,220,255,0)");
+      return g;
+    });
+    ctx.globalCompositeOperation = "lighter";
+    ctx.fillStyle = g;
+    // Skewed so the beam leans down and to the left; the gradient
+    // skews with it and stays centered across the beam.
+    ctx.transform(1, 0, -slant / h, 1, 0, 0);
+    ctx.fillRect(x0 - half, 0, half * 2, h);
+  }
+  ctx.restore();
 }
