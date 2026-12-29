@@ -454,9 +454,78 @@ try {
       }
     });
 
+  await test("a newer save kept aside survives an older build's overwrite",
+    async () => {
+      const sidecar = () => evalJs(
+        "localStorage.getItem('finsical:tank.unreadable')", sessionId);
+      const alerts = () => evalJs(
+        "[...document.querySelectorAll('.alerttext')].map(e => e.textContent)",
+        sessionId);
+      const tank = (v, name) => JSON.stringify({
+        v, tickCount: 5000, waterQuality: 1, addons: [],
+        fish: [{ id: 0, species: "", name,
+          x: 60, y: 60, facing: 1, heading: 0, speed: 1, cruise: 1,
+          vy: 0, bandY: 70, z: 0.3, hunger: 0.2, scale: 1 }],
+        savedAt: Date.now() - 1000, journal: [],
+      });
+      const newer = tank(3, "Ann");
+      const older = tank(2, "Bob");
+      const openTank = async () => {
+        await call("Page.navigate", { url }, sessionId);
+        await waitFor(
+          "!!(window.__probe && document.querySelector('#shell image'))",
+          sessionId);
+        await sleep(100);
+      };
+      // The old owner page must not save over the seed while the
+      // navigation to the first start runs.
+      await evalJs(`(() => {
+        localStorage.removeItem('finsical:tank');
+        localStorage.removeItem('finsical:tank.unreadable');
+        localStorage.setItem('finsical:tank', ${JSON.stringify(newer)});
+        const real = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (k, v) {
+          if (k === 'finsical:tank' || k === 'finsical:tank.unreadable')
+            return;
+          return real.call(this, k, v);
+        };
+        return true;
+      })()`, sessionId);
+      // Start one: the repaired build opens the newer save itself.
+      await openTank();
+      let shown = await alerts();
+      assert.ok(shown.some((t) => t.includes("saved by a newer Finsical")),
+        "first start did not announce the newer save: " +
+        JSON.stringify(shown));
+      assert.equal(await sidecar(), newer, "sidecar not kept");
+      // The older build replaced SAVE_KEY with its own v2 tank and
+      // left the newer copy in the sidecar. Start two opens that
+      // state; start three opens it again.
+      await evalJs(`localStorage.setItem('finsical:tank',
+        ${JSON.stringify(older)}); 1`, sessionId);
+      await openTank();
+      shown = await alerts();
+      assert.ok(shown.some((t) =>
+        t.includes("An older Finsical replaced this tank")),
+        "second start did not announce the kept newer save: " +
+        JSON.stringify(shown));
+      assert.equal(await sidecar(), newer,
+        "kept newer save was deleted at the second start");
+      await openTank();
+      shown = await alerts();
+      assert.ok(shown.some((t) =>
+        t.includes("An older Finsical replaced this tank")),
+        "third start did not announce the kept newer save: " +
+        JSON.stringify(shown));
+      assert.equal(await sidecar(), newer,
+        "kept newer save was deleted at the third start");
+      await evalJs(`localStorage.removeItem('finsical:tank.unreadable');
+        localStorage.removeItem('finsical:tank'); 1`, sessionId);
+    });
+
   assert.deepEqual(errors, [], "page errors");
   assert.deepEqual(failures, [], failures.join("\n"));
-  assert.equal(passed.length, 10, "Missing checks");
+  assert.equal(passed.length, 11, "Missing checks");
   console.log(`${passed.length} live integration scenarios passed`);
 } finally {
   await chrome?.close();
