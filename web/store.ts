@@ -341,7 +341,7 @@ export function pageGet(page: string): Promise<StoredPage | null> {
     if (d) {
       rw("meta", "readwrite", (s) =>
         s.put({ bytes: pageBytes(d), at: Date.now() },
-              PAGE_STAT_PREFIX + key)).catch(() => {});
+              PAGE_STAT_PREFIX + page)).catch(() => {});
       return;
     }
     // Legacy: the page sat under its raw URL with no stat.
@@ -353,7 +353,7 @@ export function pageGet(page: string): Promise<StoredPage | null> {
           const m = tx.objectStore("meta");
           m.put(old, key);
           m.put({ bytes: pageBytes(old), at: Date.now() },
-                PAGE_STAT_PREFIX + key);
+                PAGE_STAT_PREFIX + page);
           m.delete(page); // raw URL key goes — it is now under page:
         } catch { /* best-effort */ }
       });
@@ -373,7 +373,7 @@ export function pagePut(page: string, rec: StoredPage): Promise<unknown> {
         const m = tx.objectStore("meta");
         m.put(rec, key);
         m.put({ bytes: pageBytes(rec), at: Date.now() },
-              PAGE_STAT_PREFIX + key);
+              PAGE_STAT_PREFIX + page);
         tx.oncomplete = () => res(true);
         tx.onerror = (e) => { e.stopPropagation(); };
         tx.onabort = () => res(null);
