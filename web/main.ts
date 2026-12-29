@@ -2109,6 +2109,18 @@ const importPanel = mountImportPanel({
     !tankOwner ? "This copy of the tank is view only."
       : fishRefusal(it.section, fish) ?? decorRefusal(decors, it),
   preview: previewOf,
+}, {
+  // The Import panel's "Choose files…" button: picked files run through
+  // the tank's own drop path (importDroppedFiles with no folder
+  // entries), so they get the same limits and messages as a drop.
+  pickFiles: (files) => {
+    if (!dropAllowed()) return;
+    audio.unlock();
+    void importDroppedFiles([], files, performance.now()).catch((e) => {
+      console.warn("pick failed:", e);
+      dropSay("Couldn't finish — the file may be damaged or unsupported.");
+    });
+  },
 });
 
 // ---- panel-window bus ------------------------------------------------------
@@ -3825,29 +3837,13 @@ function dropSay(text: string, edge: ChipEdge = "bottom"): void {
     dropMsg.textContent = ""; // invisible, so stale text leaves the tree
   }, 4000);
 }
-window.addEventListener("drop", (e) => {
-  e.preventDefault();
-  // A modal alert or document window owns the page: the scrim stops
-  // taps, so a drop must stand down too, or files import behind the
-  // scrim while its feedback paints under it. A view-only tab owns
-  // nothing to write to — dropped bytes would land in the owner's
-  // origin with no save here to record them.
-  if (!dropAllowed()) return;
-  // A drop is a gesture — wake audio now so the install feedback can
-  // still answer it once the (async) decode finishes.
-  audio.unlock();
-  // Entries must be read before the handler returns — items invalidate.
-  const items = e.dataTransfer?.items;
-  const entries: FileSystemEntry[] = [];
-  for (let i = 0; items && i < items.length; i++) {
-    const ent = items[i]!.webkitGetAsEntry?.();
-    if (ent) entries.push(ent);
-  }
-  // Snapshot the flat list now: the DataTransfer item list is cleared
-  // once the drop event finishes dispatching, so reading .files after
-  // an await sees nothing.
-  const droppedFiles = Array.from(e.dataTransfer?.files ?? []);
-  void (async () => {
+/** The tank's drop path, shared with the Import panel's "Choose
+ * files…" button: folder entries plus the flat file list. Picked files
+ * have no entries, so they take the flat-list fallback below.
+ * `eventStamp` dedupes the storage-full alert per gesture. */
+async function importDroppedFiles(entries: FileSystemEntry[],
+                                  droppedFiles: File[],
+                                  eventStamp: number): Promise<void> {
     // Empty Tank while the files are read wins over them, as it does
     // over an install still downloading (downloadAddon).
     const epoch = tankEpoch;
@@ -4031,8 +4027,8 @@ window.addEventListener("drop", (e) => {
         // say once per drop that this pack is session-only. packPut
         // can also fail for non-quota reasons (private mode, a dead
         // IndexedDB), so the wording stays cause-agnostic.
-        if (storageWarnedAt !== e.timeStamp) {
-          storageWarnedAt = e.timeStamp;
+        if (storageWarnedAt !== eventStamp) {
+          storageWarnedAt = eventStamp;
           showAlert({ icon: "caution",
             text: "Couldn't save dropped add-ons — they'll be gone " +
               "after you reload. If storage is full, remove some " +
@@ -4081,7 +4077,31 @@ window.addEventListener("drop", (e) => {
         "a picture or a sound file.");
     if (!imported && !recs.length)
       console.warn("drop: no manifest.json, pack file, or 'snd ' found");
-  })().catch((e) => {
+}
+
+window.addEventListener("drop", (e) => {
+  e.preventDefault();
+  // A modal alert or document window owns the page: the scrim stops
+  // taps, so a drop must stand down too, or files import behind the
+  // scrim while its feedback paints under it. A view-only tab owns
+  // nothing to write to — dropped bytes would land in the owner's
+  // origin with no save here to record them.
+  if (!dropAllowed()) return;
+  // A drop is a gesture — wake audio now so the install feedback can
+  // still answer it once the (async) decode finishes.
+  audio.unlock();
+  // Entries must be read before the handler returns — items invalidate.
+  const items = e.dataTransfer?.items;
+  const entries: FileSystemEntry[] = [];
+  for (let i = 0; items && i < items.length; i++) {
+    const ent = items[i]!.webkitGetAsEntry?.();
+    if (ent) entries.push(ent);
+  }
+  // Snapshot the flat list now: the DataTransfer item list is cleared
+  // once the drop event finishes dispatching, so reading .files after
+  // an await sees nothing.
+  const droppedFiles = Array.from(e.dataTransfer?.files ?? []);
+  void importDroppedFiles(entries, droppedFiles, e.timeStamp).catch((e) => {
     console.warn("drop failed:", e);
     dropSay("Couldn't finish the drop — the file may be damaged or unsupported.");
   });

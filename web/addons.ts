@@ -58,24 +58,29 @@ const panel = mountImportPanel({
   onImages: () => {},
   preview: previewOf,
 }, { host: win.querySelector<HTMLElement>(".osm-content")!, remote: bus,
-     connected: tankConnected });
+     connected: tankConnected,
+     // Picked files take the same path as a drop (takeInFiles below).
+     pickFiles: (files) => {
+       void takeInFiles(files)
+         .catch((err) => console.warn("pick failed:", err));
+     } });
 panel.open();
 
 const showNote = (text: string, icon: "note" | "caution" = "caution") =>
   showAlert({ icon, text,
               buttons: [{ title: "OK", default: true, cancel: true }] });
 
-// Files dropped on the window: sounds and pictures. Their bytes persist
+// Files dropped on the window or picked with its "Choose files…"
+// button — one path, so a picked file gets the same limits and
+// messages as a dropped one: sounds and pictures. Their bytes persist
 // to the shared IndexedDB store, then the tank page is asked to take
 // them in, since it owns the sim and the audio context: sounds through
 // the store's sound records, a picture under its own local: key, as a
-// drop on the tank keeps one.
-window.addEventListener("dragover", (e) => e.preventDefault());
-window.addEventListener("drop", (e) => {
-  e.preventDefault();
-  void (async () => {
+// drop on the tank keeps one. Pack files stay out; the tank's own
+// drop takes them (drop.ts).
+async function takeInFiles(dropped: Iterable<File>): Promise<void> {
     const files: { name: string; data: Uint8Array }[] = [];
-    for (const file of Array.from(e.dataTransfer?.files ?? [])) {
+    for (const file of Array.from(dropped)) {
       if (file.size > 32 * 1024 * 1024) { // same cap as the tank
         console.warn("drop skip (too large):", file.name);
         continue;
@@ -142,7 +147,13 @@ window.addEventListener("drop", (e) => {
     if (notes.length)
       showNote(notes.join(" "), failed.length || unheard.length || refused ||
         unsaved ? "caution" : "note");
-  })().catch((err) => console.warn("drop failed:", err));
+}
+
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => {
+  e.preventDefault();
+  void takeInFiles(e.dataTransfer?.files ?? [])
+    .catch((err) => console.warn("drop failed:", err));
 });
 
 // The tank page may still be loading when the window opens — retry the

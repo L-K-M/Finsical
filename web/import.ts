@@ -1148,6 +1148,10 @@ export interface PanelOptions {
   /** Remote mode only: false while no tank state has landed lately —
    * an install posted then would just wait out the ack timeout. */
   connected?: () => boolean;
+  /** Picked with the panel's "Choose files…" button (touch screens and
+   * the Android app have no drag and drop): the host runs the files
+   * through the same path a drop takes — same limits, same messages. */
+  pickFiles?: (files: File[]) => void;
 }
 
 /** Section names as the Show: pop-up lists them. */
@@ -1374,13 +1378,29 @@ export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
   const foot = el("div", "ifoot");
   const credit = el("div", "icredit",
                     "Add-ons come from the Internet Archive.");
+  // The file picker for devices that can't drag: picked files go to
+  // the host's pickFiles handler, the same path a drop takes.
+  const pick = el("button", "osm-button ipick", "Choose files…");
+  pick.type = "button";
+  pick.hidden = !opts?.pickFiles;
+  const fileInput = el("input", "");
+  fileInput.type = "file";
+  fileInput.multiple = true;
+  fileInput.hidden = true;
+  fileInput.tabIndex = -1;
+  fileInput.setAttribute("aria-hidden", "true");
+  fileInput.addEventListener("change", () => {
+    const files = Array.from(fileInput.files ?? []);
+    fileInput.value = ""; // picking the same file twice must re-fire
+    if (files.length) opts?.pickFiles?.(files);
+  });
   const donate = el("button", "osm-button idonate", "Donate…");
   donate.type = "button";
   const add = el("button", "osm-button osm-default iadd", "Add to Tank");
   add.type = "button";
   add.disabled = true;
-  foot.append(el("div", "osm-separator"), credit, donate, add);
-  card.append(head, listHost, detail, foot);
+  foot.append(el("div", "osm-separator"), credit, pick, donate, add);
+  card.append(head, listHost, detail, foot, fileInput);
 
   // ---- layout ---------------------------------------------------------
   // See browserGeometry; a narrow overlay stacks the details under the
@@ -1388,6 +1408,10 @@ export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
   function layout(): void {
     const narrow = !!ov && window.innerWidth < NARROW_W;
     card.classList.toggle("inarrow", narrow);
+    // The footer's buttons don't shrink; below ~360 px the three of
+    // them (Choose files…, Donate…, Add to Tank) run past the right
+    // edge, and Donate… — also in the Tank menu — gives way.
+    foot.classList.toggle("ifoot-tight", card.clientWidth < 360);
     if (narrow) {
       listHost.style.width = detail.style.left = pvBox.style.height = "";
       return;
@@ -1414,6 +1438,7 @@ export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
   }
   pushButton(add, () => addAction?.());
   bindDialogKeys(add, null, { ok: () => addAction?.() });
+  pushButton(pick, () => fileInput.click());
   pushButton(donate, () => {
     window.open(DONATE_URL, "_blank", "noopener");
   });
