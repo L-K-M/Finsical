@@ -1252,6 +1252,20 @@ def quit_failure(via_timeout: bool, save_error: Optional[str]) -> Optional[str]:
     return None
 
 
+def save_reply_error(value: Any, error: Optional[str]) -> Optional[str]:
+    """The tank's save() reply as a save error, or None when the save
+    landed: a script error, or the page answering exactly false — with
+    #482's save() a tank that could not be written (a full store)
+    answers false instead of throwing, and that must fail the quit's
+    save check too. Any other answer (true, or the undefined of the
+    current saveTank) means the save landed."""
+    if error is not None:
+        return error
+    if value is False:
+        return "the page answered false: the tank was not written"
+    return None
+
+
 # ---------------------------------------------------------------------------
 # The app menu (right-click on any window; accelerators on every window)
 

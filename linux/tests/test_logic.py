@@ -1317,5 +1317,34 @@ class TestQuitFailure(unittest.TestCase):
         )
 
 
+class TestSaveReplyError(unittest.TestCase):
+    """The page's save() reply decides whether the quit saved: with #482
+    save() answers false when the tank could not be written (a full
+    store), and that false must not look like a clean quit."""
+
+    def test_a_false_answer_is_a_failed_save(self):
+        error = logic.save_reply_error(False, None)
+        self.assertIsNotNone(error)
+        self.assertIn("false", error)
+
+    def test_true_and_no_answer_pass(self):
+        self.assertIsNone(logic.save_reply_error(True, None))
+        # origin/main's saveTank returns undefined: still a clean save.
+        self.assertIsNone(logic.save_reply_error(None, None))
+
+    def test_zero_is_not_the_answer_false(self):
+        self.assertIsNone(logic.save_reply_error(0, None))
+
+    def test_a_script_error_wins_over_the_answer(self):
+        self.assertEqual(logic.save_reply_error(False, "boom"), "boom")
+        self.assertEqual(logic.save_reply_error(None, "boom"), "boom")
+
+    def test_a_false_answer_fails_the_quit_step(self):
+        reason = logic.quit_failure(
+            False, logic.save_reply_error(False, None))
+        self.assertIsNotNone(reason)
+        self.assertIn("the tank's save before quitting failed:", reason)
+
+
 if __name__ == "__main__":
     unittest.main()

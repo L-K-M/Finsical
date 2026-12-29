@@ -226,8 +226,9 @@ class FinsicalApp(Gtk.Application):
             finish(False)
             return
 
-        def saved(_value: Any, error: Optional[GLib.Error]) -> None:
-            finish(False, None if error is None else error.message)
+        def saved(value: Any, error: Optional[GLib.Error]) -> None:
+            finish(False, logic.save_reply_error(
+                value, None if error is None else error.message))
 
         self.tank.page.evaluate(logic.tank_call_script("save"), saved)
 
