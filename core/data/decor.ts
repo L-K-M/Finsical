@@ -18,6 +18,17 @@
  */
 import type { IndexedImage } from "./azpack.js";
 
+/** The gravel-strip rule: at least 4:1 wide and at least half the
+ * tank's width (AquaZone .grv beds are ~6:1; 4:1 keeps margin below
+ * that so panoramic backdrops around 3:1 are not misfiled as gravel).
+ * Anything squarer is backdrop or decor art, anything smaller an
+ * icon. Shared so install validation and the pack decoder's Worker
+ * apply the same rule the tank renders with. */
+export function isGravelImage(img: { w: number; h: number },
+                              tankW: number): boolean {
+  return img.w >= img.h * 4 && img.w >= tankW / 2;
+}
+
 /** The corner palette index if all four match — the transparent key —
  * or null when the corners differ (thumbnail-style textured edge). */
 export function cornerKey(img: IndexedImage): number | null {

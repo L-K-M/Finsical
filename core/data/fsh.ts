@@ -77,13 +77,24 @@ interface RawFrame { w: number; h: number; idx: Uint8Array }
  * bytes, 0 is empty. Pixels run down each column (the art is stored on
  * its side), so pixel o lands at row o % h, column o / h; x and y track
  * that as counters, since this loop runs once per pixel of every frame
- * of a pack on the main thread. A run past w*h is clipped, and bytes
- * past the end of the stream read as 0. Exported for its tests. */
+ * of a pack. A run past w*h is clipped, and bytes past the end of the
+ * stream read as 0. Exported for its tests. */
 export function decodePixels(s: Uint8Array, w: number, h: number): Uint8Array {
+  const out = new Uint8Array(w * h);
+  for (const _ of decodePixelsSteps(s, w, h, out)) { /* drain */ }
+  return out;
+}
+
+/** decodePixels as a generator, yielding about every 64k pixel writes so
+ *  a caller that cannot afford one long block (a thread without workers)
+ *  can hand the event loop back between yields and resume exactly where
+ *  it stopped. Draining it without awaiting is decodePixels. */
+export function* decodePixelsSteps(s: Uint8Array, w: number, h: number,
+                                   out: Uint8Array): Generator<void> {
   const total = w * h;
-  const out = new Uint8Array(total); // zero-filled — padding comes free
+  // `out` comes in zero-filled — padding comes free.
   const n = s.length;
-  let o = 0, x = 0, y = 0, i = 0;
+  let o = 0, x = 0, y = 0, i = 0, tick = 0;
   while (i + 1 < n && o < total) {
     let v = s[i]! | (s[i + 1]! << 8);
     if (v >= 0x8000) v -= 0x10000;
@@ -98,6 +109,7 @@ export function decodePixels(s: Uint8Array, w: number, h: number): Uint8Array {
         for (let k = 0; k < run; k++) {
           out[y * w + x] = c;
           if (++y === h) { y = 0; x++; }
+          if ((++tick & 0xffff) === 0) yield;
         }
       }
       o += run;
@@ -111,6 +123,7 @@ export function decodePixels(s: Uint8Array, w: number, h: number): Uint8Array {
       for (let k = 0, j = i + 2; k < avail; k++, j++) {
         out[y * w + x] = s[j]!;
         if (++y === h) { y = 0; x++; }
+        if ((++tick & 0xffff) === 0) yield;
       }
       o += run;
       y = o % h;
@@ -120,7 +133,6 @@ export function decodePixels(s: Uint8Array, w: number, h: number): Uint8Array {
       i += 2;
     }
   }
-  return out;
 }
 
 function isSpriteStream(b: Uint8Array): boolean {
@@ -132,12 +144,21 @@ function isSpriteStream(b: Uint8Array): boolean {
   return w > 0 && w < 4096 && h > 0 && h < 4096 && 18 + ln <= b.length;
 }
 
-/** Decode one sprite-stream chunk into a group-major sheet image. */
-function spriteSheet(b: Uint8Array, palette: [number, number, number][]):
-    { meta: SpriteSheetMeta; img: IndexedImage } | null {
+/** One frame record's header, with its pixel stream's offset and length
+ *  inside the chunk. Exported so the sliced decoder can decode frame by
+ *  frame without re-parsing. */
+export interface StreamFrame {
+  g: number; f: number; w: number; h: number; off: number; ln: number;
+}
+
+/** Parse a sprite stream's frame headers without decoding any pixels.
+ *  Null when the stream or any record is malformed — the same records
+ *  spriteSheet rejects, checked up front instead of mid-decode. */
+export function spriteStreamLayout(b: Uint8Array):
+    { ng: number; nf: number; frames: StreamFrame[] } | null {
   if (!isSpriteStream(b)) return null;
   const ng = u16(b, 0), nf = u16(b, 2);
-  const frames: { g: number; f: number; fr: RawFrame }[] = [];
+  const frames: StreamFrame[] = [];
   let p = 8;
   for (let g = 0; g < ng; g++) {
     for (let f = 0; f < nf; f++) {
@@ -145,11 +166,21 @@ function spriteSheet(b: Uint8Array, palette: [number, number, number][]):
       const w = u16(b, p), h = u16(b, p + 2), ln = u32(b, p + 6);
       if (!(w > 0 && w < 4096 && h > 0 && h < 4096 &&
             p + 10 + ln <= b.length && w * h <= 64 * ln + 0x400)) return null;
-      frames.push({ g, f, fr: { w, h, idx: decodePixels(b.subarray(p + 10, p + 10 + ln), w, h) } });
+      frames.push({ g, f, w, h, off: p + 10, ln });
       p += 10 + ln;
       p += f === nf - 1 ? (g === ng - 1 ? 0 : 6) : 4;
     }
   }
+  return { ng, nf, frames };
+}
+
+/** Blit decoded frames into the group-major sheet image and build its
+ *  metadata — the shared tail of spriteSheet and the sliced decoder,
+ *  so both assemble byte-identical sheets. */
+export function sheetFromFrames(ng: number, nf: number,
+    frames: { g: number; f: number; fr: RawFrame }[],
+    palette: [number, number, number][]):
+    { meta: SpriteSheetMeta; img: IndexedImage } | null {
   const cw = Math.max(...frames.map((x) => x.fr.w));
   const ch = Math.max(...frames.map((x) => x.fr.h));
   const sw = cw * nf, sh = ch * ng;
@@ -168,11 +199,22 @@ function spriteSheet(b: Uint8Array, palette: [number, number, number][]):
   return { meta, img: { w: sw, h: sh, palette, idx: sheet } };
 }
 
-/**
- * Parse a whole pack and return chunk-name → SpriteSheet for every
- * decodable sprite stream, sharing the first BMP chunk's palette.
- */
-export function fshToSheets(d: Uint8Array): Map<string, SpriteSheet> {
+/** Decode one sprite-stream chunk into a group-major sheet image. */
+function spriteSheet(b: Uint8Array, palette: [number, number, number][]):
+    { meta: SpriteSheetMeta; img: IndexedImage } | null {
+  const layout = spriteStreamLayout(b);
+  if (!layout) return null;
+  const frames = layout.frames.map((fr) => ({
+    g: fr.g, f: fr.f,
+    fr: { w: fr.w, h: fr.h,
+          idx: decodePixels(b.subarray(fr.off, fr.off + fr.ln), fr.w, fr.h) },
+  }));
+  return sheetFromFrames(layout.ng, layout.nf, frames, palette);
+}
+
+/** The palette a pack's sheets share: the first BMP chunk's color table,
+ *  padded to 256 entries with gray. Exported for the sliced decoder. */
+export function sheetPalette(d: Uint8Array): [number, number, number][] {
   const chunks = packChunks(d);
   let palette: [number, number, number][] = [];
   for (const c of chunks) {
@@ -182,8 +224,17 @@ export function fshToSheets(d: Uint8Array): Map<string, SpriteSheet> {
     }
   }
   for (let i = palette.length; i < 256; i++) palette.push([i, i, i]);
+  return palette;
+}
+
+/**
+ * Parse a whole pack and return chunk-name → SpriteSheet for every
+ * decodable sprite stream, sharing the first BMP chunk's palette.
+ */
+export function fshToSheets(d: Uint8Array): Map<string, SpriteSheet> {
+  const palette = sheetPalette(d);
   const sheets = new Map<string, SpriteSheet>();
-  for (const c of chunks) {
+  for (const c of packChunks(d)) {
     const r = spriteSheet(c.payload, palette);
     if (r) sheets.set(`chunk@${c.pos.toString(16)}`, new SpriteSheet(r.meta, r.img));
   }

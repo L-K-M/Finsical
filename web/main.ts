@@ -15,7 +15,9 @@ import { isPack } from "../core/data/fsh.js";
 import { isBmp } from "../core/data/bmp.js";
 import { hasMacPictures } from "../core/data/macpics.js";
 import { isPict } from "../core/data/pict.js";
-import { BACKDROP_MIN, decodeDroppedPack, isRefusedPicture } from "./drop.js";
+import { BACKDROP_MIN, isRefusedPicture } from "./drop.js";
+import { decodePackOffThread, PackDecodeCancelled } from "./packworker.js";
+import type { PackDecodeJob } from "./packworker.js";
 import { decorFrame, decorPhase, decorPhaseFrac, keyToZero }
   from "../core/data/decor.js";
 import { decorDepth, drawOrder } from "../core/depth.js";
@@ -2418,6 +2420,8 @@ let tankEpoch = 0;
  * default gradient backdrop returns. */
 function emptyTank(): void {
   tankEpoch++;
+  dropDecode?.cancel(); // a decode still running works on a dead tank
+  dropDecode = null;
   // Nothing is left to reconcile: the empty roster is final (saves as
   // v=2), so a relaunch keeps the tank empty.
   rosterComplete = true;
@@ -3660,6 +3664,10 @@ function dropSay(text: string, edge: ChipEdge = "bottom"): void {
     dropMsg.textContent = ""; // invisible, so stale text leaves the tree
   }, 4000);
 }
+/** The pack decode a drop is running right now, so a new drop or an
+ *  Empty Tank can cancel it instead of letting it finish into a tank
+ *  that no longer wants it (web/packworker.ts). */
+let dropDecode: PackDecodeJob | null = null;
 window.addEventListener("drop", (e) => {
   e.preventDefault();
   // A modal alert or document window owns the page: the scrim stops
@@ -3668,6 +3676,8 @@ window.addEventListener("drop", (e) => {
   // nothing to write to — dropped bytes would land in the owner's
   // origin with no save here to record them.
   if (!dropAllowed()) return;
+  // A second drop supersedes the first's decode still in flight.
+  dropDecode?.cancel();
   // A drop is a gesture — wake audio now so the install feedback can
   // still answer it once the (async) decode finishes.
   audio.unlock();
@@ -3800,7 +3810,16 @@ window.addEventListener("drop", (e) => {
         console.warn(`drop: skipping unreadable ${name}:`, e);
         continue;
       }
-      const p = decodeDroppedPack(name, data);
+      // Decode off the tank's thread when the shell allows a worker,
+      // sliced on it otherwise — a big pack must not freeze the fish.
+      const job = decodePackOffThread(name, data);
+      dropDecode = job;
+      let p;
+      try { p = await job.promise; }
+      catch (err) {
+        if (err instanceof PackDecodeCancelled) continue;
+        throw err;
+      } finally { if (dropDecode === job) dropDecode = null; }
       if (!p && isRefusedPicture(data)) {
         console.warn(`drop: ${name}: not a picture the tank can use ` +
           `(a PICT or 256-color BMP of at least ` +

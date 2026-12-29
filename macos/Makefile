@@ -40,7 +40,7 @@ $(APP): bundle $(SOURCES) Info.plist Finsical.icns \
 	   ../web/icon.svg \
 	   $(OSMIUM)/osmium.css \
 	   ../dist/bundle.js ../dist/overview.js ../dist/addons.js \
-	   ../dist/prefs.js ../dist/stats.js \
+	   ../dist/prefs.js ../dist/stats.js ../dist/pack-decoder.worker.js \
 	   $(APP).staging/Contents/Resources/web/
 	@if [ -d ../web/pack ]; then cp -r ../web/pack $(APP).staging/Contents/Resources/web/; fi
 	# assets is required — the Plus machine's shell lives there; fail

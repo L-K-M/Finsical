@@ -1,0 +1,321 @@
+import { describe, expect, it } from "vitest";
+import { SpriteSheet } from "../core/data/azpack.js";
+import { buildPict, rect } from "../core/data/pict.fixture.js";
+import { buildRsrc, wrapAppledouble, wrapBinhex, wrapMacbinary }
+  from "../core/data/resfork.fixture.js";
+import { buildBmp8, buildChunkPack, cat, PAL, u16le, u32le }
+  from "../core/data/fsh.fixture.js";
+import { decodeDroppedPack, decodeDroppedPackSliced, packTransferBuffers,
+         rehydratePack } from "./packdecode.js";
+import type { DroppedPack } from "./packdecode.js";
+import { decodePackOffThread, PackDecodeCancelled } from "./packworker.js";
+import type { WorkerLike } from "./packworker.js";
+
+/** FNV-1a over the bytes, hex — a digest without node types, so this
+ *  test file stays in the web tsconfig. */
+function digest(bytes: Uint8Array): string {
+  let h1 = 0x811c9dc5, h2 = 0x01000193;
+  for (let i = 0; i < bytes.length; i++) {
+    h1 = Math.imul(h1 ^ bytes[i]!, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ bytes[i]!, 0x811c9dc5) >>> 0;
+  }
+  return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
+}
+
+/** A canonical hash of a decoded pack: every field, with pixel buffers
+ *  hashed byte for byte, so "same results byte by byte" is one string. */
+function packHash(p: DroppedPack | null): string {
+  if (!p) return "null";
+  let h = `${p.name}${p.section}` +
+    JSON.stringify(p.care ?? null) + JSON.stringify(p.layout ?? null);
+  for (const [k, s] of p.sheets)
+    h += k + JSON.stringify(s.meta) + `${s.img.w}x${s.img.h}` +
+      JSON.stringify(s.img.palette) + digest(s.img.idx);
+  for (const [k, img] of p.images)
+    h += k + `${img.w}x${img.h}` + JSON.stringify(img.palette) +
+      digest(img.idx);
+  return digest(new TextEncoder().encode(h));
+}
+
+// --- fixtures (the same builders web/drop.test.ts uses) ----------------
+
+function buildBmpImage(w: number, h: number): Uint8Array {
+  const hdr = buildBmp8(PAL);
+  const stride = ((w * 8 + 31) >> 5) * 4;
+  const out = cat(hdr, new Uint8Array(stride * h).fill(1));
+  const v = new DataView(out.buffer);
+  v.setUint32(2, out.length, true);
+  v.setInt32(18, w, true);
+  v.setInt32(22, h, true);
+  return out;
+}
+
+/** An RLE8 (comp=1) BMP whose pixels are absolute runs — the slow,
+ *  per-pixel path of decodeBmp. */
+function buildBmp8Rle(w: number, h: number, seed: number): Uint8Array {
+  const pxOff = 14 + 40 + 256 * 4;
+  const rows: number[] = [];
+  for (let y = 0; y < h; y++) {
+    let x = 0;
+    while (x < w) {
+      const n = Math.min(255, w - x);
+      rows.push(0, n);
+      for (let i = 0; i < n; i++) rows.push((seed + x + i + y * 7) & 255);
+      x += n;
+    }
+    rows.push(0, 0); // EOL
+  }
+  rows.push(0, 1); // EOB
+  const cmd = Uint8Array.from(rows);
+  const out = new Uint8Array(pxOff + cmd.length);
+  const v = new DataView(out.buffer);
+  out[0] = 0x42; out[1] = 0x4d;
+  v.setUint32(2, out.length, true);
+  v.setUint32(10, pxOff, true);
+  v.setUint32(14, 40, true);
+  v.setInt32(18, w, true);
+  v.setInt32(22, h, true);
+  v.setUint16(26, 1, true);
+  v.setUint16(28, 8, true);
+  v.setUint32(30, 1, true); // RLE8
+  v.setUint32(34, cmd.length, true);
+  v.setUint32(46, 256, true);
+  for (let i = 0; i < 256; i++)
+    out.set([i, (i * 3 + seed) & 255, (i * 7 + seed * 2) & 255, 0],
+            14 + 40 + i * 4);
+  out.set(cmd, pxOff);
+  return out;
+}
+
+/** A sprite-stream chunk: ng groups x nf frames of cell x cell pixels,
+ *  each frame one long color run (the per-pixel path of decodePixels). */
+function spriteStream(cell: number, ng: number, nf: number): Uint8Array {
+  // Header guard needs ln >= (cell*cell - 0x400)/64; a run record's
+  // count is s16, so the frame's pixels take cell*cell/32768 real run
+  // records and the rest of ln is v=0 padding.
+  const ln = Math.ceil((cell * cell - 0x400) / 64) + 8;
+  const stream = new Uint8Array(ln);
+  let o = 0, left = cell * cell;
+  while (left > 0) {
+    const n = Math.min(32768, left);
+    const v = -n & 0xffff;
+    stream[o++] = v & 0xff; stream[o++] = (v >> 8) & 0xff; stream[o++] = 5;
+    left -= n;
+  }
+  const parts: Uint8Array[] = [cat(u16le(ng), u16le(nf), u32le(0))];
+  for (let g = 0; g < ng; g++)
+    for (let f = 0; f < nf; f++) {
+      parts.push(cat(u16le(cell), u16le(cell), u16le(0), u32le(ln), stream));
+      if (f === nf - 1)
+        parts.push(g === ng - 1 ? new Uint8Array(0) : cat(u16le(nf), u32le(0)));
+      else parts.push(new Uint8Array(4));
+    }
+  return cat(...parts);
+}
+
+function spriteChunk(w: number, h: number, color: number): Uint8Array {
+  const px = new Uint8Array(w * h).fill(color);
+  const stream = cat(u16le(-w), new Uint8Array([px[0]!]));
+  return cat(u16le(1), u16le(1), u32le(0),
+             u16le(w), u16le(h), u16le(0), u32le(stream.length), stream);
+}
+
+type Entry = [number, string | null, number, Uint8Array];
+const CLUT: [number, number, number][] = [[255, 255, 255], [40, 80, 160]];
+const pict = (w: number, h: number, file = false) => buildPict({
+  file, frame: rect(0, 0, h, w),
+  ops: [{ kind: "indexed", depth: 8, w, h, clut: CLUT,
+          px: Array.from({ length: w * h }, (_, i) => i < w ? 0 : 1) }],
+});
+const gravelFork = () => buildRsrc(new Map<string, Entry[]>([
+  ["Grvl", [[4020, null, 0, Uint8Array.of(0, 53, 0, 52, 0, 0, 0, 0)]]],
+  ["BADP", [[4020, null, 0, pict(320, 240)]]],
+  ["BAPC", [[4020, null, 0, pict(500, 60)]]],
+]));
+
+const packA = buildChunkPack(buildBmp8(PAL), spriteChunk(4, 4, 1));
+const packB = buildChunkPack(buildBmp8(PAL), spriteChunk(6, 3, 2));
+
+/** Every shape a drop can hand the decoder, small enough to hash. */
+const fixtures: [string, Uint8Array][] = [
+  ["NeonTetra.fsh", packA],
+  ["Guppy.fsh", packB],
+  ["Sand.grv", buildChunkPack(buildBmpImage(320, 60))],
+  ["Reeds.plt", buildChunkPack(buildBmpImage(64, 64), spriteChunk(8, 8, 3))],
+  ["Chara.acc", buildChunkPack(buildBmpImage(40, 40))],
+  ["Reef.azn", buildChunkPack(buildBmpImage(320, 200), spriteChunk(4, 4, 1))],
+  ["ANGEL.REZ", buildChunkPack(buildBmpImage(320, 200), spriteChunk(4, 4, 1),
+                               spriteChunk(5, 2, 2))],
+  ["corrupt.fsh", packA.slice(0, 0x120)],
+  ["empty.fsh", buildChunkPack(buildBmp8(PAL))],
+  ["notes.txt", new Uint8Array([1, 2, 3])],
+  ["MyBackdrop.bmp", buildBmpImage(320, 200)],
+  ["Rle.bmp", buildBmp8Rle(64, 48, 7)],
+  ["Tiny.bmp", buildBmpImage(64, 40)],
+  ["Reef.pct", pict(320, 240, true)],
+  ["Astral", pict(640, 480, true)],
+  ["Back.bin", wrapMacbinary(new Uint8Array(0), pict(320, 240, true))],
+  ["Back.hqx", wrapBinhex(buildRsrc(new Map<string, Entry[]>([
+    ["PICT", [[128, null, 0, pict(320, 240)]]],
+  ])))],
+  ["._star sand", wrapAppledouble(gravelFork())],
+];
+
+/** A pack heavy enough to block a thread for hundreds of ms when
+ *  decoded in one go: two 50 MP sprite streams + RLE8 pictures. */
+const heavyPack = buildChunkPack(
+  ...[0, 1, 2, 3, 4, 5].map((i) => buildBmp8Rle(256, 256, i * 31 + 7)),
+  spriteStream(1024, 8, 6),
+  spriteStream(1024, 8, 6),
+);
+
+/** The longest event-loop gap while fn runs: on a single thread this is
+ *  exactly how long the picture could stand still. Returns the raw ms;
+ *  callers round for logging. */
+async function maxLoopGapDuring(fn: () => unknown): Promise<number> {
+  let last = performance.now();
+  let max = 0;
+  const t = setInterval(() => {
+    const n = performance.now();
+    max = Math.max(max, n - last);
+    last = n;
+  }, 1);
+  try { await fn(); }
+  finally {
+    clearInterval(t);
+    max = Math.max(max, performance.now() - last);
+  }
+  return max;
+}
+
+/** A Worker stand-in: answers postMessage through `reply`. */
+function fakeWorker(reply: (msg: never) => unknown):
+    WorkerLike & { terminated: boolean; sent: unknown[] } {
+  const listeners = new Set<(e: MessageEvent) => void>();
+  const w = {
+    terminated: false,
+    sent: [] as unknown[],
+    postMessage(message: unknown) {
+      w.sent.push(message);
+      const r = reply(message as never);
+      if (r !== undefined)
+        queueMicrotask(() => {
+          for (const l of listeners) l({ data: r } as MessageEvent);
+        });
+    },
+    terminate() { w.terminated = true; },
+    addEventListener(_t: "message" | "error",
+                     l: (e: MessageEvent) => void) { listeners.add(l); },
+    removeEventListener(_t: "message" | "error",
+                        l: (e: MessageEvent) => void) { listeners.delete(l); },
+  };
+  return w;
+}
+
+describe("decodeDroppedPackSliced", () => {
+  it("is byte-identical to decodeDroppedPack on every fixture", async () => {
+    for (const [name, data] of fixtures) {
+      const sync = decodeDroppedPack(name, data);
+      const sliced = await decodeDroppedPackSliced(name, data);
+      expect(packHash(sliced), name).toBe(packHash(sync));
+      // The worker wire round trip: structured clone flattens the
+      // SpriteSheet instances, rehydratePack rebuilds them.
+      if (sync)
+        expect(packHash(rehydratePack(structuredClone(sync))), name)
+          .toBe(packHash(sync));
+    }
+  });
+
+  it("is byte-identical on the heavy pack too", async () => {
+    const sync = decodeDroppedPack("Heavy.fsh", heavyPack);
+    const sliced = await decodeDroppedPackSliced("Heavy.fsh", heavyPack);
+    expect(packHash(sliced)).toBe(packHash(sync));
+  });
+
+  it("keeps every event-loop slice under 16 ms on the heavy pack", async () => {
+    // The "before" number, measured in the same run: one synchronous
+    // decode of the same pack blocks the loop for far longer.
+    const syncGap = await maxLoopGapDuring(
+      () => decodeDroppedPack("Heavy.fsh", heavyPack));
+    const slicedGap = await maxLoopGapDuring(
+      () => decodeDroppedPackSliced("Heavy.fsh", heavyPack));
+    console.log(`heavy pack: sync max loop gap ${Math.round(syncGap)} ms, ` +
+                `sliced max loop gap ${Math.round(slicedGap)} ms`);
+    expect(syncGap).toBeGreaterThan(100); // the bug this fixes
+    expect(slicedGap).toBeLessThan(16);
+  });
+
+  it("stops between slices when cancelled", async () => {
+    let slices = 0;
+    await expect(decodeDroppedPackSliced("Heavy.fsh", heavyPack, {
+      isCancelled: () => ++slices > 3,
+    })).rejects.toBeInstanceOf(PackDecodeCancelled);
+    expect(slices).toBeGreaterThan(3);
+  });
+});
+
+describe("pack wire helpers", () => {
+  it("collects exactly the pixel buffers for transfer", () => {
+    const p = decodeDroppedPack("Guppy.fsh", packB)!;
+    const bufs = packTransferBuffers(p);
+    expect(bufs).toHaveLength(1); // one sheet; fish packs carry no images
+    expect(bufs[0]).toBe(p.sheets.values().next().value!.img.idx.buffer);
+  });
+});
+
+describe("decodePackOffThread", () => {
+  it("answers from a worker and rehydrates real SpriteSheets", async () => {
+    const fake = fakeWorker((msg: { kind: string; id?: number;
+                                     name?: string; data?: Uint8Array }) => {
+      if (msg.kind === "ping") return { kind: "pong" };
+      if (msg.kind === "decode") {
+        const pack = decodeDroppedPack(msg.name!, msg.data!);
+        return { kind: "result", id: msg.id, ok: true,
+                 pack: pack ? structuredClone(pack) : null };
+      }
+    });
+    const job = decodePackOffThread("Guppy.fsh", packB,
+                                   { workerFactory: () => fake });
+    const p = await job.promise;
+    expect(job.via()).toBe("worker");
+    expect(fake.terminated).toBe(true); // per-call worker, cleaned up
+    expect(p).not.toBeNull();
+    expect(p!.sheets.values().next().value).toBeInstanceOf(SpriteSheet);
+    expect(packHash(p)).toBe(packHash(decodeDroppedPack("Guppy.fsh", packB)));
+  });
+
+  it("falls back to sliced decode when the worker cannot be built",
+     async () => {
+       const job = decodePackOffThread("Guppy.fsh", packB, {
+         workerFactory: () => { throw new Error("SecurityError"); },
+       });
+       const p = await job.promise;
+       expect(job.via()).toBe("sliced");
+       expect(packHash(p))
+         .toBe(packHash(decodeDroppedPack("Guppy.fsh", packB)));
+     });
+
+  it("falls back when the worker never answers the handshake", async () => {
+    const silent = fakeWorker(() => undefined);
+    const job = decodePackOffThread("Guppy.fsh", packB, {
+      workerFactory: () => silent, handshakeMs: 30,
+    });
+    const p = await job.promise;
+    expect(job.via()).toBe("sliced");
+    expect(silent.terminated).toBe(true);
+    expect(packHash(p))
+      .toBe(packHash(decodeDroppedPack("Guppy.fsh", packB)));
+  });
+
+  it("cancels an in-flight worker decode by terminating it", async () => {
+    const fake = fakeWorker((msg: { kind: string }) =>
+      msg.kind === "ping" ? { kind: "pong" } : undefined);
+    const job = decodePackOffThread("Guppy.fsh", packB,
+                                   { workerFactory: () => fake });
+    await new Promise((r) => setTimeout(r, 20)); // handshake done
+    expect(job.via()).toBe("worker");
+    job.cancel();
+    await expect(job.promise).rejects.toBeInstanceOf(PackDecodeCancelled);
+    expect(fake.terminated).toBe(true);
+  });
+});
