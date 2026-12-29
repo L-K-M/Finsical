@@ -388,6 +388,10 @@ describe("deriveStats", () => {
     // Delta and Epsilon are NOT named individually.
     expect(hint).not.toMatch(/Delta/);
     expect(hint).not.toMatch(/Epsilon/);
+    // No Oxford comma, no "— and": "Alpha, Beta, Gamma and 2 more".
+    expect(hint).toMatch(/Alpha, Beta, Gamma and 2 more/);
+    expect(hint).not.toMatch(/, and/);
+    expect(hint).not.toMatch(/— and/);
   });
 
   it("does not report low oxygen at half saturation or without fish", () => {

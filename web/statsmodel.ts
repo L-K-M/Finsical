@@ -182,9 +182,9 @@ function lightLabel(phase: "day" | "night", raw: unknown): string {
 function formatNames(names: string[]): string {
   if (names.length === 1) return names[0]!;
   if (names.length === 2) return `${names[0]} and ${names[1]}`;
-  if (names.length === 3) return `${names[0]}, ${names[1]}, and ${names[2]}`;
+  if (names.length === 3) return `${names[0]}, ${names[1]} and ${names[2]}`;
   const more = names.length - 3;
-  return `${names[0]}, ${names[1]}, and ${names[2]} — and ${more} more`;
+  return `${names[0]}, ${names[1]}, ${names[2]} and ${more} more`;
 }
 
 /** The sick-fish care hint: every sick fish named (capped at three
