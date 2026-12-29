@@ -3086,9 +3086,7 @@ function removeAddon(url: string,
   // folder or disc image (local:<name>/…) goes with one Remove, as a
   // dropped .azpack folder does. No real url ends in "/", so the two
   // never mix.
-  const group = url.endsWith("/");
-  const hit = (u: string | undefined): boolean =>
-    u !== undefined && (group ? u.startsWith(url) : u === url);
+  const { hit } = addonMatch(url);
   const gone = installedAddons.filter((a) => hit(a.url));
   // Unknown add-on — no teardown or persist, but push fresh state so a
   // stale panel resyncs now instead of waiting for the heartbeat.
@@ -3101,12 +3099,22 @@ function removeAddon(url: string,
   if (persist) withCopyThen(() => removeAddonNow(url, opts, gone));
   else removeAddonNow(url, opts, gone);
 }
+/** Match an add-on url, or a folder/disc-image group ending in "/". */
+function addonMatch(url: string): {
+  group: boolean; hit: (u: string | undefined) => boolean;
+} {
+  const group = url.endsWith("/");
+  return { group,
+           hit: (u) => u !== undefined &&
+             (group ? u.startsWith(url) : u === url) };
+}
 /** removeAddon's teardown, run after the "as it was" copy landed (or
  * the owner went ahead without it). */
 function removeAddonNow(url: string,
                         opts: { persist?: boolean; keepBytes?: boolean },
                         gone: Importable[]): void {
   const persist = opts.persist !== false;
+  const { group, hit } = addonMatch(url);
   for (let i = installedAddons.length - 1; i >= 0; i--)
     if (hit(installedAddons[i]!.url)) installedAddons.splice(i, 1);
   // Species no remaining installed pack still provides — legacy fish
