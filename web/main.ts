@@ -1876,37 +1876,58 @@ async function restorePhotoBackdrop(): Promise<void> {
 
 /** "Use the Old Backdrop": put back the backdrop that showed before
  *  the last photo drop, once. Only while that photo is still on
- *  display; otherwise there is nothing to go back from. */
-function undoPhotoBackdrop(): boolean {
+ *  display; otherwise there is nothing to go back from. Returns
+ *  whether the old backdrop came back. */
+async function undoPhotoBackdrop(): Promise<boolean> {
   const prev = oldBackdrop;
-  if (!prev || backdropSrc !== PHOTO_STORE_KEY || !photoInstalled()) {
-    oldBackdrop = null;
-    return false;
-  }
   oldBackdrop = null;
-  photoWipes++;
-  backdropCv = prev.cv;
-  backdropSrc = prev.src;
-  if (prev.photoBytes) {
-    // The previous backdrop was a photo: its bytes, its name and its
-    // place in the art map come back together, or a later Remove would
-    // fall back to art the store no longer holds.
-    backdropByPack.delete(PHOTO_STORE_KEY);
-    backdropByPack.set(PHOTO_STORE_KEY, prev.cv!);
-    const rec = installedAddons.find((a) => a.url === PHOTO_STORE_KEY);
-    if (rec && prev.photoName) rec.inner = prev.photoName;
-    chooseScenery("backdrop", PHOTO_STORE_KEY);
-    const bytes = prev.photoBytes;
-    void photoWrite(() => packPut(PHOTO_STORE_KEY, bytes))
-      .catch((e) => console.warn("photo undo store failed:", e));
-    saveTank();
-    requestPaint();
-  } else {
+  if (!prev || backdropSrc !== PHOTO_STORE_KEY || !photoInstalled())
+    return false;
+  photoWipes++; // a drop still being read belongs to what is undone
+  if (!prev.photoBytes) {
     // The previous backdrop was not a photo: the undone photo leaves
     // the tank as a whole.
+    backdropCv = prev.cv;
+    backdropSrc = prev.src;
     uninstallPhoto();
+    return true;
   }
-  return true;
+  // The previous backdrop was a photo. As at a drop, its bytes go in
+  // first: when they can't be stored, the newer photo stays, in the
+  // tank and in the store, and the undo stays on offer.
+  const bytes = prev.photoBytes;
+  const wipes = photoWipes;
+  return photoWrite(async () => {
+    if (photoWipes !== wipes) return false; // taken away meanwhile
+    const stored = await packPut(PHOTO_STORE_KEY, bytes)
+      .catch((e) => {
+        console.warn("photo undo store failed:", e);
+        return null;
+      });
+    // Whatever took the photo away has queued its delete behind this.
+    if (photoWipes !== wipes) return false;
+    const record = installedAddons.find((a) => a.url === PHOTO_STORE_KEY);
+    if (stored == null) {
+      oldBackdrop = prev;
+      dropSay(`Finsical couldn't save ${prev.photoName ?? "the old photo"} ` +
+        `as the backdrop, so ${record?.inner ?? "the new one"} stays; ` +
+        "remove some add-ons to make room and try again.");
+      return false;
+    }
+    // Its name and its place in the art map come back with the bytes,
+    // or a later Remove would fall back to art the store no longer
+    // holds.
+    backdropByPack.delete(PHOTO_STORE_KEY);
+    backdropByPack.set(PHOTO_STORE_KEY, prev.cv!);
+    if (record && prev.photoName) record.inner = prev.photoName;
+    if (backdropSrc === PHOTO_STORE_KEY) {
+      backdropCv = prev.cv;
+      chooseScenery("backdrop", PHOTO_STORE_KEY);
+    }
+    saveTank();
+    requestPaint();
+    return true;
+  });
 }
 
 function pickGravel(images: Iterable<IndexedImage>, src: string,
@@ -3850,7 +3871,7 @@ mountTankMenuBar({
     bootEnabled = !bootEnabled;
     savePreference(BOOT_KEY, bootEnabled ? "on" : "off");
   },
-  undoBackdrop: () => { undoPhotoBackdrop(); },
+  undoBackdrop: () => { void undoPhotoBackdrop(); },
   state: () => ({ autoFeed, crtUsable: crt?.usable ?? false, crtOn,
                   lampOn: lighting.lamp, muted: soundCfg.muted, paused,
                   zen, scoldOn, hintsOn, bootOn: bootEnabled,

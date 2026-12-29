@@ -567,6 +567,64 @@ try {
     assert.ok(isColor(after.pixel, RED), `after a restart: ${after.pixel}`);
   });
 
+  await test("an undo that can't be stored keeps the newer photo",
+    async () => {
+      const tank = await openTank();
+      const photo = (s) => s.addons.find((a) => a.url === PHOTO)?.inner;
+      await dropPhoto("first.png", FIRST, tank);
+      await dropPhoto("second.png", SECOND, tank);
+      const second = await stored(PHOTO, tank);
+      await evalJs("window.__failPhotoPut = true", tank);
+      assert.equal(await evalJs("__probe.undo()", tank), false);
+      let s = await state(tank);
+      assert.ok(isColor(s.pixel, GREEN), `the tank shows ${s.pixel}`);
+      assert.equal(photo(s), "second.png");
+      assert.equal(await stored(PHOTO, tank), second);
+      const text = await evalJs("__probe.dropText()", tank);
+      assert.match(text, /couldn't save first\.png .* second\.png stays/);
+      await evalJs("window.__failPhotoPut = false", tank);
+
+      // The undo is still on offer, and works once there is room.
+      assert.equal(await evalJs("__probe.undo()", tank), true);
+      s = await state(tank);
+      assert.ok(isColor(s.pixel, RED), `after the second try: ${s.pixel}`);
+      assert.equal(photo(s), "first.png");
+      await reload(tank);
+      s = await state(tank);
+      assert.ok(isColor(s.pixel, RED), `after a restart: ${s.pixel}`);
+      assert.equal(photo(s), "first.png");
+    });
+
+  await test("a restart after a failed undo shows the newer photo",
+    async () => {
+      const tank = await openTank();
+      await dropPhoto("first.png", FIRST, tank);
+      await dropPhoto("second.png", SECOND, tank);
+      await evalJs("window.__failPhotoPut = true", tank);
+      assert.equal(await evalJs("__probe.undo()", tank), false);
+      await reload(tank);
+      const s = await state(tank);
+      assert.ok(isColor(s.pixel, GREEN), `after a restart: ${s.pixel}`);
+      assert.equal(s.addons.find((a) => a.url === PHOTO).inner, "second.png");
+    });
+
+  await test("taking the photo away in the middle of an undo wins",
+    async () => {
+      const tank = await openTank();
+      await dropPhoto("first.png", FIRST, tank);
+      await dropPhoto("second.png", SECOND, tank);
+      assert.equal(await evalJs(`(() => {
+        const undone = __probe.undo();
+        __probe.onBusMessage({ op: 'removeAddon', url: ${JSON.stringify(PHOTO)},
+                               boot: __probe.boot });
+        return undone;
+      })()`, tank), false);
+      await waitStored(PHOTO, tank, 0);
+      await assertNoPhoto(tank, "removed during the undo");
+      await reload(tank);
+      await assertNoPhoto(tank, "removed during the undo, restarted");
+    });
+
   await test("a failed replacement leaves the earlier drop's undo alone",
     async () => {
       const tank = await openTank();
