@@ -569,6 +569,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
                 if let p = body["paused"] as? Bool {
                     syncPauseMenu(paused: p)
                 }
+                if let af = body["autoFeed"] as? Bool {
+                    autoFeedOn = af
+                }
                 if let n = body["names"] as? Bool {
                     namesOn = n
                 }
@@ -709,9 +712,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         }
     }
 
+    /// A Finsical tank file (.fins): the app's own type, declared in
+    /// Info.plist, so the save panel keeps the extension. JSON is the
+    /// fallback for a system that has not registered the declaration.
+    private static let tankFileType = UTType("ch.lkmc.Finsical.tank")
+        ?? UTType(filenameExtension: "fins") ?? .json
+
+    /// `text` as a JavaScript string literal: JSONSerialization's
+    /// quoting, with U+2028/29 escaped as the bus relay escapes them.
+    private static func jsStringLiteral(_ text: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: [text]),
+              let json = String(data: data, encoding: .utf8), json.count >= 2
+        else { return "\"\"" }
+        return String(json.dropFirst().dropLast())
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+    }
+
     /// Export Tank's save: offer the page's saved-tank JSON to a real
-    /// save panel. .fins has no UTI, so the panel takes any type and the
-    /// suggested name survives as given.
+    /// save panel as a .fins file. A failed write goes back to the page,
+    /// which alerts the owner — a console log alone is easy to miss.
     private func saveTankJson(_ json: String, suggestedName: String) {
         guard json.utf8.count <= Self.maxTankExportBytes else {
             NSLog("Finsical: saveTank payload too large: "
@@ -725,6 +745,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         let panel = NSSavePanel()
         panel.nameFieldStringValue =
             (suggestedName as NSString).lastPathComponent
+        panel.allowedContentTypes = [Self.tankFileType]
         panel.canCreateDirectories = true
         savePanelOpen = true
         panel.begin { [self] response in
@@ -734,6 +755,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
             catch {
                 NSLog("Finsical: Export Tank save failed: "
                       + "\(error.localizedDescription)")
+                let reason = Self.jsStringLiteral(error.localizedDescription)
+                webView?.evaluateJavaScript(
+                    "window.finsical?.saveFailed ? window.finsical.saveFailed(\(reason))"
+                    + " : (() => { throw new Error('window.finsical.saveFailed missing') })()"
+                ) { _, jsError in
+                    if let jsError {
+                        NSLog("Finsical: saveFailed JS failed: "
+                              + "\(jsError.localizedDescription)")
+                    }
+                }
             }
         }
     }
@@ -779,6 +810,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
                  " : (() => { throw new Error('window.finsical.toggleMute missing') })()"
         webView?.evaluateJavaScript(js) { _, error in
             if let error { NSLog("Finsical: toggleMute JS failed: \(error.localizedDescription)") }
+        }
+    }
+
+    /// Tank ▸ Auto-Feed. The page owns the switch; the bridge answers
+    /// with the new state, so the checkmark is right before the next push.
+    @objc func toggleAutoFeed() {
+        let js = "window.finsical?.toggleAutoFeed ? window.finsical.toggleAutoFeed()" +
+                 " : (() => { throw new Error('window.finsical.toggleAutoFeed missing') })()"
+        webView?.evaluateJavaScript(js) { result, error in
+            if let error {
+                NSLog("Finsical: toggleAutoFeed JS failed: \(error.localizedDescription)")
+                return
+            }
+            if let on = result as? Bool { self.autoFeedOn = on }
         }
     }
 
@@ -861,8 +906,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
     }
 
-    /// The tank's live CRT, lamp and sound state, from its last state
-    /// push. Until the first push the CRT item stays disabled.
+    /// The tank's live CRT, lamp, sound and feeder state, from its last
+    /// state push. Until the first push the CRT item stays disabled.
+    private var autoFeedOn = false
     private var crtOn = false
     private var crtAvailable = false
     private var lampOn = true
@@ -916,6 +962,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
             menuItem.state = lampOn ? .on : .off
         case #selector(toggleMute):
             menuItem.state = soundMuted ? .on : .off
+        case #selector(toggleAutoFeed):
+            menuItem.state = autoFeedOn ? .on : .off
         case #selector(toggleNames):
             menuItem.state = namesOn ? .on : .off
         case #selector(toggleArrange):
@@ -1290,6 +1338,10 @@ enum FinsicalApp {
         tankMenu.addItem(withTitle: "Feed Fish",
                          action: #selector(AppDelegate.feedFish),
                          keyEquivalent: "f")
+        // No key equivalent: ⌘A is Select All.
+        tankMenu.addItem(withTitle: "Auto-Feed",
+                         action: #selector(AppDelegate.toggleAutoFeed),
+                         keyEquivalent: "")
         tankMenu.addItem(withTitle: "Change Water",
                          action: #selector(AppDelegate.changeWater),
                          keyEquivalent: "")
