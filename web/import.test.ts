@@ -685,22 +685,48 @@ describe("readBody byte cap", () => {
 });
 
 describe("archive entry budget", () => {
-  it("stops pulling entries once the budget is spent", async () => {
+  const budgetZip = () => {
     const zip = buildZip([
       { name: "a.fsh", data: PACK_BLOB },
       { name: "b.fsh", data: PACK_BLOB },
       { name: "c.fsh", data: PACK_BLOB },
     ]);
-    const url = "https://archive.org/download/test/budget1.zip";
     vi.stubGlobal("fetch", async () => ({
       ok: true,
       arrayBuffer: async () =>
         zip.buffer.slice(zip.byteOffset, zip.byteOffset + zip.byteLength),
     }));
-    // One entry's worth of budget: only the first pack comes out.
-    const packs = await fetchInnerBlobs(url, PACK_BLOB.length);
-    expect(packs.map((p) => p.name)).toEqual(["a.fsh"]);
+  };
+
+  it("reads every pack entry while the budget lasts", async () => {
+    budgetZip();
+    const url = "https://archive.org/download/test/budget1.zip";
+    const packs = await fetchInnerBlobs(url, PACK_BLOB.length * 3);
+    expect(packs.map((p) => p.name)).toEqual(["a.fsh", "b.fsh", "c.fsh"]);
     vi.stubGlobal("fetch", fetchStub);
+  });
+
+  it("refuses the archive once the budget is spent, saying how many " +
+     "packs were left out", async () => {
+    budgetZip();
+    const url = "https://archive.org/download/test/budget1.zip";
+    // One entry's worth of budget: a.fsh reads, then the budget is
+    // spent with b.fsh and c.fsh unread — the whole archive is refused,
+    // not silently cut to a subset, and the error names the two.
+    await expect(fetchInnerBlobs(url, PACK_BLOB.length))
+      .rejects.toThrow(/: too large \(archive entries over \d+ bytes; 2 more packs left out\)/);
+    vi.stubGlobal("fetch", fetchStub);
+  });
+
+  it("the panel message carries the left-out count", () => {
+    expect(installProblem(new Error(
+      "https://archive.org/download/x/y.zip: too large " +
+      "(archive entries over 536870912 bytes; 2 more packs left out)")))
+      .toBe("The download is too big for Finsical — 2 packs in it left out.");
+    expect(installProblem(new Error(
+      "https://archive.org/download/x/y.zip: too large " +
+      "(archive entries over 536870912 bytes; 1 more pack left out)")))
+      .toBe("The download is too big for Finsical — 1 pack in it left out.");
   });
 });
 
