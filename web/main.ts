@@ -31,7 +31,8 @@ import { drawRipples, drawSplashes, newSplash, tickRipples,
 import type { Ripple, Splash } from "./fx.js";
 import { sanitizeEffects } from "./effects.js";
 import { pushButton } from "osmium-ui";
-import { alertOpen, setAlertBounds, setAlertSound, showAlert } from "./alert.js";
+import { alertBoxIn, alertOpen, setAlertBounds, setAlertSound,
+         showAlert } from "./alert.js";
 import { recentTaps, shouldScold } from "./scold.js";
 import { backfillStarterSounds, launchOffer, showWelcome }
   from "./welcome.js";
@@ -123,16 +124,14 @@ ctx.imageSmoothingEnabled = false;
 // Alerts sit on the machine's desktop — the screen rect inside the
 // case — the way a Mac's alerts sat on its screen, instead of
 // overhanging the monitor the tank lives in (a 340 px standard alert
-// over a 320 px Plus-case tank at browser sizes).
+// over a 320 px Plus-case tank at browser sizes). A window shrunk far
+// enough has no room for that: alertBoxIn hands the alert the whole
+// viewport (over the case) once the screen cannot hold a readable
+// dialog, and before the first layout too, when the screen's zero rect
+// would squeeze the alert to nothing.
 const alertScreenEl = document.getElementById("screen");
 if (alertScreenEl)
-  setAlertBounds(() => {
-    // Before the first layout (or in markup without a sized screen) a
-    // zero rect would squeeze the alert to nothing — fall back to the
-    // whole viewport instead.
-    const r = alertScreenEl.getBoundingClientRect();
-    return r.width > 0 && r.height > 0 ? r : null;
-  });
+  setAlertBounds(() => alertBoxIn(alertScreenEl.getBoundingClientRect()));
 
 // The loop only draws after a sim tick; requestPaint() asks for one draw
 // without a tick, for changes the sim doesn't make (feeding, taps,
