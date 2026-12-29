@@ -419,6 +419,10 @@ Everything stays on your device:
   whether its sound effects were handled (`finsical:welcomed`,
   `finsical:starterSounds`), and the last Preferences pane and
   add-on section (`finsical:prefsPane`, `finsical:addonSection`).
+- **sessionStorage**: the tank page notes the id of its lease there
+  (`finsical:tank-owner-held`), so a tank page that comes back after a
+  crash takes its own tank again instead of reporting it open in
+  another window.
 - **IndexedDB** database `finsical`: downloaded add-on archives,
   thumbnails and archive.org listing pages, so installed add-ons restore
   offline. Cached downloads are evicted least recently used once they pass

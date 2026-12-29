@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- After a crash, the tank that comes back owns the tank again at once.
+  The shell reloads the tank page half a second after its web process
+  dies, while the dead page's four-second lease was still fresh, so the
+  new page opened view-only, said Finsical was already open in another
+  window, and reloaded once more when the lease ran out: a false alert
+  and two startup screens after every crash. The tank page now notes
+  its lease in the tab's session storage, and its successor takes that
+  lease back.
 ## 0.10.0 - 2026-12-27
 
 - Linux releases include an `.rpm` for Fedora and openSUSE. It is the
