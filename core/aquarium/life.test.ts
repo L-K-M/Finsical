@@ -301,6 +301,8 @@ describe("owner rule regressions", () => {
     life.clock.old = 0;
     stepAge(life, 600, false, ctxFor(rand));
     expect(life.health).toBe(100);
+  });
+});
 describe("resilience (C25-16: documented unused, behavior pinned)", () => {
   it("sickness wears it down by the severity % and cure restores part of it", () => {
     const rand = makeRng(8);
