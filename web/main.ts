@@ -3765,8 +3765,7 @@ window.addEventListener("drop", (e) => {
       // two different packs in same-named folders never overwrite each
       // other; a key already owned by a different tag takes a numbered
       // suffix. The same pack re-dropped keeps its key and updates its
-      // display name. (No migration: #573 is not merged, so no pack was
-      // ever stored under the old folder-name-only key.)
+      // display name.
       const folderName = entries[0]?.name ?? pack.manifest.tag ?? "dropped";
       const tag = pack.manifest.tag?.trim() || folderName;
       const taken = new Map(installedAddons
