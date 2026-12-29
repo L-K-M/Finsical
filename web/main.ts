@@ -2511,6 +2511,20 @@ const bus = openBus(onBusMessage);
  * as the original's water window showed them. */
 function aquariumState(): Record<string, unknown> {
   const a = sim.aquarium, w = a.water, L = w.litres;
+  // Worst-case (most sensitive) nitrate/ammonia tolerances across
+  // living fish, so the stats window can fire hints at a percentage
+  // of the way to the survivable edge — the same pctPastIdeal formula
+  // #539 uses for the other readings.
+  let nitrateIdealMax = 8, nitrateLiveMax = 40;
+  let ammoniaIdealMax = 2, ammoniaLiveMax = 20;
+  for (const f of sim.fish) {
+    if (f.life?.dead) continue;
+    const care = sim.careOf(f);
+    nitrateIdealMax = Math.min(nitrateIdealMax, care.tolerance.nitrate.idealMax);
+    nitrateLiveMax = Math.min(nitrateLiveMax, care.tolerance.nitrate.liveMax);
+    ammoniaIdealMax = Math.min(ammoniaIdealMax, care.tolerance.ammonia.idealMax);
+    ammoniaLiveMax = Math.min(ammoniaLiveMax, care.tolerance.ammonia.liveMax);
+  }
   return {
     litres: L, temp: w.temp, pH: w.pH, gH: w.gH,
     o2: w.o2 / L, co2: w.co2 / L, nitrate: w.nitrate / L,
@@ -2521,6 +2535,8 @@ function aquariumState(): Record<string, unknown> {
     doses: a.doses.map((d) => ({ id: d.medicine, ml: d.ml })),
     speed: a.speed, days: a.minutes / 1440,
     change: waterChangeCfg,
+    nitrateIdealMax, nitrateLiveMax,
+    ammoniaIdealMax, ammoniaLiveMax,
   };
 }
 

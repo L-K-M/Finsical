@@ -765,9 +765,27 @@ describe("care from the life model", () => {
     const hint = (a: object): string =>
       deriveStats({ ...base, aquarium: { ...water, ...a } }).advice[0]!;
     expect(hint({ chlorine: 1.1 })).toMatch(/chlorine/);
-    expect(hint({ ammonia: 2 })).toMatch(/Ammonia/);
+    // Ammonia fires at pct>=25 of the way from idealMax=2 to liveMax=20:
+    // x >= 2 + 0.25*18 = 6.5. (Was: fixed >1, inside the ideal band.)
+    expect(hint({ ammonia: 7 })).toMatch(/Ammonia/);
+    // Nitrate fires at pct>=25 from idealMax=8 to liveMax=40:
+    // x >= 8 + 0.25*32 = 16. (Was: fixed >20.)
     expect(hint({ nitrate: 30 })).toMatch(/Nitrate/);
     expect(hint({ filterDirt: 90 })).toMatch(/clogging/);
+  });
+
+  it("ammonia and nitrate boundaries: just below and at pct=25", () => {
+    const hint = (a: object): string =>
+      deriveStats({ ...base, aquarium: { ...water, ...a } }).advice.join(" ");
+    // Ammonia: idealMax=2, liveMax=20. pct=25 at x=6.5.
+    expect(hint({ ammonia: 6.4 })).not.toMatch(/Ammonia/);
+    expect(hint({ ammonia: 6.5 })).toMatch(/Ammonia/);
+    // Nitrate: idealMax=8, liveMax=40. pct=25 at x=16.
+    expect(hint({ nitrate: 15.9 })).not.toMatch(/Nitrate/);
+    expect(hint({ nitrate: 16 })).toMatch(/Nitrate/);
+    // At the ideal edge (pct=0), no hint.
+    expect(hint({ ammonia: 2 })).not.toMatch(/Ammonia/);
+    expect(hint({ nitrate: 8 })).not.toMatch(/Nitrate/);
   });
 
   it("knows which medicines cure what", () => {
