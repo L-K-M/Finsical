@@ -9,6 +9,15 @@ import type { BusMsg } from "./bus.js";
 import { swallowContextMenu } from "./contextmenu.js";
 import type { StatsInput, TankStats, WaterStats } from "./statsmodel.js";
 
+/** O2 cost per ml — measured: Methylene Blue at the label dose drops
+ *  O2 from 7.86 to 0.20 mg/L over 4h (filter on) or kills fish (filter
+ *  off). Green Remedy's cost is negligible. */
+const MED_O2_COST: Record<number, number> = {
+  1100: 0.05,  // Green Remedy
+  1200: 4.5,   // Methylene Blue
+  2500: 0,     // Rust Remedy
+};
+
 // Tank Stats — an optional secondary window drawn as a Mac OS 8
 // document window (Osmium UI), its readings on tabs: General (the two
 // levels as progress bars, the fish, care hints), Water (the
@@ -240,6 +249,16 @@ function refreshKeeping(): void {
   const t = changeTemp ?? w?.change.temp ?? 26.5;
   tempEl.textContent = `${t.toFixed(1)} °C`;
   setButtonTitle($("sdose"), `Add ${doseMl()} ml`);
+  // Oxygen-safety note for medicines that use up O2.
+  const med = MEDICINES[doseMed];
+  const note = document.getElementById("smednote")!;
+  const o2Cost = med ? (MED_O2_COST[med.id] ?? 0) : 0;
+  if (o2Cost >= 1) {
+    note.textContent = "Uses up oxygen — keep the filter running.";
+    note.hidden = false;
+  } else {
+    note.hidden = true;
+  }
 }
 const clampTemp = (t: number): number =>
   Math.min(water?.heaterMax ?? 36, Math.max(water?.heaterMin ?? 16, t));
