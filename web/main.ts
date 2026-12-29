@@ -47,7 +47,7 @@ import { pushButton } from "osmium-ui";
 import { alertBoxIn, alertOpen, alertWidth, setAlertBounds, setAlertSound,
          showAlert } from "./alert.js";
 import { swallowContextMenu } from "./contextmenu.js";
-import { LONG_PRESS_MS, touchDecision, touchStart }
+import { LONG_PRESS_MS, MOVE_TOLERANCE_PX, touchDecision, touchStart }
   from "./touchgesture.js";
 import type { TouchGesture } from "./touchgesture.js";
 import { recentTaps, shouldScold } from "./scold.js";
@@ -1274,25 +1274,52 @@ function syncFeedHover(): void {
 // The tank's pointer handlers listen on #tank and on #crt, which
 // covers the glass while the tube draws.
 // ---- touch long-press for Get Info -------------------------------------
-// On touch screens there is no Alt key, so a long press on the water
+// On touch screens there is no Alt key, so a long press on a fish
 // opens the Get Info card the way Option-click does with a mouse. The
-// decision logic is pure (web/touchgesture.ts); this section wires the
-// pointer events to it. A short tap still knocks or feeds; a long
-// press opens the card instead; a press that moves too far is
-// cancelled. Mouse pointers are unaffected — they act on pointerdown
-// as before.
-let touchGesture: TouchGesture | null = null;
-let touchPointerId: number | null = null;
-let touchTimer: ReturnType<typeof setTimeout> | null = null;
-let touchStartPoint: { x: number; y: number } | null = null;
-
-function clearTouchGesture(): void {
-  if (touchTimer !== null) { clearTimeout(touchTimer); touchTimer = null; }
-  touchGesture = null;
-  touchPointerId = null;
-  touchStartPoint = null;
+// pure decision logic lives in web/touchgesture.ts: a short tap still
+// knocks or feeds, a press that moves too far is cancelled, and the
+// lift after Get Info opens must not knock. Mouse pointers act on
+// pointerdown as before.
+interface TouchPress {
+  /** Where the press started, tank and client coordinates. */
+  point: { x: number; y: number };
+  clientX: number;
+  clientY: number;
+  /** Whether a quick release may feed/knock (false while paused). */
+  act: boolean;
+  /** The fish the finger started on. A fish may swim away while the
+   * hold is being recognized; the press still means that fish, just
+   * as an instant ⌥-click means the fish at its click. */
+  fish: Fish | null;
+  /** The press-and-hold timer, null once fired or cancelled by slop. */
+  timer: number | null;
+  /** Get Info already answered this hold: no tap on release. */
+  info: boolean;
 }
-
+const touchPresses = new Map<number, TouchPress>();
+let touchGesture: TouchGesture | null = null;
+/** How long a mouse press at a touch endpoint may be the browser's
+ * compatibility mouse event rather than a real mouse. WebKitGTK has
+ * shipped those even when the touch's pointerdown is cancelled. */
+const TOUCH_MOUSE_GUARD_MS = 700;
+let touchMouseGuard: { until: number; x: number; y: number } | null = null;
+function noteTouchForMouseGuard(x: number, y: number): void {
+  touchMouseGuard = {
+    until: performance.now() + TOUCH_MOUSE_GUARD_MS, x, y,
+  };
+}
+function compatibilityMousePress(e: PointerEvent): boolean {
+  if (e.pointerType !== "mouse") return false;
+  if (touchPresses.size > 0) return true;
+  const guard = touchMouseGuard;
+  return guard !== null && performance.now() < guard.until &&
+    Math.hypot(e.clientX - guard.x, e.clientY - guard.y) <=
+      MOVE_TOLERANCE_PX;
+}
+function clearTouchTimer(press: TouchPress): void {
+  if (press.timer !== null) window.clearTimeout(press.timer);
+  press.timer = null;
+}
 /** The feed-or-knock action, shared by mouse pointerdown and touch
  * pointerup. `p` is in tank coordinates. */
 function tankPressAction(p: { x: number; y: number }): void {
@@ -1331,6 +1358,7 @@ function tankPressAction(p: { x: number; y: number }): void {
 function onTankDown(e: PointerEvent): void {
   if (bootT0 !== null) { skipBoot(); return; } // a click skips the boot
   if (e.button !== 0) return; // ignore right/middle clicks
+  if (compatibilityMousePress(e)) return; // an echo of a touch, not a click
   const p = tankPoint(e.clientX, e.clientY);
   if (!p) return; // letterbox bar
   if (alertOpen()) return; // the alert's scrim covers the tank anyway
@@ -1354,76 +1382,82 @@ function onTankDown(e: PointerEvent): void {
     startThermoPress(e, p);
     return;
   }
-
+  if (e.pointerType === "touch") {
+    // Prevent the compatibility mouse events a browser otherwise
+    // synthesizes after touchEnd: those would feed or knock again.
+    e.preventDefault();
+    // Touch has no Alt key to borrow for Get Info. Defer the ordinary
+    // tap/feed until release; a finger that stays still long enough
+    // opens the card instead. Pausing still blocks the quick action,
+    // while the card remains readable over the frozen sim as it does
+    // for ⌥-click.
+    // Keep the release even if the finger leaves the glass. Touch has
+    // implicit capture in current browsers; making it explicit keeps the
+    // press from sticking (and mouse input blocked) where that is missing.
+    const pointerId = e.pointerId;
+    try { (e.currentTarget as HTMLElement).setPointerCapture(pointerId); }
+    catch { /* synthetic or already released pointer */ }
+    noteTouchForMouseGuard(e.clientX, e.clientY);
+    const press: TouchPress = {
+      point: p, clientX: e.clientX, clientY: e.clientY,
+      act: !paused, fish: fishAtPoint(p), timer: null, info: false,
+    };
+    touchPresses.set(pointerId, press);
+    // Only the primary touch can own the one Get Info card; extra
+    // fingers keep their plain tap/feed behavior.
+    if (e.isPrimary) {
+      touchGesture = touchStart(p.x, p.y, performance.now());
+      press.timer = window.setTimeout(() => {
+        if (touchPresses.get(pointerId) !== press) return;
+        press.timer = null;
+        const g = touchGesture;
+        if (!g) return;
+        const r = touchDecision(g, "timeout", press.point.x,
+                                press.point.y, performance.now());
+        touchGesture = r.next;
+        if (r.decision !== "long-press") return;
+        press.info = true;
+        if (press.fish && sim.fish.includes(press.fish))
+          openInfo(press.fish);
+        else closeInfo();
+      }, LONG_PRESS_MS);
+    }
+    return;
+  }
   // A paused tank ignores knocks and feeding — the ripples, splashes
   // and pellets would freeze mid-animation and fire all at once on
   // resume. ⌥-click Get Info above still works: the card reads the
   // frozen sim fine.
   if (paused) return;
-  // Touch: defer the action to pointerup so a long press can open
-  // Get Info instead of knocking. The timer fires the long press;
-  // pointerup decides between tap (act) and cancelled (stand down).
-  if (e.pointerType === "touch") {
-    clearTouchGesture();
-    // Capture pointerId now: the event object may be recycled by the
-    // time the timer fires, and a recycled event's pointerId can read
-    // as a different value.
-    const pointerId = e.pointerId;
-    touchGesture = touchStart(p.x, p.y, performance.now());
-    touchPointerId = pointerId;
-    touchStartPoint = p;
-    touchTimer = setTimeout(() => {
-      if (!touchGesture || touchPointerId !== pointerId ||
-          !touchStartPoint) return;
-      const r = touchDecision(touchGesture, "timeout",
-        touchStartPoint.x, touchStartPoint.y, performance.now());
-      touchGesture = r.next;
-      if (r.decision === "long-press") {
-        const f = fishAtPoint(touchStartPoint);
-        if (f) openInfo(f); else closeInfo();
-      }
-    }, LONG_PRESS_MS);
-    return;
-  }
   tankPressAction(p);
 }
 
-// Touch gesture tracking: movement beyond the tolerance cancels the
-// press (a drag, not a tap); pointerup decides tap vs cancelled.
-window.addEventListener("pointermove", (e) => {
-  if (e.pointerType !== "touch" || e.pointerId !== touchPointerId ||
-      !touchGesture || !touchStartPoint) return;
-  const p = tankPoint(e.clientX, e.clientY);
-  if (!p) return;
-  const r = touchDecision(touchGesture, "move", p.x, p.y,
-                          performance.now());
-  touchGesture = r.next;
-  if (r.decision === "cancelled") clearTouchGesture();
-});
-window.addEventListener("pointerup", (e) => {
-  if (e.pointerType !== "touch" || e.pointerId !== touchPointerId ||
-      !touchGesture || !touchStartPoint) return;
-  const p = tankPoint(e.clientX, e.clientY) ?? touchStartPoint;
-  const r = touchDecision(touchGesture, "up", p.x, p.y,
-                          performance.now());
-  const start = touchStartPoint;
-  clearTouchGesture();
-  // A tap acts at the press point (where the finger landed), not the
-  // lift point — they can differ by the movement tolerance.
-  if (r.decision === "tap" && !paused && !arranging && !alertOpen())
-    tankPressAction(start);
-});
-window.addEventListener("pointercancel", (e) => {
-  if (e.pointerId === touchPointerId) clearTouchGesture();
-});
+function onTankUp(e: PointerEvent): void {
+  const press = touchPresses.get(e.pointerId);
+  if (!press) return;
+  noteTouchForMouseGuard(e.clientX, e.clientY);
+  touchPresses.delete(e.pointerId);
+  clearTouchTimer(press);
+  if (e.isPrimary) touchGesture = null;
+  if (!press.info && press.act && !paused && !arranging && !alertOpen())
+    tankPressAction(press.point);
+}
+
+function onTankCancel(e: PointerEvent): void {
+  const press = touchPresses.get(e.pointerId);
+  if (!press) return;
+  noteTouchForMouseGuard(e.clientX, e.clientY);
+  touchPresses.delete(e.pointerId);
+  clearTouchTimer(press);
+  if (e.isPrimary) touchGesture = null;
+}
 
 // ---- the strip's long press -------------------------------------------
 // A touch press on the thermometer strip defers the knock so a long
-// press can read the strip instead — the way #535's long press opens
-// Get Info on the water. If #535 lands, its touch deferral covers the
-// strip too: the strip check in onTankDown must stay first, so the
-// reading wins over the card (the strip is on the glass, in front of
-// every fish, as tipForPoint already rules).
+// press can read the strip instead — the way the Get Info long press
+// opens the card on the water. The strip check in onTankDown stays
+// first, so the reading wins over the card (the strip is on the glass,
+// in front of every fish, as tipForPoint already rules).
 let thermoPress: { pointerId: number; x: number; y: number;
                    clientX: number; clientY: number; fired: boolean;
                    timer: ReturnType<typeof setTimeout> } | null = null;
@@ -1438,7 +1472,7 @@ function startThermoPress(e: PointerEvent,
   clearThermoPress();
   // Capture pointerId now: the event object may be recycled by the
   // time the timer fires, and a recycled event's pointerId can read
-  // as a different value (#535's wiring notes the same).
+  // as a different value.
   const pointerId = e.pointerId;
   const press = { pointerId, x: p.x, y: p.y, clientX: e.clientX,
                   clientY: e.clientY, fired: false,
@@ -1467,8 +1501,8 @@ window.addEventListener("pointerup", (e) => {
 });
 window.addEventListener("pointercancel", (e) => {
   if (thermoPress?.pointerId === e.pointerId) clearThermoPress();
-
 });
+
 // The nearest calm fish notices the hovering pointer and drifts over
 // to look — hunger and panic still outrank curiosity in the sim. The
 // pointer's last real move is kept here: a resting pointer loses the
@@ -1592,6 +1626,17 @@ function placeTip(e: { clientX: number; clientY: number }): void {
 }
 
 function onTankMove(e: PointerEvent): void {
+  // A finger that travels is dragging, not holding still for Get Info
+  // or tapping: cancel the press so its release neither opens the card
+  // nor knocks the glass.
+  const touchPress = touchPresses.get(e.pointerId);
+  if (touchPress?.timer != null &&
+      Math.hypot(e.clientX - touchPress.clientX,
+                 e.clientY - touchPress.clientY) > MOVE_TOLERANCE_PX) {
+    clearTouchTimer(touchPress);
+    touchPress.act = false;
+    touchGesture = null;
+  }
   // Primary-only invariant: lastClient, hover, and curiosity follow the
   // primary pointer. Any other handler that writes lastClient must apply
   // the same guard, since pointerleave ignores non-primary pointers.
@@ -1652,6 +1697,8 @@ const tankSurfaces: readonly HTMLElement[] = [canvas, crtEl];
 for (const el of tankSurfaces) {
   el.addEventListener("pointerdown", onTankDown);
   el.addEventListener("pointermove", onTankMove);
+  el.addEventListener("pointerup", onTankUp);
+  el.addEventListener("pointercancel", onTankCancel);
   el.addEventListener("pointerleave", onTankLeave);
 }
 
@@ -4802,6 +4849,13 @@ function importDroppedFiles(entries: FileSystemEntry[],
   return dropQueue(async () => {
     if (epoch !== tankEpoch) {
       console.warn("drop: the tank was emptied before the files were read");
+      return;
+    }
+    // The window may have lost the tank while this drop waited in the
+    // queue: say what the Import panel says instead of importing bytes
+    // this copy cannot save.
+    if (!claim.owned) {
+      dropSay("This copy of the tank is view only.");
       return;
     }
     // While the files are read and decoded the chip says so; whatever
