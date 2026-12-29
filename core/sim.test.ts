@@ -2044,12 +2044,13 @@ describe("rest prints", () => {
   });
 });
 
-describe("murk scaling and the refusal limit (C25-10, variant D)", () => {
+describe("murk scaling and the refusal limit (variant D)", () => {
   it("overfeeding clouds the water early but refuses food only at 3.5 mg/L", () => {
     // 1.2 mg/L dissolved organics — about a day of the auto-feeder on a
     // small tank (measured 29-33 mg/L within weeks): fully fouled on the
     // rescaled murk scale, so the cloud warns weeks before anything
-    // lethal (see Finsical-checks/living-water.txt).
+    // lethal (90-day feeder runs: refusal fires on the same days as
+    // main — 23/33/90 for 1/6/24 fish).
     const foul = new Sim({ width: 320, height: 200 }, 1);
     foul.fish.length = 0;
     foul.aquarium.water.protein = 120; // 1.2 mg/L at 100 L

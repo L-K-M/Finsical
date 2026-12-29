@@ -204,16 +204,16 @@ export const PELLET_UNITS = 3;
 const DEFAULT_WEIGHT = 20;
 /** Dissolved organics (mg/L) at which the water reads fully fouled:
  * uneaten food clouds it until the filter traps it. Measured reachable
- * range (90-day runs, see Finsical-checks/living-water.txt): a kept tank
- * sits at 0–0.05 mg/L, a week of auto-feeding fouls a small tank past
- * 29 mg/L, and the 24-fish feeder tank reaches 3.6 mg/L within 90 days —
- * so 1.2 puts "full murk" early inside the overfeeding range and the
- * cloud warns weeks before the refusal limit below (C25-10, variant D). */
+ * range (90-day runs): a kept tank sits at 0–0.05 mg/L, a week of
+ * auto-feeding fouls a small tank past 29 mg/L, and the 24-fish feeder
+ * tank reaches 3.6 mg/L within 90 days — so 1.2 puts "full murk" early
+ * inside the overfeeding range and the cloud warns weeks before the
+ * refusal limit below. */
 const MURK_ORGANICS = 1.2;
 /** Dissolved organics (mg/L) at which fish stop seeking food. Today this
  * is what `waterQuality <= QUALITY_SEEK` meant at MURK_ORGANICS 5
  * (quality 0.3 ⇔ 3.5 mg/L): the lethal half of fouling stays where it was,
- * so a rescaled murk render can only warn, not starve (C25-10, variant D). */
+ * so a rescaled murk render can only warn, not starve. */
 export const REFUSE_ORGANICS = 3.5;
 /** Whether the water is fouled enough that fish refuse food. */
 export function foodRefused(a: Aquarium): boolean {
