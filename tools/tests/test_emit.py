@@ -87,6 +87,25 @@ class TestSpriteSheet(unittest.TestCase):
     def test_not_a_sprite_stream_reads_as_none(self):
         self.assertIsNone(_sprite_sheet(b"BM" + b"\0" * 64))
 
+    def test_truncated_stream_is_sized_from_the_records_read(self):
+        # A declared 63x63 grid but only one valid 131x131 record in the
+        # payload — 271 bytes in all. The atlas budget must be computed
+        # from the record that was really read, so the stream emits as a
+        # 1x1 sheet of 131x131 (what main's iter_frames-based version
+        # produced: groups=1, frames=1, 17161 bytes), not refused as an
+        # 8253x8253 over-budget grid.
+        import struct
+        stream = bytes(i % 251 for i in range(253))
+        blob = struct.pack("<HHI", 63, 63, 0)
+        blob += struct.pack("<HHHI", 131, 131, 0, len(stream)) + stream
+        self.assertEqual(len(blob), 271)
+        out = _sprite_sheet(blob)
+        self.assertIsNotNone(out)
+        ng, nf, cw, ch, idx, dims = out
+        self.assertEqual((ng, nf, cw, ch), (1, 1, 131, 131))
+        self.assertEqual(len(idx), 131 * 131)
+        self.assertEqual(dims, [[0, 0, 131, 131]])
+
 
 if __name__ == "__main__":
     unittest.main()

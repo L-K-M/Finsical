@@ -9,7 +9,6 @@ A bundle is:
 """
 import json
 import os
-import struct
 import sys
 
 from .fsh import Frame, decode_pixels, is_sprite_stream, iter_frame_records
@@ -50,7 +49,12 @@ def _sprite_sheet(payload: bytes, budget: int = MAX_PACK_SHEET_PIXELS):
     recs = list(iter_frame_records(payload))
     if not recs:
         return None
-    ng, nf = struct.unpack_from("<HH", payload, 0)
+    # Size the atlas from the records actually read, not the header's
+    # declared grid: a stream cut short keeps the frames it has (main's
+    # iter_frames-based version derived ng/nf the same way), and the
+    # caps below then bound exactly what will be decoded and allocated.
+    ng = max(r[0] for r in recs) + 1
+    nf = max(r[1] for r in recs) + 1
     cw = max(w for _, _, w, _, _, _ in recs)
     ch = max(h for _, _, _, h, _, _ in recs)
     sw, sh = cw * nf, ch * ng
