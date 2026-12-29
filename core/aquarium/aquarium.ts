@@ -282,7 +282,10 @@ export class Aquarium {
     // 60 a minute: the original hit once per (minute-long) visit, which
     // a six-hour catch-up step must not turn into one hit.
     else lowerHealth(r.life, 60 * m, Cause.oxygen, ctx);
-    addElement(w, "co2", m * ((w.temp * 0.0076 + 0.0496) / 60) * W * 0.096 / 20);
+    // CO2 in step with the O2 line, per litre (ORIGINAL-SIM: "CO2 in
+    // step"); the old /20 and 0.0496 made it ~6x the O2 consumed (C25-15).
+    addElement(w, "co2",
+      m * ((w.temp * 0.0076 + 0.00496) / 60) * W * 0.096 / w.litres);
   }
 
   /** Spread_Disease: the weakest living healthy fish catches it. A fish

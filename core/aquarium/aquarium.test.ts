@@ -549,3 +549,20 @@ describe("time", () => {
     expect(b.doses).toEqual([]);
   });
 });
+
+describe("breathing (C25-15)", () => {
+  it("exhales CO2 in step with the oxygen it consumes", () => {
+    const a = new Aquarium(makeRng(36));
+    const r = resident(1, makeRng(36));
+    a.filter.power = 0;            // no aeration: O2 only falls
+    const w = a.water;
+    const o2Before = w.o2, co2Before = w.co2;
+    a.advanceMinutes(60, [r]);     // a live hour
+    const dO2 = w.o2 - o2Before, dCO2 = w.co2 - co2Before;
+    expect(dO2).toBeLessThan(0);
+    // ORIGINAL-SIM: "CO2 in step" with the O2 line — same constant, per
+    // litre. (The old code divided by 20 and used 0.0496, ~6x the O2.)
+    expect(dCO2).toBeGreaterThan(0);
+    expect(dCO2).toBeCloseTo(-dO2, 5);
+  });
+});
