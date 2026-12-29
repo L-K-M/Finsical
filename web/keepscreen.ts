@@ -33,10 +33,25 @@ export function readKeepScreenOn(): boolean {
   }
 }
 
-/** Persist the flag and, in the Android shell, apply it now. */
+/** Hand the flag to the Android shell's bridge, if it runs here. Never
+ * throws: a shell without the method, or one whose call throws, must
+ * not keep the tank page from starting. This is the whole of the boot
+ * path — start reads the flag and applies it, and writes nothing. */
+export function applyKeepScreenOnToShell(on: boolean): void {
+  try {
+    const shell = (globalThis as { FinsicalAndroid?: AndroidShell })
+      .FinsicalAndroid;
+    shell?.keepScreenOn?.(on);
+  } catch { /* the shell refused; nothing to persist here */ }
+}
+
+/** Persist the flag and apply it to the shell now. Called only when the
+ * owner changes the switch, never at start. The write is guarded the
+ * way the other finsical:* preferences are (main.ts savePreference): a
+ * full or forbidden store must not break the page, and the switch still
+ * works for this session even if it can't be kept. */
 export function applyKeepScreenOn(on: boolean): void {
-  localStorage.setItem(KEEP_SCREEN_KEY, JSON.stringify(on));
-  const shell = (globalThis as { FinsicalAndroid?: AndroidShell })
-    .FinsicalAndroid;
-  shell?.keepScreenOn?.(on);
+  try { localStorage.setItem(KEEP_SCREEN_KEY, JSON.stringify(on)); }
+  catch { /* not persistable; the flag still applies this session */ }
+  applyKeepScreenOnToShell(on);
 }
