@@ -35,6 +35,7 @@ import { sanitizeEffects } from "./effects.js";
 import { pushButton } from "osmium-ui";
 import { alertOpen, alertWidth, setAlertBounds, setAlertSound, showAlert }
   from "./alert.js";
+import { swallowContextMenu } from "./contextmenu.js";
 import { recentTaps, shouldScold } from "./scold.js";
 import { DROP_SOUNDS_MAX, importTankDecision } from "./dropcap.js";
 import { backfillStarterSounds, launchOffer, showWelcome }
@@ -3897,7 +3898,9 @@ window.addEventListener("drop", (e) => {
 }, true);
 // Right-click surfaces WebKit's generic menu (Reload etc.) — nothing
 // in it applies to the tank, and the native window has no chrome.
-window.addEventListener("contextmenu", (e) => e.preventDefault());
+// Editable fields keep their native Cut/Copy/Paste menu
+// (web/contextmenu.ts).
+window.addEventListener("contextmenu", swallowContextMenu);
 // A drop has no panel to ack into — say what happened on the glass
 // itself, the way the "Drop to add" cue speaks from the same place.
 const dropMsg = document.createElement("div");

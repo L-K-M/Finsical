@@ -5,6 +5,7 @@ import { COLUMNS, isCurrentTankAction, itemsOf, sortItems,
 import type { Column, Item, TankState } from "./overviewmodel.js";
 import { centerText, hostWindow, mountList, pushButton } from "osmium-ui";
 import { alertOpen, showAlert } from "./alert.js";
+import { swallowContextMenu } from "./contextmenu.js";
 import { NAME_MAX } from "./fishname.js";
 import type { ListScroll } from "osmium-ui";
 
@@ -445,8 +446,9 @@ document.addEventListener("visibilitychange", () => {
 });
 // Right-click inside a borderless WebKit window surfaces WebKit's
 // generic menu (Reload etc.) — nothing in it applies to a desk
-// accessory, so swallow it like the tank page does.
-window.addEventListener("contextmenu", (e) => e.preventDefault());
+// accessory, so swallow it like the tank page does. Editable fields
+// keep their native Cut/Copy/Paste menu (web/contextmenu.ts).
+window.addEventListener("contextmenu", swallowContextMenu);
 // Closing the window must not leave a fish spotlighted forever —
 // but a bfcache pagehide keeps the DOM's selection, so only a real
 // unload lifts it, and a restore re-asserts it.
