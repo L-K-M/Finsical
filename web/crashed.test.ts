@@ -1,5 +1,6 @@
 // Pins the crash page's words — the shells (macOS, Android, Linux) all
-// serve web/crashed.html, and the coordinator fixed this wording.
+// serve this one web/crashed.html, so the owner reads the same words on
+// every system.
 // Raw import, the alert.test.ts pattern (web tests have no node types).
 import { describe, expect, it } from "vitest";
 
@@ -8,7 +9,7 @@ const html = import.meta.glob<string>("./crashed.html", {
 })["./crashed.html"]!;
 
 describe("crashed.html wording", () => {
-  it("has the fixed title, text, second lines and buttons", () => {
+  it("has the shared title, text, second lines and buttons", () => {
     expect(html).toContain("Finsical");
     expect(html).toContain(
       "The tank keeps stopping, so Finsical no longer restarts it by itself.");
