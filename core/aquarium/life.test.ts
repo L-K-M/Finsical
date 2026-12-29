@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { Cause, cure, eat, lowerHealth, newLife, raiseHealth, randInt,
+         rescaleStomach, sanitizeLife, startSickness, stepAge, shock,
+         stomachSize, susceptibleTo, vitalityAt, waterReadings,
+         worstOutsideIdeal } from "./life.js";
 import { DISEASES, WHITE_SPOT } from "./disease.js";
 import { tapWater } from "./water.js";
 import { makeRng } from "../rng.js";
 import { DEFAULT_CARE } from "../data/species.js";
-import { DISEASES } from "./disease.js";
 import type { SpeciesCare } from "../data/species.js";
 
 describe("sanitizeLife", () => {

@@ -420,11 +420,19 @@ const pristine = placeholderIds.size > 0 &&
 const pendingNotices: string[] = [];
 function collectEvents(): void {
   const ev = sim.aquarium.events.splice(0);
+  let feeds = 0;
   for (const e of ev) {
+    if (e.kind === "feed") { feeds++; continue; }
     if (e.kind === "recovered") audio.recovery();
     const f = sim.fish.find((x) => x.id === e.fish);
     pendingNotices.push(eventText(e, f?.name || f?.species || "A fish"));
   }
+  // The feeder trips on the aquarium's own clock, so it agrees with hunger
+  // at any speed and resumes mid-cycle after a restore. A catch-up burst
+  // still drops one pinch — feederDrop's in-water cap keeps it from piling.
+  if (feeds && autoFeed && sim.fish.length &&
+      sim.uneatenCount() < AUTOFEED_MAX_FOOD)
+    feederDrop();
   if (ev.length) { requestPaint(); saveTank(); }
 }
 function showNotices(): void {
@@ -2833,13 +2841,14 @@ function applyEffects(raw: unknown): void {
 }
 
 // ---- auto-feeder ---------------------------------------------------------
-// The original's scheduled feeding: while armed, a pinch of pellets
-// drops every AUTOFEED_TICKS of tank uptime — a paused tank doesn't
-// feed, and an empty tank or a pile-up skips the drop entirely.
+// The original's scheduled feeding: while armed, a pinch of pellets drops
+// every 45 minutes of aquarium time — the feeder clock in core/aquarium, so
+// the schedule agrees with hunger at any speed and resumes mid-cycle after a
+// restore. A frozen (0x) or paused tank doesn't feed, and an empty tank or a
+// pile-up skips the drop entirely.
 // Declared up here like the other flags: the setCrt call below runs
 // postState() during module eval, and a later `let` would TDZ-throw.
 const AUTOFEED_KEY = "finsical:autofeed";
-const AUTOFEED_TICKS = 45 * 60 * TICKS_PER_SECOND; // every 45 tank minutes
 const AUTOFEED_MAX_FOOD = 4;
 let autoFeed = readPreference(AUTOFEED_KEY) === "1";
 
@@ -4604,11 +4613,6 @@ function tickSim(): void {
     }
   }
   if (rosterChanged || goldenHeard) saveTank();
-  // The feeder runs on tank time (tickCount), so a restored tank
-  // resumes mid-cycle rather than restarting the countdown.
-  if (autoFeed && sim.fish.length && sim.uneatenCount() < AUTOFEED_MAX_FOOD &&
-      sim.tickCount % AUTOFEED_TICKS === 0)
-    feederDrop();
   // Snail visits run on the sim clock so a paused tank's snail waits.
   if (snailNextAt < 0) snailNextAt = snailFirstVisitAt(sim.tickCount);
   if (!snail && effects.snail && sim.tickCount >= snailNextAt)

@@ -231,8 +231,8 @@ and has the controls to keep it on its Keeping tab:
   diseases; the water treatments soften the water, raise or lower the
   pH, and remove chlorine. A dose dissolves over a few hours.
 - **Time:** real time, up to 100 times faster, or **Frozen (0×)**.
-  Frozen stops aging, hunger, water simulation and medicine dissolving,
-  but fish keep swimming. It stays with an exported tank.
+  Frozen stops aging, hunger, water simulation, medicine dissolving and
+  the auto-feeder, but fish keep swimming. It stays with an exported tank.
   **Pause Simulation** also stops swimming and feeding.
 
 Fish fall sick when poor water, hunger or shocks wear their health

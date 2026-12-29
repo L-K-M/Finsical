@@ -633,3 +633,49 @@ describe("breathing (C25-15)", () => {
     expect(dCO2).toBeCloseTo(-dO2, 5);
   });
 });
+describe("auto-feeder", () => {
+  const feeds = (a: Aquarium): number =>
+    a.events.filter((e) => e.kind === "feed").length;
+
+  it("trips every 45 minutes of aquarium time while live", () => {
+    const a = new Aquarium(makeRng(41));
+    live(a, 44, []);
+    expect(feeds(a)).toBe(0);
+    live(a, 1, []);
+    expect(feeds(a)).toBe(1);
+    live(a, 45, []);
+    expect(feeds(a)).toBe(2);
+  });
+
+  it("follows the speed setting, not wall-clock time", () => {
+    const a = new Aquarium(makeRng(42));
+    a.setSpeed(100);
+    a.advance(27, []); // 27 real seconds at 100x = 45 aquarium minutes
+    expect(a.minutes).toBeCloseTo(45);
+    expect(feeds(a)).toBe(1);
+  });
+
+  it("stands still at speed 0 (frozen)", () => {
+    const a = new Aquarium(makeRng(43));
+    a.setSpeed(0);
+    a.advance(DAY * 60, []);
+    expect(a.minutes).toBe(0);
+    expect(feeds(a)).toBe(0);
+  });
+
+  it("drops once per catch-up chunk over a long absence, not per missed interval", () => {
+    const a = new Aquarium(makeRng(44));
+    a.advanceMinutes(7 * DAY, []); // 28 six-hour chunks, 224 missed intervals
+    expect(feeds(a)).toBe(28);
+  });
+
+  it("keeps its place in the cycle across a save", () => {
+    const a = new Aquarium(makeRng(45));
+    live(a, 30, []);
+    const b = Aquarium.fromJSON(JSON.parse(JSON.stringify(a)), makeRng(1));
+    live(b, 14, []);
+    expect(feeds(b)).toBe(0);
+    live(b, 1, []);
+    expect(feeds(b)).toBe(1);
+  });
+});
