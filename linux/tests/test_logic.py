@@ -1099,6 +1099,87 @@ class TestSandboxBlocked(unittest.TestCase):
         self.assertTrue(logic.sandbox_blocked("1", "unconfined\x00\n"))
 
 
+class TestTankExport(unittest.TestCase):
+    """Export Tank: the page posts {op: "saveTank", name, json}; the shell
+    caps the payload, sanitizes the name, and writes the file."""
+
+    def test_decodes_capped_json_text(self):
+        self.assertEqual(logic.decode_tank_export('{"v": 2}'), '{"v": 2}')
+        self.assertIsNone(logic.decode_tank_export(None))
+        self.assertIsNone(logic.decode_tank_export(42))
+        self.assertIsNone(logic.decode_tank_export(b"bytes"))
+        big = "x" * (logic.TANK_EXPORT_MAX_BYTES + 1)
+        self.assertIsNone(logic.decode_tank_export(big))
+        edge = "x" * logic.TANK_EXPORT_MAX_BYTES
+        self.assertEqual(logic.decode_tank_export(edge), edge)
+
+    def test_page_file_name_loses_directories(self):
+        self.assertEqual(
+            logic.page_file_name("finsical-tank.fins", "d.fins"),
+            "finsical-tank.fins",
+        )
+        self.assertEqual(logic.page_file_name("../../etc/passwd", "d.fins"), "passwd")
+        self.assertEqual(logic.page_file_name("a\\b.fins", "d.fins"), "b.fins")
+        for bad in (None, "", "..", "dir/", 5):
+            with self.subTest(bad=bad):
+                self.assertEqual(logic.page_file_name(bad, "d.fins"), "d.fins")
+        # picture_file_name is the same rule with its own default.
+        self.assertEqual(
+            logic.picture_file_name("../../etc/passwd"),
+            logic.page_file_name("../../etc/passwd", logic.DEFAULT_PICTURE_NAME),
+        )
+
+    def test_write_file_atomic_or_direct(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "tank.fins")
+            logic.write_file_atomic_or_direct(path, b"one", 0o644)
+            logic.write_file_atomic_or_direct(path, b"two", 0o644)
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), b"two")
+            self.assertEqual(os.listdir(d), ["tank.fins"])
+            with self.assertRaises(OSError):
+                logic.write_file_atomic_or_direct(
+                    os.path.join(d, "missing", "x.fins"), b"x"
+                )
+
+    def test_write_falls_back_when_only_the_file_is_writable(self):
+        # The Flatpak's document portal grants the chosen file itself, not
+        # the directory: the temporary file next to it is refused, a direct
+        # write to the file works.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "tank.fins")
+            with open(path, "wb") as f:
+                f.write(b"old")
+            os.chmod(path, 0o666)
+            os.chmod(d, 0o555)
+            try:
+                logic.write_file_atomic_or_direct(path, b"new", 0o644)
+                with open(path, "rb") as f:
+                    self.assertEqual(f.read(), b"new")
+                self.assertEqual(os.listdir(d), ["tank.fins"])
+            finally:
+                os.chmod(d, 0o755)
+
+    def test_export_and_import_are_in_the_menus_and_the_bridge(self):
+        actions = [e and e.action for e in logic.APP_MENU]
+        self.assertEqual(actions[actions.index("picture") + 1], "export-tank")
+        self.assertEqual(actions[actions.index("export-tank") + 1], "import-tank")
+        entries = {e.action: e for e in logic.APP_MENU if e is not None}
+        self.assertEqual(entries["export-tank"].label, "Export Tank…")
+        self.assertEqual(entries["import-tank"].label, "Import Tank…")
+        self.assertEqual(entries["export-tank"].accels, ())
+        self.assertEqual(entries["import-tank"].accels, ())
+        tank = next(m for m in logic.MENU_BAR if m.title == "Tank")
+        self.assertEqual(list(tank.actions).count("export-tank"), 1)
+        self.assertEqual(list(tank.actions).count("import-tank"), 1)
+        self.assertIn("exportTank", logic.TANK_FUNCTIONS)
+        self.assertIn("importTank", logic.TANK_FUNCTIONS)
+        # The shell answers the page's saveTank post.
+        shell = (LINUX_DIR / "finsical_shell" / "shell.py").read_text(encoding="utf-8")
+        self.assertIn('"saveTank"', shell)
+        self.assertIn("tank_export_offered", shell)
+
+
 class TestPicture(unittest.TestCase):
     PNG = logic.PNG_SIGNATURE + b"rest of a png"
 

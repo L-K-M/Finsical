@@ -73,6 +73,11 @@ class Observer:
         dialog)."""
         return False
 
+    def tank_export_offered(self, name: str, text: str) -> bool:
+        """Export Tank delivered the tank JSON; True means handled (no
+        save dialog)."""
+        return False
+
     def quit_finished(self, via_timeout: bool) -> None:
         pass
 
@@ -106,9 +111,9 @@ class FinsicalApp(Gtk.Application):
         self._save_source = 0
         self._quitting = False
         self._about: Optional[Gtk.AboutDialog] = None
-        # Take a Picture's save dialog while it is up: repeated clicks
-        # must not stack dialogs.
-        self._picture_dialog: Optional[Gtk.FileDialog] = None
+        # A save dialog (Take a Picture, Export Tank) while it is up:
+        # repeated clicks must not stack dialogs.
+        self._save_dialog: Optional[Gtk.FileDialog] = None
         self.tank: Optional[TankWindow] = None
         self.clients: Optional[ClientHost] = None
         # The global menu (KDE's Global Menu widget), where there is a
@@ -262,6 +267,10 @@ class FinsicalApp(Gtk.Application):
             if op == "savePicture":
                 self._save_picture(msg)
                 return
+            # Export Tank hands the shell the tank JSON to save.
+            if op == "saveTank":
+                self._save_tank(msg)
+                return
             # State carries the menu's toggles and the machine case, and
             # still goes on to the clients.
             if op == "state":
@@ -316,6 +325,8 @@ class FinsicalApp(Gtk.Application):
             "water": lambda: self._call_tank("changeWater"),
             "pause": self._toggle_pause,
             "picture": lambda: self._call_tank("takePicture"),
+            "export-tank": lambda: self._call_tank("exportTank"),
+            "import-tank": lambda: self._call_tank("importTank"),
             "larger": lambda: self._step_tank(logic.SizeStep.LARGER),
             "smaller": lambda: self._step_tank(logic.SizeStep.SMALLER),
             "donate": lambda: open_in_browser(logic.DONATE_URL),
@@ -569,7 +580,7 @@ class FinsicalApp(Gtk.Application):
         name = logic.picture_file_name(msg.get("name"))
         if self._observer.picture_offered(name, png):
             return
-        if self._picture_dialog is not None:
+        if self._save_dialog is not None:
             log.info("savePicture dropped: a save dialog is open")
             return
         assert self.tank is not None
@@ -587,7 +598,7 @@ class FinsicalApp(Gtk.Application):
         )
 
         def saved(d: Gtk.FileDialog, result: Gio.AsyncResult) -> None:
-            self._picture_dialog = None
+            self._save_dialog = None
             try:
                 file = d.save_finish(result)
             except GLib.Error as e:
@@ -604,12 +615,74 @@ class FinsicalApp(Gtk.Application):
                 log.warning("Take a Picture: the chosen file has no path")
                 return
             try:
-                logic.write_file_atomic(path, png, 0o666)
+                logic.write_file_atomic_or_direct(path, png, 0o666)
             except OSError as e:
                 log.warning("Take a Picture: could not save %s: %s", path, e)
+                self._save_failed("Take a Picture", path, e)
 
-        self._picture_dialog = dialog
+        self._save_dialog = dialog
         dialog.save(self.tank.window, None, saved)
+
+    def _save_tank(self, msg: dict) -> None:
+        """Offer the tank's exported JSON (Export Tank) to a save dialog.
+        The page names the file; directory parts are dropped all the same.
+        In a sandbox the dialog is the portal's, which needs no extra
+        permission; the write then goes through the portal-granted file
+        (logic.write_file_atomic_or_direct)."""
+        text = logic.decode_tank_export(msg.get("json"))
+        if text is None:
+            log.warning("saveTank payload was not capped JSON text")
+            return
+        name = logic.page_file_name(msg.get("name"), logic.DEFAULT_TANK_NAME)
+        if self._observer.tank_export_offered(name, text):
+            return
+        if self._save_dialog is not None:
+            log.info("saveTank dropped: a save dialog is open")
+            return
+        assert self.tank is not None
+        # .fins has no MIME type of its own: like the macOS panel, take
+        # any name the user gives it.
+        dialog = Gtk.FileDialog(title="Export Tank", initial_name=name)
+
+        def saved(d: Gtk.FileDialog, result: Gio.AsyncResult) -> None:
+            self._save_dialog = None
+            try:
+                file = d.save_finish(result)
+            except GLib.Error as e:
+                dismissed = e.matches(
+                    Gtk.DialogError.quark(), Gtk.DialogError.DISMISSED
+                )
+                if not dismissed:
+                    log.warning(
+                        "Export Tank: the save dialog failed: %s", e.message
+                    )
+                return
+            path = file.get_path() if file is not None else None
+            if path is None:
+                log.warning("Export Tank: the chosen file has no path")
+                return
+            try:
+                # Never a half-written file under the final name.
+                logic.write_file_atomic_or_direct(
+                    path, text.encode("utf-8"), 0o666
+                )
+            except OSError as e:
+                log.warning("Export Tank: could not save %s: %s", path, e)
+                self._save_failed("Export Tank", path, e)
+
+        self._save_dialog = dialog
+        dialog.save(self.tank.window, None, saved)
+
+    def _save_failed(self, what: str, path: str, error: OSError) -> None:
+        """A clear message when the save could not be written at all (disk
+        full, a folder without permission)."""
+        assert self.tank is not None
+        alert = Gtk.AlertDialog()
+        alert.set_modal(True)
+        alert.set_message(f"{what} could not save {path}")
+        alert.set_detail(str(error))
+        alert.set_buttons(["OK"])
+        alert.choose(self.tank.window, None, lambda *_: None)
 
     def _show_about(self) -> None:
         if self._about is not None:

@@ -663,6 +663,24 @@ def write_file_atomic(path: str, data: bytes, mode: int = 0o600) -> None:
         raise
 
 
+def write_file_atomic_or_direct(
+    path: str, data: bytes, mode: int = 0o600
+) -> None:
+    """write_file_atomic where that works, else a direct write to `path`.
+    A Flatpak's document portal grants the chosen file itself, not its
+    directory, so the temporary file next to it can be refused while the
+    final file is writable; there the direct write is the intended one.
+    Raises OSError when both fail."""
+    try:
+        write_file_atomic(path, data, mode)
+        return
+    except OSError:
+        pass
+    with open(path, "wb") as f:
+        f.write(data)
+    os.chmod(path, mode & ~_umask())
+
+
 class JsonStore:
     """One JSON object in a file: read once, written back atomically.
 
@@ -909,6 +927,8 @@ TANK_FUNCTIONS = frozenset(
         "toggleArrange",
         "togglePause",
         "takePicture",
+        "exportTank",
+        "importTank",
         "save",
     }
 )
@@ -1123,12 +1143,38 @@ def decode_picture(png_base64: Any) -> Optional[bytes]:
 
 def picture_file_name(suggested: Any) -> str:
     """The page's suggested file name without any directory parts."""
+    return page_file_name(suggested, DEFAULT_PICTURE_NAME)
+
+
+def page_file_name(suggested: Any, default: str) -> str:
+    """A suggested file name from a page message, without any directory
+    parts."""
     if not isinstance(suggested, str):
-        return DEFAULT_PICTURE_NAME
+        return default
     name = suggested.replace("\\", "/").rsplit("/", 1)[-1].strip()
     if name in ("", ".", "..") or "\0" in name:
-        return DEFAULT_PICTURE_NAME
+        return default
     return name
+
+
+# ---------------------------------------------------------------------------
+# Export Tank (the page posts {op: "saveTank", name, json})
+
+# Largest export the shell writes out: the page refuses to import more
+# than 5 MB, so this only stops a runaway post from filling the heap
+# (the macOS shell caps it the same).
+TANK_EXPORT_MAX_BYTES = 8 * 1024 * 1024
+DEFAULT_TANK_NAME = "finsical-tank.fins"
+
+
+def decode_tank_export(value: Any) -> Optional[str]:
+    """The exported tank JSON of a saveTank message, or None when the
+    payload is not text within the cap."""
+    if not isinstance(value, str):
+        return None
+    if len(value.encode("utf-8", "surrogatepass")) > TANK_EXPORT_MAX_BYTES:
+        return None
+    return value
 
 
 # ---------------------------------------------------------------------------
@@ -1263,6 +1309,8 @@ APP_MENU: tuple[Optional[MenuEntry], ...] = (
     MenuEntry("mute", "Mute Sound", ("<Control><Alt>s",)),
     MenuEntry("pause", pause_label(False), ("<Control>p",)),
     MenuEntry("picture", "Take a Picture"),
+    MenuEntry("export-tank", "Export Tank\u2026"),
+    MenuEntry("import-tank", "Import Tank\u2026"),
     None,
     MenuEntry(
         "larger",
@@ -1313,6 +1361,8 @@ MENU_BAR: tuple[MenuBarMenu, ...] = (
             "mute",
             "pause",
             "picture",
+            "export-tank",
+            "import-tank",
             None,
             "donate",
         ),
