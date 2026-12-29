@@ -175,23 +175,29 @@ export function sortClientDrop(files: { name: string; data: Uint8Array }[]):
 /** The message a dropped .azpack folder reports on the glass.
  * `idx` is the sheet slot `usePack` returned (-1: no drawable sheet
  * among the pack's sprites), `spawned` whether a fish actually entered
- * the tank, `tag` the pack's display name, `hasImages` whether any
- * chunk image decoded, and `full` the tank-full refusal (null when
- * there was room). A pack whose sheets are all empty or truncated must
- * not report "Added": no fish went in. When its images still set a
- * backdrop, say the scenery went in without fish art. */
+ * the tank, `tag` the pack's display name, and `full` the tank-full
+ * refusal (null when there was room). The three `has` flags say what the
+ * folder holds: sprites, pictures that decoded, sounds. A pack whose
+ * sheets are all empty or truncated must not report "Added": no fish
+ * went in, though its scenery or its sounds did. A folder made from
+ * pictures or sounds never had a fish to miss. */
 export function azpackDropMessage(opts: {
   idx: number;
   spawned: boolean;
   tag: string;
+  hasSprites: boolean;
   hasImages: boolean;
+  hasSounds: boolean;
   full: string | null;
 }): string {
-  const { idx, spawned, tag, hasImages, full } = opts;
-  if (idx < 0)
-    return hasImages
-      ? `Added ${tag}'s scenery. The pack has no usable fish art.`
-      : `Couldn't add ${tag}. The pack has no usable art.`;
-  if (!spawned) return full ?? "The tank is full.";
+  const { idx, spawned, tag, hasSprites, hasImages, hasSounds, full } = opts;
+  if (idx >= 0 && !spawned) return full ?? "The tank is full.";
+  if (idx < 0) {
+    if (!hasImages && !hasSounds)
+      return `Couldn't add ${tag}. The pack has no usable art.`;
+    if (hasSprites)
+      return `Added ${tag}'s ${hasImages ? "scenery" : "sounds"}. ` +
+        "The pack has no usable fish art.";
+  }
   return `Added ${tag}.`;
 }

@@ -3730,7 +3730,9 @@ window.addEventListener("drop", (e) => {
         idx,
         spawned: spawn !== null,
         tag: pack.manifest.tag?.trim() || "the add-on",
+        hasSprites: pack.sheets.size > 0,
         hasImages: imgs.length > 0,
+        hasSounds: (pack.manifest.sounds ?? []).length > 0,
         full: idx >= 0 ? fishRefusal("fish") : null,
       }));
       console.info(`azpack imported: ${flat.size} files`);
