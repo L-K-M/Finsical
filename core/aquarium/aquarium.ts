@@ -419,7 +419,9 @@ export class Aquarium {
         ["temp", d.temp], ["chlorine", d.chlorine / L],
         ["ammonia", d.ammonia / L], ["nitrate", d.nitrate / L],
         ["CO2", d.co2 / L], ["pH", d.pH],
-        ["mineral", (d.calcium + d.magnesium) / L], ["gH", d.gH],
+        // The same truncated total waterReadings reads, so the shock and
+        // the reading agree (C25-14).
+        ["mineral", Math.trunc(d.calcium + d.magnesium) / L], ["gH", d.gH],
       ];
       for (const [k, v] of steps) if (shock(l, k, v, ctx) === "died") break;
     }
