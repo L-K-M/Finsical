@@ -52,8 +52,11 @@ export function decodeBmp(d: Uint8Array): IndexedImage | null {
       while (p + 1 < end) {
         const n = d[p] ?? 0, v = d[p + 1] ?? 0;
         p += 2;
+        // clipRow keeps only the first w entries, so pushing past w
+        // changes nothing — but a stream of run commands with no
+        // end-of-line would otherwise grow `run` ~127x the file.
         if (n) {
-          for (let k = 0; k < n; k++) run.push(v);
+          for (let k = 0; k < n && run.length < w; k++) run.push(v);
         } else if (v === 0) { // end of line
           break;
         } else if (v === 1) { // end of bitmap
@@ -68,10 +71,11 @@ export function decodeBmp(d: Uint8Array): IndexedImage | null {
             for (let k = 1; k < dy; k++) rows.push(new Uint8Array(w));
             run = new Array(Math.min(run.length + dx, w)).fill(0) as number[];
           } else {
-            for (let k = 0; k < dx; k++) run.push(0);
+            for (let k = 0; k < dx && run.length < w; k++) run.push(0);
           }
         } else { // absolute run of v bytes
-          for (let k = 0; k < v && p + k < end; k++) run.push(d[p + k] ?? 0);
+          for (let k = 0; k < v && p + k < end && run.length < w; k++)
+            run.push(d[p + k] ?? 0);
           p += v + (v & 1); // absolute runs pad to even
         }
       }
