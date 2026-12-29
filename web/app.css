@@ -58,6 +58,15 @@ body.dragging #screen::after {
    sounds. The press is the gesture that lets them start. */
 #audio-hint { position: fixed; z-index: 6; bottom: 12px; right: 12px; }
 #audio-hint[hidden] { display: none; }
+/* At a short viewport the case fills the window and the corner button
+   would overlap its lower bezel. Dock it in the menu bar row instead,
+   left of the clock, where a Mac OS 8 sound control would live. */
+@media (max-height: 400px) {
+  #audio-hint {
+    bottom: auto; top: 1px; right: 66px; z-index: 16;
+    padding: 0 4px; font-size: 9px;
+  }
+}
 /* Keep the live region in the accessibility tree when idle — a
    display:none region that pops in already-populated isn't reliably
    announced. dropSay clears the text when the chip hides. */
