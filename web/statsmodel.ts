@@ -49,9 +49,9 @@ export interface AquariumInput {
   speed?: number; days?: number;
   change?: { fraction?: number; temp?: number };
   /** Worst-case species tolerances, from the tank page. Used for
-   *  percentage-of-the-way-to-survivable thresholds (#539's approach). */
+   *  the nitrate and ammonia hints. */
   nitrateIdealMax?: number; nitrateLiveMax?: number;
-  ammoniaIdealMax?: number; ammoniaLiveMax?: number;
+  ammoniaIdealMax?: number;
 }
 export interface StatsInput {
   fish?: StatsFish[];
@@ -75,7 +75,7 @@ export interface WaterStats {
            minutesLeft: number }[];
   change: { fraction: number; temp: number };
   nitrateIdealMax: number; nitrateLiveMax: number;
-  ammoniaIdealMax: number; ammoniaLiveMax: number;
+  ammoniaIdealMax: number;
 }
 
 export interface TankStats {
@@ -170,7 +170,7 @@ export function deriveWater(a: AquariumInput | undefined): WaterStats | null {
     }),
     change: { fraction: n(a.change?.fraction, 0.2), temp: n(a.change?.temp, 26.5) },
     nitrateIdealMax: n(a.nitrateIdealMax, 8), nitrateLiveMax: n(a.nitrateLiveMax, 40),
-    ammoniaIdealMax: n(a.ammoniaIdealMax, 2), ammoniaLiveMax: n(a.ammoniaLiveMax, 20),
+    ammoniaIdealMax: n(a.ammoniaIdealMax, 2),
   };
 }
 
@@ -429,19 +429,16 @@ function sickHint(sick: { name: string; disease: number }[],
   return `${who} — ${cureParts.join("; ")}.`;
 }
 /** Percentage of the way from the ideal edge to the survivable edge:
- *  0 at the ideal edge, 100 at the survivable edge. The same formula
- *  #539's pctPastIdeal uses in core/aquarium/life.ts — when that PR
- *  lands, both can share one definition. */
+ *  0 at the ideal edge, 100 at the survivable edge. */
 function pctPastIdeal(idealMax: number, liveMax: number, x: number): number {
   if (x <= idealMax) return 0;
   if (liveMax <= idealMax) return 100;
   return (x - idealMax) * 100 / (liveMax - idealMax);
 }
 
-/** The percentage at which a water hint fires. #539 uses 25 for the
- *  readings it covers; nitrate and ammonia use the same threshold so
- *  all hints tell the same story. */
-const WATER_HINT_PCT = 25;
+/** How far past the ideal edge nitrate may climb before its hint. It
+ *  harms slowly, so there is time to change water after the hint. */
+const NITRATE_HINT_PCT = 25;
 
 function advice(st: TankStats, water: number): string[] {
   const w = st.water;
@@ -493,17 +490,17 @@ function advice(st: TankStats, water: number): string[] {
       "catch up." });
 
   if (w) {
-    // Ammonia and nitrate fire at a percentage of the way from the
-    // species' ideal edge to its survivable edge — the same approach
-    // #539 uses for temperature, pH, gH and CO2. The old fixed
-    // thresholds were wrong in opposite directions: ammonia fired at
-    // >1 though the ideal maximum is 2 (inside the ideal band!),
-    // nitrate at >20 though harm begins above 8.
-    if (pctPastIdeal(w.ammoniaIdealMax, w.ammoniaLiveMax, w.ammonia) >= WATER_HINT_PCT)
+    // Both hints follow the most sensitive living species. Ammonia fires
+    // at the edge of its ideal range: it kills quickly and the cure takes
+    // days. In 90 simulated days of 24 well-fed fish, ten seeds, a hint
+    // at 2 mg/L (the edge) kept 23 to 24 alive on average, at 3 mg/L
+    // only 12 to 20. Below the edge it saved nobody and spoke up to three
+    // times as often.
+    if (w.ammonia >= w.ammoniaIdealMax)
       waterProblems.push({ urgency: 4, hint:
         "Ammonia is building up — change some water. A filter " +
         "breaks it down once it has some dirt in it." });
-    if (pctPastIdeal(w.nitrateIdealMax, w.nitrateLiveMax, w.nitrate) >= WATER_HINT_PCT)
+    if (pctPastIdeal(w.nitrateIdealMax, w.nitrateLiveMax, w.nitrate) >= NITRATE_HINT_PCT)
       waterProblems.push({ urgency: 5, hint:
         "Nitrate is high — change some water." });
     if (w.filterDirt > 80)
