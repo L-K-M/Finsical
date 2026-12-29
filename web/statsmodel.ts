@@ -25,6 +25,8 @@ export interface StatsFish {
    * the tank page reports it (core/aquarium/life.ts worstOutsideIdeal).
    * Absent from older tanks' payloads; untrusted here like everything. */
   outside?: unknown;
+  age?: number;           // simulated minutes
+  lifeSpan?: number;      // species life span in simulated minutes
 }
 
 /** A validated `outside` reading. */
@@ -34,8 +36,6 @@ export interface OutOfBand {
   value: number;
   pct: number;   // % of the way from the ideal edge to the survivable edge
   low: boolean;  // below the ideal band (vs above it)
-  age?: number;           // simulated minutes
-  lifeSpan?: number;      // species life span in simulated minutes
 }
 
 /** The tank page's aquariumState() payload: water per litre and the

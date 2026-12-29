@@ -1101,7 +1101,7 @@ function clearTouchGesture(): void {
 
 /** The feed-or-knock action, shared by mouse pointerdown and touch
  * pointerup. `p` is in tank coordinates. */
-function doTankAction(p: { x: number; y: number }): void {
+function tankPressAction(p: { x: number; y: number }): void {
   if (isFeedZone(p.x, p.y, waterline)) {
     const pellet = sim.dropFood(p.x);
     if (pellet) {
@@ -1191,7 +1191,7 @@ function onTankDown(e: PointerEvent): void {
     }, LONG_PRESS_MS);
     return;
   }
-  doTankAction(p);
+  tankPressAction(p);
 }
 
 // Touch gesture tracking: movement beyond the tolerance cancels the
@@ -1217,7 +1217,7 @@ window.addEventListener("pointerup", (e) => {
   // A tap acts at the press point (where the finger landed), not the
   // lift point — they can differ by the movement tolerance.
   if (r.decision === "tap" && !paused && !arranging && !alertOpen())
-    doTankAction(start);
+    tankPressAction(start);
 });
 window.addEventListener("pointercancel", (e) => {
   if (e.pointerId === touchPointerId) clearTouchGesture();
@@ -1269,7 +1269,7 @@ window.addEventListener("pointerup", (e) => {
   // A tap acts at the press point (where the finger landed, not the
   // lift point); a long press already read, a drifted press did nothing.
   if (!press.fired && !paused && !arranging && !alertOpen())
-    doTankAction({ x: press.x, y: press.y });
+    tankPressAction({ x: press.x, y: press.y });
 });
 window.addEventListener("pointercancel", (e) => {
   if (thermoPress?.pointerId === e.pointerId) clearThermoPress();

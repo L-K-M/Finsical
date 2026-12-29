@@ -9,7 +9,6 @@ import { curesFor, deriveStats, deriveWater, hungerLabel,
 import { DAY_TICKS, Sim } from "../core/sim.js";
 import { hourLabel } from "../core/light.js";
 import { HUNGER_SEEK, QUALITY_SEEK } from "../core/tuning.js";
-import { MEDICINES } from "../core/aquarium/disease.js";
 import type { StatsInput } from "./statsmodel.js";
 
 const base = {

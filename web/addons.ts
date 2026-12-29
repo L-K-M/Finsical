@@ -121,7 +121,7 @@ async function takeInFiles(dropped: Iterable<File>): Promise<void> {
           continue;
         }
       }
-      if (file.size > MAX_DROP_BYTES) { // a single file past the cap
+      if (file.size > 32 * 1024 * 1024) { // a single file past the cap (MAX_DROP_BYTES)
         console.warn("drop skip (too large):", file.name);
         continue;
       }
