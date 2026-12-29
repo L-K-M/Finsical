@@ -1,15 +1,5 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { browserGeometry, chooseStartSection, DECOR_COPIES_MAX,
-         decorCopyRoom, decorRefusal, fetchInnerBlobs, fragDecode,
-         fragEncode, importAddon, installProblem, isArchiveUrl, listAddons,
-         loadProblem, readBody, transientFailure, isListed, orphanedSounds,
-         decorCopyRoom, decorRefusal, fragDecode,
-         fragEncode, importAddon, installCancelReason, installProblem,
-         isArchiveUrl, listAddons,
-         loadProblem, transientFailure, isListed, orphanedSounds,
-         qualifySoundItemName, recordAddon, rememberSection, isSavedAddon,
-         usablePacks,
-         usableProblem }
+import { browserGeometry, chooseStartSection, DECOR_COPIES_MAX, decorCopyRoom, decorRefusal, fetchInnerBlobs, fragDecode, fragEncode, importAddon, installProblem, isArchiveUrl, listAddons, loadProblem, readBody, transientFailure, isListed, orphanedSounds, installCancelReason, qualifySoundItemName, recordAddon, rememberSection, isSavedAddon, usablePacks, usableProblem }
   from "./import.js";
 import type { Importable, PackResult } from "./import.js";
 import type { IndexedImage, SpriteSheet } from "../core/data/azpack.js";
