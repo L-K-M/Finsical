@@ -79,7 +79,9 @@ export function zipEntries(d: Uint8Array): ZipEntry[] {
   return out;
 }
 
-const MAX_ENTRY = 1 << 27; // 128MB — remote input, cap inflate expansion
+/** Per-entry cap on inflate expansion — remote input. Exported so
+ * import.ts can combine it with its own archive-wide budget. */
+export const MAX_ENTRY = 1 << 27; // 128MB
 
 /** Extract one entry. maxBytes caps decompressed size of deflated
  * entries; stored entries are inherently bounded by the archive size. */
