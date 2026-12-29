@@ -30,6 +30,13 @@ describe("alert keyboard listeners", () => {
     expect(src).toMatch(/dialogKeys\.set/);
   });
 
+  it("ignores key events whose target is not an Element", () => {
+    // A synthetic keydown dispatched on document while an alert is open
+    // used to throw on t.closest; only element targets can be inputs,
+    // buttons or menus.
+    expect(flat).toMatch(/e\.target; if \(t instanceof Element && /);
+  });
+
   it("binds the listener when the first alert opens, once, not at import", () => {
     // The one registration sits inside ensureKeysBound, behind a
     // once-only guard…
