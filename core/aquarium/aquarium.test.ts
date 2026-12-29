@@ -111,6 +111,8 @@ describe("equipment", () => {
     expect(removed(50)).toBeCloseTo(50 * k, 3);
     expect(removed(75) / 25).toBeCloseTo(k, 3);
     expect(removed(99)).toBeCloseTo(k, 3);
+  });
+
   it("clogs the filter as it removes ammonia", () => {
     const a = new Aquarium(makeRng(1));
     a.filter.dirt = 40;
