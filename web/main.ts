@@ -17,7 +17,7 @@ import { hasMacPictures } from "../core/data/macpics.js";
 import { isPict } from "../core/data/pict.js";
 import { BACKDROP_MIN, PHOTO_MAX_BYTES, PHOTO_MAX_PIXELS,
          decodeDroppedPack, isPhoto, isRefusedPicture } from "./drop.js";
-import { coverCropRgba, photoToIndexed } from "./photo.js";
+import { coverCropRgba, photoDimensions, photoToIndexed } from "./photo.js";
 import { decorFrame, decorPhase, decorPhaseFrac, keyToZero }
   from "../core/data/decor.js";
 import { decorDepth, drawOrder } from "../core/depth.js";
@@ -1524,6 +1524,17 @@ async function handlePhotoDrop(name: string, file: File): Promise<string> {
   if (file.size > PHOTO_MAX_BYTES)
     return `Finsical can't use ${name}: the file is over 30 MB.`;
 
+  // Pixel gate from the header, before createImageBitmap unpacks
+  // the whole image. A small file can claim huge dimensions; reading
+  // them from the header first avoids the memory spike. A header too
+  // damaged to read falls through to the decoder, which refuses it.
+  try {
+    const head = new Uint8Array(await file.slice(0, 64 * 1024).arrayBuffer());
+    const dims = photoDimensions(head);
+    if (dims && dims.w * dims.h > PHOTO_MAX_PIXELS)
+      return `Finsical can't use ${name}: the picture is over 40 megapixels.`;
+  } catch { /* fall through to the decoder */ }
+
   let bitmap: ImageBitmap;
   try {
     // imageOrientation: "from-image" applies EXIF rotation automatically.
@@ -1532,6 +1543,7 @@ async function handlePhotoDrop(name: string, file: File): Promise<string> {
     return `Finsical can't read ${name}: the picture is broken.`;
   }
 
+  // Safety net: the header may lie about its dimensions.
   const { width: bw, height: bh } = bitmap;
   if (bw * bh > PHOTO_MAX_PIXELS) {
     bitmap.close();

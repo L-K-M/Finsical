@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAC_PALETTE, photoToIndexed, coverCropRgba } from "./photo.js";
+import { MAC_PALETTE, photoDimensions, photoToIndexed, coverCropRgba } from "./photo.js";
 
 /** Build an RGBA buffer from a per-pixel function. */
 function rgba(w: number, h: number,
@@ -203,5 +203,185 @@ describe("coverCropRgba", () => {
     const out = coverCropRgba(src, 1, 1, 1, 1);
     expect(out.length).toBe(4);
     expect(out[0]).toBe(42);
+  });
+});
+
+// ---- photoDimensions: header parsing before decode ------------------------
+
+/** Build a minimal PNG header with the given dimensions. */
+function pngHeader(w: number, h: number): Uint8Array {
+  const out = new Uint8Array(33);
+  out.set([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], 0);
+  const v = new DataView(out.buffer);
+  v.setUint32(8, 13, false); // IHDR length
+  out.set([0x49, 0x48, 0x44, 0x52], 12); // "IHDR"
+  v.setUint32(16, w, false);
+  v.setUint32(20, h, false);
+  out[24] = 8; // bit depth
+  out[25] = 2; // colour type RGB
+  return out;
+}
+
+/** Build a minimal GIF header with the given dimensions. */
+function gifHeader(w: number, h: number): Uint8Array {
+  const out = new Uint8Array(13);
+  out.set([0x47, 0x49, 0x46, 0x38, 0x39, 0x61], 0); // "GIF89a"
+  const v = new DataView(out.buffer);
+  v.setUint16(6, w, true);
+  v.setUint16(8, h, true);
+  return out;
+}
+
+/** Build a minimal JPEG with SOI, optional APP0, and a SOF segment. */
+function jpegHeader(w: number, h: number, sofMarker = 0xC0,
+                    app0 = true): Uint8Array {
+  const parts: number[] = [0xFF, 0xD8]; // SOI
+  if (app0) {
+    // APP0 (JFIF): FF E0 <len:2> "JFIF\0" ...
+    parts.push(0xFF, 0xE0, 0x00, 0x10);
+    parts.push(...new Array(14).fill(0));
+  }
+  // SOF: FF <marker> <len:2> <precision:1> <height:2> <width:2> <comps:1>
+  parts.push(0xFF, sofMarker, 0x00, 0x11, 0x08);
+  const v = new DataView(new ArrayBuffer(4));
+  v.setUint16(0, h, false);
+  v.setUint16(2, w, false);
+  parts.push(v.getUint8(0), v.getUint8(1), v.getUint8(2), v.getUint8(3));
+  parts.push(0x03); // 3 components
+  parts.push(...new Array(9).fill(0)); // component specs
+  return new Uint8Array(parts);
+}
+
+describe("photoDimensions", () => {
+  it("reads PNG dimensions from IHDR", () => {
+    expect(photoDimensions(pngHeader(1920, 1080)))
+      .toEqual({ w: 1920, h: 1080 });
+    expect(photoDimensions(pngHeader(1, 1))).toEqual({ w: 1, h: 1 });
+    expect(photoDimensions(pngHeader(65535, 65535)))
+      .toEqual({ w: 65535, h: 65535 });
+  });
+
+  it("reads GIF dimensions from the logical screen descriptor", () => {
+    expect(photoDimensions(gifHeader(320, 200)))
+      .toEqual({ w: 320, h: 200 });
+    expect(photoDimensions(gifHeader(1, 1))).toEqual({ w: 1, h: 1 });
+  });
+
+  it("reads JPEG dimensions from SOF0 (baseline)", () => {
+    expect(photoDimensions(jpegHeader(4000, 3000, 0xC0)))
+      .toEqual({ w: 4000, h: 3000 });
+  });
+
+  it("reads JPEG dimensions from SOF2 (progressive)", () => {
+    expect(photoDimensions(jpegHeader(800, 600, 0xC2)))
+      .toEqual({ w: 800, h: 600 });
+  });
+
+  it("reads JPEG dimensions when APP0 is absent", () => {
+    expect(photoDimensions(jpegHeader(100, 50, 0xC0, false)))
+      .toEqual({ w: 100, h: 50 });
+  });
+
+  it("skips JPEG APP segments before SOF", () => {
+    // SOI + APP0 + APP1 (EXIF) + SOF0
+    const parts: number[] = [0xFF, 0xD8];
+    parts.push(0xFF, 0xE0, 0x00, 0x10); // APP0
+    parts.push(...new Array(14).fill(0));
+    parts.push(0xFF, 0xE1, 0x00, 0x20); // APP1 (EXIF)
+    parts.push(...new Array(30).fill(0));
+    parts.push(0xFF, 0xC0, 0x00, 0x11, 0x08); // SOF0
+    const v = new DataView(new ArrayBuffer(4));
+    v.setUint16(0, 600, false); v.setUint16(2, 800, false);
+    parts.push(v.getUint8(0), v.getUint8(1), v.getUint8(2), v.getUint8(3));
+    parts.push(0x03);
+    parts.push(...new Array(9).fill(0));
+    expect(photoDimensions(new Uint8Array(parts)))
+      .toEqual({ w: 800, h: 600 });
+  });
+
+  it("returns null for unknown formats", () => {
+    expect(photoDimensions(new Uint8Array([0x42, 0x4D, 0x00, 0x00])))
+      .toBeNull(); // BMP
+    expect(photoDimensions(new Uint8Array([0x00, 0x00, 0x01, 0x00])))
+      .toBeNull();
+    expect(photoDimensions(new Uint8Array([]))).toBeNull();
+    expect(photoDimensions(new Uint8Array([0xFF]))).toBeNull();
+  });
+
+  it("returns null for a truncated PNG header", () => {
+    const full = pngHeader(100, 100);
+    expect(photoDimensions(full.slice(0, 20))).toBeNull(); // no height
+    expect(photoDimensions(full.slice(0, 16))).toBeNull(); // no width
+    expect(photoDimensions(full.slice(0, 8))).toBeNull(); // sig only
+  });
+
+  it("returns null for a truncated GIF header", () => {
+    const full = gifHeader(100, 100);
+    expect(photoDimensions(full.slice(0, 8))).toBeNull(); // no height
+    expect(photoDimensions(full.slice(0, 6))).toBeNull(); // no width
+  });
+
+  it("returns null for a truncated JPEG (no SOF)", () => {
+    expect(photoDimensions(new Uint8Array([0xFF, 0xD8, 0xFF]))).toBeNull();
+    expect(photoDimensions(new Uint8Array([0xFF, 0xD8]))).toBeNull();
+  });
+
+  it("returns null for a PNG with a non-IHDR first chunk", () => {
+    const out = new Uint8Array(33);
+    out.set([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], 0);
+    out.set([0x49, 0x44, 0x41, 0x54], 12); // "IDAT" instead of "IHDR"
+    expect(photoDimensions(out)).toBeNull();
+  });
+
+  it("returns null for zero dimensions", () => {
+    expect(photoDimensions(pngHeader(0, 100))).toBeNull();
+    expect(photoDimensions(pngHeader(100, 0))).toBeNull();
+    expect(photoDimensions(gifHeader(0, 100))).toBeNull();
+  });
+
+  it("returns null for a JPEG with a damaged segment length", () => {
+    // SOI + segment claiming length 0 (invalid, minimum is 2)
+    const parts = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x00];
+    expect(photoDimensions(new Uint8Array(parts))).toBeNull();
+  });
+
+  it("returns null for a JPEG whose segment overruns the file", () => {
+    // SOI + APP0 claiming 1000 bytes but file is only 10 bytes
+    const parts = [0xFF, 0xD8, 0xFF, 0xE0, 0x03, 0xE8, 0x00, 0x00];
+    expect(photoDimensions(new Uint8Array(parts))).toBeNull();
+  });
+
+  it("returns null for a JPEG with no marker at the expected offset", () => {
+    // SOI then garbage instead of FF
+    const parts = [0xFF, 0xD8, 0x00, 0x00, 0x00, 0x00];
+    expect(photoDimensions(new Uint8Array(parts))).toBeNull();
+  });
+
+  it("bounds the JPEG segment walk (no infinite loop)", () => {
+    // A file of all FF bytes: every offset looks like a marker.
+    // The walk must terminate within the segment bound.
+    const evil = new Uint8Array(4096).fill(0xFF);
+    evil[0] = 0xFF; evil[1] = 0xD8; // SOI
+    // This should return null (no valid SOF found) without hanging.
+    expect(photoDimensions(evil)).toBeNull();
+  });
+
+  it("detects a lying header: claims small, decodes huge", () => {
+    // The header says 100x100 but the actual image is 10000x10000.
+    // photoDimensions reads the header; the post-decode check in
+    // handlePhotoDrop catches the lie. This test verifies the header
+    // reader returns what the header claims (not the truth).
+    const dims = photoDimensions(pngHeader(100, 100));
+    expect(dims).toEqual({ w: 100, h: 100 });
+    // 100*100 = 10000 <= 40MP, so the pre-decode check passes.
+    // The post-decode check (bw*bh > PHOTO_MAX_PIXELS) catches it.
+    expect(dims!.w * dims!.h).toBeLessThanOrEqual(40_000_000);
+  });
+
+  it("detects an over-limit header before decode", () => {
+    // A small file claiming 8000x8000 = 64MP > 40MP limit.
+    const dims = photoDimensions(pngHeader(8000, 8000));
+    expect(dims).toEqual({ w: 8000, h: 8000 });
+    expect(dims!.w * dims!.h).toBeGreaterThan(40_000_000);
   });
 });

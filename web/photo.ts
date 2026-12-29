@@ -19,6 +19,98 @@
  */
 import type { IndexedImage } from "../core/data/azpack.js";
 
+/**
+ * Read the pixel dimensions from an image file's header without
+ * decoding the image data. Returns null when the format is unknown
+ * or the header is too damaged to read safely — damaged files are
+ * refused, not guessed.
+ *
+ * PNG: the IHDR chunk sits at a fixed offset (width at 16, height
+ * at 20, both big-endian uint32).
+ * GIF: the logical screen descriptor holds width and height at
+ * bytes 6..10, little-endian uint16.
+ * JPEG: walks segments from SOI to the first SOF marker. The walk
+ * is bounded so a damaged file cannot loop or read out of bounds.
+ *
+ * The caller uses this to refuse an over-limit picture before
+ * createImageBitmap unpacks it; a second check after decoding
+ * catches a header that lies about its dimensions.
+ */
+export function photoDimensions(
+    data: Uint8Array): { w: number; h: number } | null {
+  if (data.length < 4) return null;
+
+  // PNG: 8-byte signature, then IHDR length (4), "IHDR" (4),
+  // width (4 BE), height (4 BE). Need at least 24 bytes.
+  if (data.length >= 24 &&
+      data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4E &&
+      data[3] === 0x47 && data[4] === 0x0D && data[5] === 0x0A &&
+      data[6] === 0x1A && data[7] === 0x0A) {
+    // Verify the first chunk is IHDR.
+    if (data[12] !== 0x49 || data[13] !== 0x48 ||
+        data[14] !== 0x44 || data[15] !== 0x52) return null;
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const w = view.getUint32(16, false);
+    const h = view.getUint32(20, false);
+    if (w === 0 || h === 0) return null;
+    return { w, h };
+  }
+
+  // GIF: "GIF8" then width (2 LE) at 6, height (2 LE) at 8.
+  // Need at least 10 bytes.
+  if (data.length >= 10 &&
+      data[0] === 0x47 && data[1] === 0x49 && data[2] === 0x46 &&
+      data[3] === 0x38) {
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const w = view.getUint16(6, true);
+    const h = view.getUint16(8, true);
+    if (w === 0 || h === 0) return null;
+    return { w, h };
+  }
+
+  // JPEG: FF D8 (SOI), then segments. Each segment is
+  // FF <marker> <length:2 BE> <data:length-2>. SOF markers carry
+  // the dimensions. Walk with a bound so damage cannot loop.
+  if (data.length >= 4 &&
+      data[0] === 0xFF && data[1] === 0xD8 && data[2] === 0xFF) {
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    let offset = 2;
+    // Bound: no valid JPEG has more segments than bytes/4.
+    const maxSegments = Math.min(1024, Math.floor(data.length / 4));
+    for (let seg = 0; seg < maxSegments; seg++) {
+      if (offset + 4 > data.length) return null; // truncated
+      if (data[offset] !== 0xFF) return null; // damaged: expected marker
+      const marker = data[offset + 1]!;
+      // Standalone markers (no length): SOI, EOI, RST0-7, TEM.
+      if (marker === 0xD8 || marker === 0xD9 ||
+          (marker >= 0xD0 && marker <= 0xD7) || marker === 0x01) {
+        offset += 2;
+        continue;
+      }
+      if (offset + 4 > data.length) return null;
+      const segLen = view.getUint16(offset + 2, false);
+      if (segLen < 2) return null; // damaged: length too small
+      // SOF markers: C0-C3, C5-C7, C9-CB, CD-CF (not C4, C8, CC).
+      const isSof = (marker >= 0xC0 && marker <= 0xCF) &&
+        marker !== 0xC4 && marker !== 0xC8 && marker !== 0xCC;
+      if (isSof) {
+        // SOF: <len:2> <precision:1> <height:2 BE> <width:2 BE>
+        if (offset + 9 > data.length) return null; // truncated SOF
+        const h = view.getUint16(offset + 5, false);
+        const w = view.getUint16(offset + 7, false);
+        if (w === 0 || h === 0) return null;
+        return { w, h };
+      }
+      // Skip this segment's data.
+      offset += 2 + segLen;
+      if (offset > data.length) return null; // segment overruns file
+    }
+    return null; // no SOF found within bound
+  }
+
+  return null;
+}
+
 /** The 6-step channel values of the Mac's colour cube. */
 const CUBE = [0, 51, 102, 153, 204, 255];
 
