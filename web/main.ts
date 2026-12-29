@@ -803,7 +803,7 @@ tankFile.addEventListener("change", () => {
   tankFile.value = ""; // picking the same file twice must re-fire
   if (!f) return;
   // A view-only copy can't take an import — say so instead of dropping
-  // the picked file on the floor.
+  // the picked file on the floor. Same words as #528's view-only tab.
   if (!tankOwner) {
     showAlert({
       icon: "note",
