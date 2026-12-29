@@ -31,7 +31,8 @@ import { drawRipples, drawSplashes, newSplash, tickRipples,
 import type { Ripple, Splash } from "./fx.js";
 import { sanitizeEffects } from "./effects.js";
 import { pushButton } from "osmium-ui";
-import { alertOpen, setAlertBounds, setAlertSound, showAlert } from "./alert.js";
+import { alertOpen, alertWidth, setAlertBounds, setAlertSound, showAlert }
+  from "./alert.js";
 import { recentTaps, shouldScold } from "./scold.js";
 import { backfillStarterSounds, launchOffer, showWelcome }
   from "./welcome.js";
@@ -82,7 +83,8 @@ import { bootActive, bootPhase, drawBoot, fadeProgress, paradeIcon }
 import { acceptsTankIntent, fishThumbKey, inNativeShell, openBus }
   from "./bus.js";
 import { claimTank } from "./tankclaim.js";
-import { clearUnreadable, installSave, localStore, readRaw, SAVE_KEY,
+import { autosaveLabel, autosaveSummary, clearUnreadable, installSave,
+         localStore, pushAutosave, readAutosaves, readRaw, SAVE_KEY,
          stashUnreadable, writeSave }
   from "./tanksave.js";
 import { docOpen, menuOpen, mountTankMenuBar, openClientWindow }
@@ -546,11 +548,27 @@ function noteSaveFailure(): void {
 function saveTank(): boolean {
   if (suppressSave) return true; // the import flow wrote SAVE_KEY itself
   if (!tankOwner) return false;
-  const ok = writeSave(saveStore, SAVE_KEY, JSON.stringify(tankSnapshot()));
-  if (ok) saveWarned = false;
-  else noteSaveFailure();
+  const json = JSON.stringify(tankSnapshot());
+  const ok = writeSave(saveStore, SAVE_KEY, json);
+  if (ok) {
+    saveWarned = false;
+    autosave(json);
+  } else noteSaveFailure();
   postState(); // panel keeps fresh state even if persistence is off
   return ok;
+}
+
+// ---- autosaves (Tank ▸ Revert to…) --------------------------------------
+// A ring of the last snapshots in localStorage (web/tanksave.ts), pushed
+// at most this often — the snapshot changes with every fish move, so a
+// time throttle keeps the ring a history rather than a blur — and always
+// before a destructive op, which passes force.
+const AUTOSAVE_EVERY_MS = 5 * 60_000;
+let lastAutosaveAt = 0;
+function autosave(json: string, force = false): void {
+  const now = Date.now();
+  if (!force && now - lastAutosaveAt < AUTOSAVE_EVERY_MS) return;
+  if (pushAutosave(saveStore, json, now)) lastAutosaveAt = now;
 }
 // ---- tank files -----------------------------------------------------------
 // A .fins file is the saved-tank JSON — how an aquarium moves between
@@ -629,6 +647,81 @@ tankFile.addEventListener("change", () => {
   });
 });
 function importTank(): void { tankFile.click(); }
+
+/** The autosave ring's entries that still parse as a tank, oldest first.
+ * The buffer is as untrusted as localStorage: a damaged entry is skipped,
+ * never installed. */
+function revertEntries(): { at: number; json: string }[] {
+  const out: { at: number; json: string }[] = [];
+  for (const a of readAutosaves(saveStore)) {
+    try {
+      if (parseTank(JSON.parse(a.json))) out.push(a);
+    } catch { /* damaged entry: skip, don't abort the sheet */ }
+  }
+  return out;
+}
+
+/** Tank ▸ Revert to…: a sheet of the ring's dated autosaves; picking one
+ * throws away everything since it. */
+const REVERT_SHEET_MAX = 10;
+function revertTank(): void {
+  if (!tankOwner) {
+    showAlert({
+      icon: "note",
+      text: "Finsical is already open in another window. This copy is " +
+            "view only — it can't revert.",
+      buttons: [{ title: "OK", default: true, cancel: true }],
+    });
+    return;
+  }
+  const entries = revertEntries();
+  if (!entries.length) {
+    showAlert({
+      icon: "note",
+      text: "There's no autosave to revert to yet — the tank keeps one " +
+            "every few minutes.",
+      buttons: [{ title: "OK", default: true, cancel: true }],
+    });
+    return;
+  }
+  // The alert sits on the machine's screen, which at the smallest
+  // window is too narrow for a long row per button — date-only rows
+  // there.
+  const r = alertScreenEl?.getBoundingClientRect();
+  const alertVw = r && r.width > 0 ? r.width : window.innerWidth;
+  const short = alertWidth(alertVw) < 300;
+  showAlert({
+    icon: "note",
+    text: "Revert the tank to an autosave? Everything since then is " +
+          "thrown away.",
+    buttons: [
+      ...entries.slice(-REVERT_SHEET_MAX).map((e) => ({
+        title: autosaveLabel(e.at, autosaveSummary(e.json), undefined,
+                             short),
+        action: () => revertTo(e),
+      })),
+      { title: "Cancel", cancel: true },
+    ],
+  });
+}
+
+/** Install a picked autosave the way an import installs a .fins file:
+ * the live tank joins the ring first (it stays the next revert point),
+ * then SAVE_KEY takes the autosave and the page reloads into it. */
+function revertTo(e: { at: number; json: string }): void {
+  autosave(JSON.stringify(tankSnapshot()), true);
+  if (!writeSave(saveStore, SAVE_KEY, e.json)) {
+    showAlert({ icon: "caution",
+                text: "The tank couldn't be saved — storage is " +
+                      "unavailable.",
+                buttons: [{ title: "OK", default: true, cancel: true }] });
+    return;
+  }
+  // Reload fires pagehide/visibilitychange, whose saveTank calls would
+  // overwrite the reverted SAVE_KEY with the pre-revert tank.
+  suppressSave = true;
+  location.reload();
+}
 
 window.addEventListener("pagehide", saveTank);
 // WKWebView doesn't reliably deliver pagehide on quit; it does
@@ -2360,6 +2453,8 @@ function removeAddon(url: string,
     postState();
     return;
   }
+  // A removal is the moment a revert earns its keep: snapshot first.
+  if (persist) autosave(JSON.stringify(tankSnapshot()), true);
   for (let i = installedAddons.length - 1; i >= 0; i--)
     if (installedAddons[i]!.url === url) installedAddons.splice(i, 1);
   // Species no remaining installed pack still provides — legacy fish
@@ -2438,6 +2533,8 @@ let tankEpoch = 0;
  * default gradient backdrop returns. */
 function emptyTank(): void {
   tankEpoch++;
+  // Empty Tank is the biggest throw-away there is: autosave first.
+  autosave(JSON.stringify(tankSnapshot()), true);
   // Nothing is left to reconcile: the empty roster is final (saves as
   // v=2), so a relaunch keeps the tank empty.
   rosterComplete = true;
@@ -3329,6 +3426,9 @@ const finsicalBridge = {
   // whether the write landed, so the reply tells the shell the save is
   // on disk (false = full or blocked store).
   save: saveTank,
+  // Tank ▸ Revert to…: opens its autosave sheet over the tank window.
+  // The native menus call this so the item exists there too.
+  revertTank,
 };
 type FinsicalBridge = typeof finsicalBridge;
 declare global {
@@ -3431,6 +3531,7 @@ mountTankMenuBar({
   takePicture,
   exportTank,
   importTank,
+  revertTank,
   toggleCrt: () => setCrt(!crtOn),
   degauss: degaussTube,
   toggleLamp: toggleLights,
@@ -3459,7 +3560,8 @@ mountTankMenuBar({
   state: () => ({ autoFeed, crtUsable: crt?.usable ?? false, crtOn,
                   lampOn: lighting.lamp, muted: soundCfg.muted, paused,
                   zen, scoldOn, hintsOn, bootOn: bootEnabled,
-                  names: namesOn, arrange: arranging }),
+                  names: namesOn, arrange: arranging,
+                  autosaves: readAutosaves(saveStore).length }),
 });
 // The bar may have mounted after the first layout — place the case
 // below it now rather than waiting for a resize.

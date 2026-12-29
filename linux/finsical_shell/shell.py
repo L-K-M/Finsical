@@ -317,6 +317,7 @@ class FinsicalApp(Gtk.Application):
             "water": lambda: self._call_tank("changeWater"),
             "pause": self._toggle_pause,
             "picture": lambda: self._call_tank("takePicture"),
+            "revert": lambda: self._call_tank("revertTank"),
             "larger": lambda: self._step_tank(logic.SizeStep.LARGER),
             "smaller": lambda: self._step_tank(logic.SizeStep.SMALLER),
             "donate": lambda: open_in_browser(logic.DONATE_URL),

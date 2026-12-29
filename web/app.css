@@ -688,4 +688,7 @@ body.zen .nametag, body.zen #audio-hint {
   display: flex; flex-wrap: wrap; justify-content: flex-end;
   align-items: center; gap: 8px 12px;
 }
+/* Buttons keep their full width: a long title (a dated autosave row)
+ * must wrap to its own line, not shrink and clip its nowrap text. */
+.alertbuttons .osm-button { flex-shrink: 0; }
 .alertbuttons:empty { display: none; }

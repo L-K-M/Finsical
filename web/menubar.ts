@@ -107,6 +107,8 @@ export interface TankMenuActions {
   takePicture(): void;
   exportTank(): void;
   importTank(): void;
+  /** Tank ▸ Revert to…: the autosave sheet. */
+  revertTank(): void;
   toggleCrt(): void;
   degauss(): void;
   toggleLamp(): void;
@@ -130,7 +132,7 @@ export interface TankMenuActions {
              lampOn: boolean; muted: boolean; paused: boolean;
              zen: boolean; scoldOn: boolean; hintsOn: boolean;
              bootOn: boolean;
-             names: boolean; arrange: boolean };
+             names: boolean; arrange: boolean; autosaves: number };
 }
 
 /** True while a pull-down menu is open — the tank page's bare-key
@@ -399,6 +401,9 @@ export function mountTankMenuBar(a: TankMenuActions): (() => void) | null {
           { title: "Take a Picture", action: a.takePicture },
           { title: "Export Tank…", action: a.exportTank },
           { title: "Import Tank…", action: a.importTank },
+          // Dimmed (no action) while the autosave ring is empty.
+          { title: "Revert to…",
+            ...(s.autosaves > 0 ? { action: a.revertTank } : {}) },
           { title: "Import Add-ons…", action: a.importAddons },
         ];
       },
