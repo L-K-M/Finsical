@@ -1486,12 +1486,17 @@ function pickBackdrop(images: Iterable<IndexedImage>, src: string,
     if (!isBackdropImage(img, TANK)) continue;
     if (!best || img.w * img.h > best.w * best.h) best = img;
   }
-  // delete-then-set: Map keeps an existing key's insertion position, so
-  // re-picks must reinsert to keep key order == install recency.
-  if (best) { backdropByPack.delete(src);
-              backdropByPack.set(src, fitBackdrop(best)); }
-  if (gravel) { gravelByPack.delete(src);
-                gravelByPack.set(src, fitGravel(gravel)); }
+  // Fit first, then delete-then-set: Map keeps an existing key's
+  // insertion position, so re-picks must reinsert to keep key order ==
+  // install recency. Fitting before deleting means a throwing fit
+  // (corrupt image data) leaves the old entry — and the canvas currently
+  // on screen — in place instead of losing the picture.
+  if (best) { const fitted = fitBackdrop(best);
+              backdropByPack.delete(src);
+              backdropByPack.set(src, fitted); }
+  if (gravel) { const fitted = fitGravel(gravel);
+                gravelByPack.delete(src);
+                gravelByPack.set(src, fitted); }
   // A pack with no qualifying art leaves the current winner in place.
   if (best && showsOnLoad("backdrop", src, live)) {
     backdropCv = backdropByPack.get(src)!; backdropSrc = src;
@@ -1508,8 +1513,9 @@ function pickGravel(images: Iterable<IndexedImage>, src: string,
     if (isGravelImage(img, TANK.width) &&
         (!gravel || img.w > gravel.w)) gravel = img;
   }
-  if (gravel) { gravelByPack.delete(src);
-                gravelByPack.set(src, fitGravel(gravel)); }
+  if (gravel) { const fitted = fitGravel(gravel);
+                gravelByPack.delete(src);
+                gravelByPack.set(src, fitted); }
   if (gravel && showsOnLoad("gravel", src, live)) {
     gravelCv = gravelByPack.get(src)!; gravelSrc = src;
   }
