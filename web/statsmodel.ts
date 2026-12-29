@@ -402,11 +402,13 @@ function advice(st: TankStats, water: number): string[] {
   if (canFeed) {
     if (st.avgHunger !== null && st.avgHunger >= HUNGER_FEED)
       fishProblems.push({ urgency: 4, hint:
-        "Fish are hungry — press F, or click above the " +
-        "waterline to drop food." });
+        "Fish are hungry — press F (or click above the waterline) " +
+        "until they stop begging: one pinch feeds one fish, so feed " +
+        "about two pellets per fish." });
     else if (st.hungriest && st.hungriest.hunger >= HUNGER_STARVING)
       fishProblems.push({ urgency: 3, hint:
-        `${st.hungriest.name} is starving — feed soon.` });
+        `${st.hungriest.name} is starving — feed until it stops ` +
+        "begging, not just once." });
   }
 
   if (st.foodSettled > 0 && canFeed && water < 0.7)

@@ -105,6 +105,25 @@ describe("deriveStats", () => {
     expect(s.advice[0]).toMatch(/hungry/);
   });
 
+  it("feeding hints say how much: one pinch starves (measured in good-owner.txt)", () => {
+    // One press of F drops a single pinch (one pellet per hungry fish,
+    // capped by room) — measured to starve even a lone fish on daily
+    // visits. The hint must say to keep feeding until the fish stop
+    // begging, and roughly how much that is.
+    const s = deriveStats({
+      ...base,
+      fish: [{ hunger: 0.7, state: "seek" }, { hunger: 0.5, state: "drift" }],
+    });
+    expect(s.advice[0]).toMatch(/until they stop begging/);
+    expect(s.advice[0]).toMatch(/two pellets per fish/);
+    const starving = deriveStats({
+      ...base,
+      fish: [{ species: "Betta", hunger: 0.95, state: "drift" },
+             { hunger: 0.1, state: "drift" }],
+    });
+    expect(starving.advice[0]).toMatch(/until it stops begging/);
+  });
+
   it("names a starving fish even when the average is fine", () => {
     const s = deriveStats({
       ...base,
