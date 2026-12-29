@@ -42,7 +42,10 @@ export interface Resident {
 export type AquariumEvent =
   | { kind: "died"; fish: number; cause: number }
   | { kind: "sick"; fish: number; disease: number }
-  | { kind: "recovered"; fish: number; disease: number };
+  | { kind: "recovered"; fish: number; disease: number }
+  /** The scheduled feeder tripped. The view drops the pellets; during
+   * catch-up at most one event fires per chunk, not per missed interval. */
+  | { kind: "feed" };
 
 export interface Heater { watts: number; min: number; max: number; target: number }
 export interface Filter { power: number; dirt: number }
@@ -67,6 +70,11 @@ const CATCH_UP_CHUNK = 360;
 /** Live running visits every routine once per simulated minute; a gap
  * longer than this is replayed in catch-up chunks instead. */
 const LIVE_LIMIT = 60;
+/** The auto-feeder's interval, simulated minutes. Like every routine it
+ * keeps its own clock, so it agrees with hunger at any speed and across
+ * catch-up — the view used to schedule it on swim ticks, which starved
+ * fish at high speeds and kept feeding a frozen tank. */
+export const FEED_INTERVAL_MIN = 45;
 export const MAX_SPEED = 100;
 
 const clamp = (v: number, lo: number, hi: number): number =>
@@ -95,7 +103,7 @@ export class Aquarium {
 
   private rand: () => number;
   private carry = 0;
-  private clocks = { filter: 0, food: 0, waste: 0 };
+  private clocks = { filter: 0, food: 0, waste: 0, feeder: 0 };
 
   constructor(rand: () => number, water?: Water) {
     this.rand = rand;
@@ -150,6 +158,17 @@ export class Aquarium {
     for (const d of [...this.doses]) {
       d.clock += m;
       if (this.stepDose(d, fish, catchUp) === "applied") d.clock = 0;
+    }
+    this.clocks.feeder += m;
+    if (this.clocks.feeder >= FEED_INTERVAL_MIN) {
+      if (catchUp)
+        // A long absence crosses many intervals; one trip per catch-up
+        // chunk keeps the supply coming without a burst of pinches.
+        this.clocks.feeder %= FEED_INTERVAL_MIN;
+      else
+        // Live visits are one minute, so the clock crosses by one.
+        this.clocks.feeder -= FEED_INTERVAL_MIN;
+      this.events.push({ kind: "feed" });
     }
   }
 
@@ -453,7 +472,7 @@ export class Aquarium {
     a.setSpeed(num(o.speed, 0, MAX_SPEED, 1));
     a.minutes = num(o.minutes, 0, Number.MAX_SAFE_INTEGER, 0);
     const c = (o.clocks ?? {}) as Partial<Record<string, unknown>>;
-    for (const k of ["filter", "food", "waste"] as const)
+    for (const k of ["filter", "food", "waste", "feeder"] as const)
       a.clocks[k] = num(c[k], 0, 1e6, 0);
     if (Array.isArray(o.doses))
       for (const d of o.doses as unknown[]) {
@@ -477,5 +496,5 @@ export interface SavedAquarium {
   doses: Dose[];
   speed: number;
   minutes: number;
-  clocks: { filter: number; food: number; waste: number };
+  clocks: { filter: number; food: number; waste: number; feeder: number };
 }

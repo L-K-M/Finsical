@@ -16,8 +16,10 @@ export function causeName(i: number): string {
   return CAUSES[i] || "Unknown";
 }
 
-/** One line per event, naming the fish. */
-export function eventText(e: AquariumEvent, fish: string): string {
+/** One line per event, naming the fish. The feeder's "feed" event carries
+ * no notice — the view answers it with pellets, not a dialog. */
+export function eventText(e: Exclude<AquariumEvent, { kind: "feed" }>,
+                          fish: string): string {
   switch (e.kind) {
     case "died": return `${fish} has died. Cause: ${causeName(e.cause)}.`;
     case "sick": return `${fish} is sick with ${diseaseName(e.disease)}.`;
