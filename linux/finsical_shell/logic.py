@@ -1306,6 +1306,36 @@ class HangWatch:
 
 
 # ---------------------------------------------------------------------------
+# Quitting
+
+
+def quit_failure(via_timeout: bool, save_error: Optional[str]) -> Optional[str]:
+    """Why the quit sequence failed, or None when it did not: the tank
+    not answering its save before the timeout, or the save itself
+    erroring (a quit that could not save must not look like a clean one
+    to the smoke test)."""
+    if via_timeout:
+        return "the tank did not answer before the quit timeout"
+    if save_error is not None:
+        return f"the tank's save before quitting failed: {save_error}"
+    return None
+
+
+def save_reply_error(value: Any, error: Optional[str]) -> Optional[str]:
+    """The tank's save() reply as a save error, or None when the save
+    landed: a script error, or the page answering exactly false — with
+    #482's save() a tank that could not be written (a full store)
+    answers false instead of throwing, and that must fail the quit's
+    save check too. Any other answer (true, or the undefined of the
+    current saveTank) means the save landed."""
+    if error is not None:
+        return error
+    if value is False:
+        return "the page answered false: the tank was not written"
+    return None
+
+
+# ---------------------------------------------------------------------------
 # The app menu (right-click on any window; accelerators on every window)
 
 

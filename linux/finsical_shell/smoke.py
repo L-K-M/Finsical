@@ -166,13 +166,14 @@ class SmokeTest(Observer):
             self._begin(Step.STATS_ROWS)
             GLib.timeout_add(STATS_POLL_MS, self._poll_stats)
 
-    def quit_finished(self, via_timeout: bool) -> None:
+    def quit_finished(
+        self, via_timeout: bool, save_error: Optional[str] = None
+    ) -> None:
         if self._step is not Step.QUIT:
             return
-        if via_timeout:
-            self._record_failure(
-                "the tank did not answer before the quit timeout"
-            )
+        reason = logic.quit_failure(via_timeout, save_error)
+        if reason is not None:
+            self._record_failure(reason)
             return
         self._end_step()
         self.passed = self.failure is None

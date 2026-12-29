@@ -73,7 +73,9 @@ class Observer:
         dialog)."""
         return False
 
-    def quit_finished(self, via_timeout: bool) -> None:
+    def quit_finished(
+        self, via_timeout: bool, save_error: Optional[str] = None
+    ) -> None:
         pass
 
 
@@ -197,7 +199,9 @@ class FinsicalApp(Gtk.Application):
 
         done = False
 
-        def finish(via_timeout: bool) -> bool:
+        def finish(
+            via_timeout: bool, save_error: Optional[str] = None
+        ) -> bool:
             nonlocal done
             if not done:
                 done = True
@@ -207,8 +211,13 @@ class FinsicalApp(Gtk.Application):
                         " quitting anyway",
                         QUIT_TIMEOUT_MS,
                     )
+                elif save_error is not None:
+                    log.warning(
+                        "the tank could not save before quitting: %s",
+                        save_error,
+                    )
                 self._flush_saves()
-                self._observer.quit_finished(via_timeout)
+                self._observer.quit_finished(via_timeout, save_error)
                 self.quit()
             return GLib.SOURCE_REMOVE
 
@@ -217,11 +226,11 @@ class FinsicalApp(Gtk.Application):
             finish(False)
             return
         def saved(value: Any, error: Optional[GLib.Error]) -> None:
-            warning = logic.save_reply_warning(
-                value, error.message if error is not None else None)
+            message = None if error is None else error.message
+            warning = logic.save_reply_warning(value, message)
             if warning is not None:
                 log.warning("%s", warning)
-            finish(False)
+            finish(False, logic.save_reply_error(value, message))
 
         self.tank.page.evaluate(logic.tank_call_script("save"), saved)
 

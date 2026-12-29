@@ -1611,6 +1611,59 @@ class TestFlatpakManifest(unittest.TestCase):
         finish_args = manifest.split("finish-args:", 1)[1]
         finish_args = finish_args.split("\nmodules:", 1)[0]
         self.assertIn("- --socket=session-bus", finish_args)
+class TestQuitFailure(unittest.TestCase):
+    """The smoke test's quit step must fail when the quit sequence did
+    not save cleanly (logic.quit_failure is the rule smoke.py applies)."""
+
+    def test_a_clean_quit_passes(self):
+        self.assertIsNone(logic.quit_failure(False, None))
+
+    def test_a_timeout_fails(self):
+        self.assertEqual(
+            logic.quit_failure(True, None),
+            "the tank did not answer before the quit timeout",
+        )
+        # The timeout wins even if the late save then errored.
+        self.assertEqual(
+            logic.quit_failure(True, "boom"),
+            "the tank did not answer before the quit timeout",
+        )
+
+    def test_a_failed_save_fails(self):
+        self.assertEqual(
+            logic.quit_failure(False, "window.finsical.save missing"),
+            "the tank's save before quitting failed:"
+            " window.finsical.save missing",
+        )
+
+
+class TestSaveReplyError(unittest.TestCase):
+    """The page's save() reply decides whether the quit saved: with #482
+    save() answers false when the tank could not be written (a full
+    store), and that false must not look like a clean quit."""
+
+    def test_a_false_answer_is_a_failed_save(self):
+        error = logic.save_reply_error(False, None)
+        self.assertIsNotNone(error)
+        self.assertIn("false", error)
+
+    def test_true_and_no_answer_pass(self):
+        self.assertIsNone(logic.save_reply_error(True, None))
+        # origin/main's saveTank returns undefined: still a clean save.
+        self.assertIsNone(logic.save_reply_error(None, None))
+
+    def test_zero_is_not_the_answer_false(self):
+        self.assertIsNone(logic.save_reply_error(0, None))
+
+    def test_a_script_error_wins_over_the_answer(self):
+        self.assertEqual(logic.save_reply_error(False, "boom"), "boom")
+        self.assertEqual(logic.save_reply_error(None, "boom"), "boom")
+
+    def test_a_false_answer_fails_the_quit_step(self):
+        reason = logic.quit_failure(
+            False, logic.save_reply_error(False, None))
+        self.assertIsNotNone(reason)
+        self.assertIn("the tank's save before quitting failed:", reason)
 
 
 if __name__ == "__main__":
