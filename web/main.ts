@@ -81,7 +81,8 @@ import { bootActive, bootPhase, drawBoot, fadeProgress, paradeIcon }
   from "./boot.js";
 import { acceptsTankIntent, fishThumbKey, inNativeShell, openBus }
   from "./bus.js";
-import { applyKeepScreenOn, inAndroidShell, readKeepScreenOn }
+import { applyKeepScreenOn, applyKeepScreenOnToShell, inAndroidShell,
+         readKeepScreenOn }
   from "./keepscreen.js";
 import { claimTank } from "./tankclaim.js";
 import { docOpen, menuOpen, mountTankMenuBar, openClientWindow }
@@ -369,10 +370,13 @@ let waterChangeCfg: WaterChange = (() => {
 // postState() reads it and runs during module eval.
 const LIGHTING_KEY = "finsical:lighting";
 let lighting: Lighting = sanitizeLighting(readJsonPreference(LIGHTING_KEY));
-// Keep screen on (Android): off unless saved on; applied at boot so a
-// relaunched app comes back the way it was left.
+// Keep screen on (Android): off unless saved on. Boot only reads the
+// flag and hands it to the shell — writing at start would kill the page
+// when the store is full or forbidden — so a relaunched app comes back
+// the way it was left without a start-up write. The flag is written only
+// when the owner changes the switch.
 let keepScreenOn = readKeepScreenOn();
-applyKeepScreenOn(keepScreenOn);
+applyKeepScreenOnToShell(keepScreenOn);
 function setKeepScreenOn(on: boolean): void {
   keepScreenOn = on;
   applyKeepScreenOn(on);
