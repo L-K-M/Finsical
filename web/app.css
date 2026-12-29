@@ -285,6 +285,9 @@ body.crt canvas#tank { opacity: 0; }
   position: absolute; left: 14px; right: 14px; top: 12px; bottom: 74px;
   display: flex; flex-direction: column;
   justify-content: flex-start;
+  /* Narrow windows wrap the slider rows (see the media query below);
+     the pane scrolls when the wrapped content outgrows the height. */
+  overflow-y: auto;
 }
 .pfpane[hidden] { display: none; }
 
@@ -349,6 +352,37 @@ body.crt canvas#tank { opacity: 0; }
 /* CRT off: the sliders and preset buttons are disabled and their
    captions dim with them. */
 .pfcrtoff :is(#pftraits, #pfpicture) .pfslider, .pfslider.pfoff { color: #888; }
+
+/* Narrow windows: three 125 px sliders plus two 20 px gaps need 415 px
+   of row width, which overflows below about 520 px of viewport (80 px
+   pane strip + 28 px pane padding + 22 px group padding). Let the rows
+   wrap and the sliders share the width, so every control stays
+   reachable; the pane scrolls (above) when the taller content
+   outgrows the window. The designed 565x518 window is untouched. */
+@media (max-width: 520px) {
+  .pfrow { flex-wrap: wrap; gap: 6px 12px; }
+  .pfslider { flex: 1 1 125px; max-width: 200px; }
+  .pfgroup { padding: 8px 6px 4px; }
+}
+
+/* The pane's scrollbar (only seen when narrow-window wrapping makes
+   the content taller than the pane) in the same Platinum style the
+   document windows use, so it does not read as a modern overlay. */
+.pfpane::-webkit-scrollbar { width: 16px; }
+.pfpane::-webkit-scrollbar-track {
+  background: var(--osm-sprite-scroll-track) 0 0 / 16px 1px repeat-y;
+}
+.pfpane::-webkit-scrollbar-thumb {
+  background: #ccc; border: 1px solid #000; border-radius: 0;
+  box-shadow: inset 1px 1px #fff, inset -1px -1px #888;
+}
+.pfpane::-webkit-scrollbar-button:single-button { width: 16px; height: 16px; }
+.pfpane::-webkit-scrollbar-button:vertical:decrement {
+  background: var(--osm-sprite-scroll-up) 0 0 / 16px 16px no-repeat;
+}
+.pfpane::-webkit-scrollbar-button:vertical:increment {
+  background: var(--osm-sprite-scroll-down) 0 0 / 16px 16px no-repeat;
+}
 
 /* Sound: the volume slider with Mute beside it, as in Monitors & Sound,
    then a group of checkboxes for the tank's own sounds. */
