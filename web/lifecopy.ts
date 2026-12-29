@@ -41,10 +41,25 @@ export interface Condition {
   dead?: number | null;
 }
 
+/** Health below which a living, unsick fish reads as "Weak" — a
+ * warning band before the species' sickness threshold (DEFAULT_CARE
+ * sets that at 25). */
+export const WEAK_HEALTH = 30;
+
+/** True when a living fish is below the weak threshold but not yet
+ * sick or dead — the Overview and the hover tip surface this as a
+ * warning, where conditionLabel alone would say "Healthy". */
+export function isWeak(c: Condition): boolean {
+  return typeof c.dead !== "number" && typeof c.sick !== "number" &&
+    typeof c.health === "number" && Number.isFinite(c.health) &&
+    c.health < WEAK_HEALTH;
+}
+
 /** "Healthy", "Weak", "Sick: White Spot", "Dead: Starvation". */
 export function conditionLabel(c: Condition): string {
   if (typeof c.dead === "number") return `Dead: ${causeName(c.dead)}`;
   if (typeof c.sick === "number") return `Sick: ${diseaseName(c.sick)}`;
-  if (typeof c.health === "number" && c.health < 30) return "Weak";
+  if (typeof c.health === "number" && c.health < WEAK_HEALTH)
+    return "Weak";
   return "Healthy";
 }

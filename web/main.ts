@@ -9,7 +9,7 @@ import { planFrame } from "../core/loop.js";
 import type { SavedAquarium } from "../core/aquarium/aquarium.js";
 import { DEFAULT_CARE, sanitizeCare } from "../core/data/species.js";
 import type { SpeciesCare } from "../core/data/species.js";
-import { conditionLabel, eventText, noticeText } from "./lifecopy.js";
+import { conditionLabel, eventText, isWeak, noticeText } from "./lifecopy.js";
 import { decodeIndexedPng, loadAzpack, SpriteSheet } from "../core/data/azpack.js";
 import { isPack } from "../core/data/fsh.js";
 import { isBmp } from "../core/data/bmp.js";
@@ -845,10 +845,16 @@ const anyOverlayOpen = (): boolean =>
      alertOpen() || bootActive(bootT0) || arranging);
 const fishToName = (p: { x: number; y: number }): Fish | null =>
   anyOverlayOpen() ? null : fishAtPoint(p);
-const fishTipLabel = (f: Fish): string =>
-  fishLabel(f) +
-  (f.life?.dead || f.life?.sick ? ` — ${conditionLabel(conditionOf(f))}`
-    : f.state === "drift" ? "" : ` — ${stateLabel(f.state)}`);
+const fishTipLabel = (f: Fish): string => {
+  const cond = conditionOf(f);
+  if (f.life?.dead || f.life?.sick)
+    return `${fishLabel(f)} — ${conditionLabel(cond)}`;
+  // A weak fish (low health, not yet sick) warns on hover too — the
+  // same isWeak check the Overview's status column uses.
+  if (isWeak(cond)) return `${fishLabel(f)} — Weak`;
+  return fishLabel(f) +
+    (f.state === "drift" ? "" : ` — ${stateLabel(f.state)}`);
+};
 function conditionOf(f: Fish): { health?: number; sick?: number | null;
                                 dead?: number | null } {
   const l = f.life;

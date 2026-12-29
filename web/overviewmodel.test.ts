@@ -214,6 +214,31 @@ describe("sortItems", () => {
     expect(rows[0]!.status).toMatch(/^Dead/);
     expect(rows[1]!.status).toMatch(/^Sick/);
   });
+  it("shows Weak for a low-health fish that is not yet sick", () => {
+    const items = itemsOf({ ...STATE, addons: [], fish: [
+      { id: 1, species: "Guppy", hunger: 0.2, state: "drift", health: 20 },
+    ] });
+    expect(items[0]!.status).toBe("Weak, full");
+  });
+  it("sorts weak fish between sick and healthy", () => {
+    const rows = sortItems(itemsOf({ ...STATE, addons: [], fish: [
+      { id: 1, species: "Alive", hunger: 0.2, state: "drift", health: 80 },
+      { id: 2, species: "Weakling", hunger: 0.2, state: "drift",
+        health: 20 },
+      { id: 3, species: "Sicky", hunger: 0.2, state: "drift", health: 20,
+        sick: 0 },
+      { id: 4, species: "Mort", hunger: 0.2, state: "dead", dead: 1 },
+    ] }), "status");
+    expect(rows.map((i) => i.name))
+      .toEqual(["Mort", "Sicky", "Weakling", "Alive"]);
+    expect(rows[2]!.status).toBe("Weak, full");
+  });
+  it("a weak fish still shows its hunger band", () => {
+    const items = itemsOf({ ...STATE, addons: [], fish: [
+      { id: 1, species: "Guppy", hunger: 0.9, state: "seek", health: 20 },
+    ] });
+    expect(items[0]!.status).toBe("Weak, starving");
+  });
   it("defaults to ascending, as a first click on a column does", () => {
     expect(sortItems(items, "name")).toEqual(sortItems(items, "name", 1));
   });
