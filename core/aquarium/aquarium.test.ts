@@ -591,6 +591,28 @@ describe("time", () => {
     const b = Aquarium.fromJSON({ ...a.toJSON(), dirt: 75 }, makeRng(1));
     expect(b.filter.dirt).toBe(75);
   });
+  it("preserves tank minutes in a save", () => {
+    const a = new Aquarium(makeRng(14));
+    a.minutes = 123;
+    const b = Aquarium.fromJSON(JSON.parse(JSON.stringify(a)), makeRng(1));
+    expect(b.minutes).toBe(123);
+  });
+
+  it("preserves partial equipment clocks in a save", () => {
+    const a = new Aquarium(makeRng(14));
+    a.food = 1;
+    a.waste = 2;
+    a.advanceMinutes(5, []);
+    const b = Aquarium.fromJSON(JSON.parse(JSON.stringify(a)), makeRng(1));
+    expect(b.toJSON().clocks).toEqual({ filter: 5, food: 5, waste: 5 });
+  });
+
+  it("restores uneaten food in a save", () => {
+    const a = new Aquarium(makeRng(14));
+    a.food = 4;
+    const b = Aquarium.fromJSON(JSON.parse(JSON.stringify(a)), makeRng(1));
+    expect(b.food).toBe(4);
+  });
 
   it("keeps a restored frozen tank safe during a long absence", () => {
     const a = new Aquarium(makeRng(14));
