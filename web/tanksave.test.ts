@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { AUTOSAVE_CAP, autosaveDue, autosaveLabel, autosaveSummary,
+import { AUTOSAVE_CAP, AUTOSAVE_KEY, autosaveDue, autosaveLabel, autosaveSummary,
          autosaveWhen, autosavesInTimeOrder, BACKUP_KEY, clearUnreadable,
          installSave, isNewerSave, pushAutosave, readAutosaves, readRaw,
-         SAVE_KEY, SAVE_VERSION, stashUnreadable, UNREADABLE_KEY, writeSave }
+         SAVE_KEY, SAVE_VERSION, stashUnreadable, UNREADABLE_KEY, writeSave,
+         writeSaveGivingUpRing }
   from "./tanksave.js";
 import type { StorageLike } from "./tanksave.js";
 
@@ -24,6 +25,38 @@ function fakeStore(fail = false): { store: StorageLike;
       removeItem: (k) => { data.delete(k); },
     },
     data,
+  };
+}
+
+/** A localStorage-shaped store with a character budget: keys and values
+ * count together, and a write that would exceed the budget throws
+ * QuotaExceededError without changing anything. removeItem always works,
+ * as it does on a full origin. */
+function quotaStore(quota: number): { store: StorageLike;
+                                      data: Map<string, string>;
+                                      usage(): number } {
+  const data = new Map<string, string>();
+  const size = (k: string, v: string) => k.length + v.length;
+  const usage = () => {
+    let n = 0;
+    for (const [k, v] of data) n += size(k, v);
+    return n;
+  };
+  return {
+    store: {
+      getItem: (k) => data.get(k) ?? null,
+      setItem: (k, v) => {
+        const old = data.get(k);
+        const next = usage() - (old === undefined ? 0 : size(k, old)) +
+                     size(k, v);
+        if (next > quota)
+          throw new DOMException("The quota has been exceeded.",
+                                "QuotaExceededError");
+        data.set(k, v);
+      },
+      removeItem: (k) => { data.delete(k); },
+    },
+    data, usage,
   };
 }
 
@@ -141,19 +174,66 @@ describe("autosave ring", () => {
     expect(ring[ring.length - 1]!.at).toBe(1000 + AUTOSAVE_CAP + 4);
   });
 
-  it("reports false and keeps the old ring when the write fails", () => {
-    const { store, data } = fakeStore();
-    data.set("finsical:tank:autosaves",
-             JSON.stringify([{ at: 1, json: tank(1) }]));
-    const failing = fakeStore();
-    failing.store.setItem = () => {
-      throw new DOMException("quota", "QuotaExceededError");
+  it("reports false and keeps the old ring on a blocked store", () => {
+    const oldRing = JSON.stringify([{ at: 1, json: tank(1) }]);
+    const blocked: StorageLike = {
+      getItem: (k) => k === "finsical:tank:autosaves" ? oldRing : null,
+      setItem: () => {
+        throw new DOMException("blocked", "SecurityError");
+      },
+      removeItem: () => {
+        throw new DOMException("blocked", "SecurityError");
+      },
     };
-    failing.data.set("finsical:tank:autosaves",
-                     JSON.stringify([{ at: 1, json: tank(1) }]));
-    expect(pushAutosave(failing.store, tank(2), 2)).toBe(false);
-    expect(readAutosaves(failing.store)).toHaveLength(1);
-    expect(readAutosaves(store)).toHaveLength(1); // untouched
+    expect(pushAutosave(blocked, tank(2), 2)).toBe(false);
+    expect(readAutosaves(blocked)).toHaveLength(1);
+  });
+
+  it("clears a stale ring when even the new snapshot does not fit", () => {
+    const initial = tank(3);
+    // Room for the tank and nothing beside it.
+    const { store } = quotaStore(
+      SAVE_KEY.length + initial.length + AUTOSAVE_KEY.length + 5);
+    expect(writeSave(store, SAVE_KEY, initial)).toBe(true);
+    expect(pushAutosave(store, tank(4), 2)).toBe(false);
+    expect(readAutosaves(store)).toEqual([]);
+  });
+
+  it("writes the tank again after giving up the ring", () => {
+    const initial = tank(3);
+    const ringJson = tank(2);
+    const entrySize = JSON.stringify([{ at: 1, json: ringJson }]).length;
+    const quota = SAVE_KEY.length + initial.length + AUTOSAVE_KEY.length +
+                  entrySize + 50;
+    const { store, usage } = quotaStore(quota);
+    expect(writeSave(store, SAVE_KEY, initial)).toBe(true);
+    expect(pushAutosave(store, ringJson, 1)).toBe(true);
+    // The bigger tank no longer fits beside the ring; the save keeps
+    // its newest ring entry only if it still fits, and the tank lands.
+    const bigger = tank(5);
+    expect(writeSaveGivingUpRing(store, bigger)).toBe(true);
+    expect(readRaw(store, SAVE_KEY)).toBe(bigger);
+    const ring = readAutosaves(store);
+    if (ring.length) expect(ring[ring.length - 1]!.at).toBe(1);
+    expect(usage()).toBeLessThanOrEqual(quota);
+  });
+
+  it("drops the oldest entries to fit a nearly full store", () => {
+    const initial = tank(3);
+    const entrySize = JSON.stringify([{ at: 1, json: initial }]).length;
+    const quota = SAVE_KEY.length + initial.length + AUTOSAVE_KEY.length +
+                  entrySize + 100;
+    const { store, usage } = quotaStore(quota);
+    expect(writeSave(store, SAVE_KEY, initial)).toBe(true);
+    // One ring entry fits; the next pushes must drop the oldest rather
+    // than freeze the ring on the first day.
+    expect(pushAutosave(store, tank(4), 2)).toBe(true);
+    expect(pushAutosave(store, tank(5), 3)).toBe(true);
+    expect(pushAutosave(store, tank(6), 4)).toBe(true);
+    const ring = readAutosaves(store);
+    expect(ring.length).toBeGreaterThan(0);
+    expect(ring[ring.length - 1]!.at).toBe(4);
+    expect(usage()).toBeLessThanOrEqual(quota);
   });
 
   it("reads [] on damaged or malformed rings, keeping the good entries", () => {
@@ -167,6 +247,61 @@ describe("autosave ring", () => {
                              { json: tank(2) }, null, "junk",
                              { at: 2, json: tank(2) }]));
     expect(readAutosaves(store).map((a) => a.at)).toEqual([1, 2]);
+  });
+});
+
+describe("autosave ring in a nearly full store", () => {
+  const journal = Array.from({ length: 50 }, (_, i) => ({
+    date: "2026-12-29 10:00:00",
+    event: "Nemo has recovered from White Spot and is swimming again",
+    fishId: i % 12,
+  }));
+  const snapshot = (fishCount: number, name: string, at: number) =>
+    JSON.stringify({
+      v: 2, tickCount: 5000, waterQuality: 1, addons: [], journal,
+      savedAt: at,
+      fish: Array.from({ length: fishCount }, (_, i) => ({
+        id: i, species: "", name: i === 0 ? name : "Fish" + i,
+        x: 60, y: 60,
+      })),
+    });
+  const runDays = (slack: number) => {
+    const initial = snapshot(12, "D1.0", 1_000_000);
+    const entrySize = JSON.stringify(
+      Array.from({ length: slack }, (_, i) =>
+        ({ at: 1_000_000 + i, json: initial }))).length;
+    const quota = SAVE_KEY.length + initial.length + AUTOSAVE_KEY.length +
+                  entrySize + 100;
+    const { store } = quotaStore(quota);
+    expect(writeSave(store, SAVE_KEY, initial)).toBe(true);
+    let lastAutosaveAt = 0;
+    let at = 1_000_000;
+    let refused = 0, stale = 0;
+    for (let d = 1; d <= 30; d++) {
+      for (let i = 0; i < 8; i++) {
+        at += 5 * 60_000;
+        const json = snapshot(12 + d,
+          "D" + d + "." + i + "x".repeat(d), at);
+        // The same order as main.ts's saveTank + autosave.
+        const ok = writeSaveGivingUpRing(store, json);
+        if (!ok) { refused++; continue; }
+        if (autosaveDue(at, lastAutosaveAt, false, 5 * 60_000)) {
+          if (pushAutosave(store, json, at)) lastAutosaveAt = at;
+        }
+        const ring = readAutosaves(store);
+        if (ring.length && ring[ring.length - 1]!.at !== at) stale++;
+      }
+    }
+    return { refused, stale, ring: readAutosaves(store), at };
+  };
+
+  it("saves every change for 30 days, eight saves a day, one fish more daily", () => {
+    for (const slack of [7, 1]) {
+      const { refused, stale, ring, at } = runDays(slack);
+      expect(refused).toBe(0);
+      expect(stale).toBe(0);
+      if (ring.length) expect(ring[ring.length - 1]!.at).toBe(at);
+    }
   });
 });
 
