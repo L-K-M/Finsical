@@ -46,6 +46,31 @@ export interface DroppedPack {
  * A dropped picture below it would be kept but never shown. */
 export const BACKDROP_MIN = { w: 160, h: 100 } as const;
 
+/** F-42: limits for a dropped photo (PNG/JPEG/GIF) before decoding.
+ *  40 megapixels and 30 MB — beyond either, the decode is refused
+ *  with a plain sentence rather than risking a memory spike. */
+export const PHOTO_MAX_PIXELS = 40_000_000;
+export const PHOTO_MAX_BYTES = 30 * 1024 * 1024;
+
+/** Whether the bytes are a PNG, JPEG or GIF by magic number. The
+ *  head needs at least 8 bytes (PNG signature is 8; JPEG and GIF
+ *  are identified in 4). */
+export function isPhoto(head: Uint8Array): boolean {
+  if (head.length < 4) return false;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (head.length >= 8 &&
+      head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4E &&
+      head[3] === 0x47 && head[4] === 0x0D && head[5] === 0x0A &&
+      head[6] === 0x1A && head[7] === 0x0A) return true;
+  // JPEG: FF D8 FF
+  if (head[0] === 0xFF && head[1] === 0xD8 && head[2] === 0xFF)
+    return true;
+  // GIF: "GIF8" (47 49 46 38)
+  if (head[0] === 0x47 && head[1] === 0x49 && head[2] === 0x46 &&
+      head[3] === 0x38) return true;
+  return false;
+}
+
 /** The section a dropped pack imports as, by extension: the same
  * dispatch a remote install gets from its collection's section. */
 export function dropSection(name: string): PackSection {

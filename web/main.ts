@@ -15,7 +15,9 @@ import { isPack } from "../core/data/fsh.js";
 import { isBmp } from "../core/data/bmp.js";
 import { hasMacPictures } from "../core/data/macpics.js";
 import { isPict } from "../core/data/pict.js";
-import { BACKDROP_MIN, decodeDroppedPack, isRefusedPicture } from "./drop.js";
+import { BACKDROP_MIN, PHOTO_MAX_BYTES, PHOTO_MAX_PIXELS,
+         decodeDroppedPack, isPhoto, isRefusedPicture } from "./drop.js";
+import { coverCropRgba, photoToIndexed } from "./photo.js";
 import { decorFrame, decorPhase, decorPhaseFrac, keyToZero }
   from "../core/data/decor.js";
 import { decorDepth, drawOrder } from "../core/depth.js";
@@ -44,8 +46,8 @@ import { clampDecorCopies, decorCopyRoom, decorRefusal, fetchAddon,
   from "./import.js";
 import { SWAY_AMP, SWAY_BANDS, swayOffset } from "./sway.js";
 import { fileSoundRecords, qualifySoundNames } from "../core/data/snd.js";
-import { isLocalPack, LOCAL_PREFIX, localPacks, packDelete, packPut, sndsGet,
-         sndsMerge, sndsRemove } from "./store.js";
+import { isLocalPack, LOCAL_PREFIX, localPacks, packDelete, packGet, packPut,
+         sndsGet, sndsMerge, sndsRemove } from "./store.js";
 import { coverCrop, decorCanvases, gravelKey, imageCanvas,
          isBackdropImage, isGravelImage,
          previewOf, sizedDecorCanvases, soundIcon, swimCanvas }
@@ -1500,6 +1502,121 @@ function pickBackdrop(images: Iterable<IndexedImage>, src: string,
     gravelCv = gravelByPack.get(src)!; gravelSrc = src;
   }
 }
+
+// ---- F-42: own photo as backdrop -------------------------------------
+// A dropped PNG/JPEG/GIF becomes the tank backdrop: decoded with
+// EXIF orientation respected, cover-cropped to the tank frame, and
+// quantized to the Mac's 256 system colours with a Bayer 8x8 ordered
+// dither (web/photo.ts). The finished indexed picture is stored in
+// IndexedDB beside the packs (one at a time) so it survives a restart.
+// "Use the Old Backdrop" in the Tank menu restores the previous one,
+// once per session.
+
+/** The backdrop state before the last photo drop, for one undo. */
+let oldBackdrop: { cv: HTMLCanvasElement | null; src: string } | null = null;
+
+const PHOTO_STORE_KEY = "local:photo-backdrop";
+
+/** Decode a dropped photo file and set it as the backdrop. Returns a
+ *  user-facing message (success or refusal). */
+async function handlePhotoDrop(name: string, file: File): Promise<string> {
+  // Size gate before decoding: a huge file must not reach the decoder.
+  if (file.size > PHOTO_MAX_BYTES)
+    return `Finsical can't use ${name}: the file is over 30 MB.`;
+
+  let bitmap: ImageBitmap;
+  try {
+    // imageOrientation: "from-image" applies EXIF rotation automatically.
+    bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+  } catch {
+    return `Finsical can't read ${name}: the picture is broken.`;
+  }
+
+  const { width: bw, height: bh } = bitmap;
+  if (bw * bh > PHOTO_MAX_PIXELS) {
+    bitmap.close();
+    return `Finsical can't use ${name}: the picture is over 40 megapixels.`;
+  }
+
+  // Scale to the tank frame via canvas (smooth), then cover-crop and
+  // dither via the pure functions in web/photo.ts.
+  const targetW = TANK.width;
+  const targetH = TANK.height;
+  const canvas = document.createElement("canvas");
+  canvas.width = targetW; canvas.height = targetH;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) { bitmap.close(); return `Finsical can't process ${name}.`; }
+
+  // Draw scaled to cover the target, then extract pixels.
+  const scale = Math.max(targetW / bw, targetH / bh);
+  const dw = Math.round(bw * scale), dh = Math.round(bh * scale);
+  ctx.drawImage(bitmap, Math.round((targetW - dw) / 2),
+                Math.round((targetH - dh) / 2), dw, dh);
+  bitmap.close();
+
+  const imageData = ctx.getImageData(0, 0, targetW, targetH);
+  const indexed = photoToIndexed(new Uint8Array(imageData.data.buffer),
+    targetW, targetH, { linearLight: true });
+
+  // Save the current backdrop for one undo.
+  oldBackdrop = { cv: backdropCv, src: backdropSrc };
+
+  // Set as the backdrop through the existing pickBackdrop path.
+  const src = PHOTO_STORE_KEY;
+  pickBackdrop([indexed], src, true);
+
+  // Store the finished indexed picture for restart persistence.
+  // JSON serialization: palette as nested arrays, idx as a plain array.
+  try {
+    const serialized = JSON.stringify({
+      w: indexed.w, h: indexed.h,
+      palette: indexed.palette,
+      idx: Array.from(indexed.idx),
+    });
+    await packPut(PHOTO_STORE_KEY, new TextEncoder().encode(serialized));
+  } catch (e) {
+    console.warn("photo backdrop storage failed:", e);
+  }
+
+  return `Added ${name} as the backdrop.`;
+}
+
+/** Restore a stored photo backdrop on launch. Called during the
+ *  launch sequence after packs restore. */
+async function restorePhotoBackdrop(): Promise<void> {
+  try {
+    const raw = await packGet(PHOTO_STORE_KEY);
+    if (!raw) return;
+    const data = JSON.parse(new TextDecoder().decode(raw)) as {
+      w: number; h: number;
+      palette: [number, number, number][];
+      idx: number[];
+    };
+    const indexed: IndexedImage = {
+      w: data.w, h: data.h, palette: data.palette,
+      idx: new Uint8Array(data.idx),
+    };
+    pickBackdrop([indexed], PHOTO_STORE_KEY, false);
+    console.info("photo backdrop restored");
+  } catch (e) {
+    console.warn("photo backdrop restore failed:", e);
+  }
+}
+
+/** Undo the last photo backdrop, restoring the previous one. Once per
+ *  session: the undo state is cleared after use. */
+function undoPhotoBackdrop(): boolean {
+  if (!oldBackdrop) return false;
+  backdropCv = oldBackdrop.cv;
+  backdropSrc = oldBackdrop.src;
+  oldBackdrop = null;
+  // Also clear the stored photo so a restart doesn't bring it back.
+  void packDelete(PHOTO_STORE_KEY).catch(() => {});
+  requestPaint();
+  saveTank();
+  return true;
+}
+
 function pickGravel(images: Iterable<IndexedImage>, src: string,
                     live: boolean): void {
   // .grv packs also carry a ~square texture-fill tile — strip-only, never a backdrop
@@ -3435,10 +3552,12 @@ mountTankMenuBar({
     bootEnabled = !bootEnabled;
     savePreference(BOOT_KEY, bootEnabled ? "on" : "off");
   },
+  undoBackdrop: () => { undoPhotoBackdrop(); },
   state: () => ({ autoFeed, crtUsable: crt?.usable ?? false, crtOn,
                   lampOn: lighting.lamp, muted: soundCfg.muted, paused,
                   zen, scoldOn, hintsOn, bootOn: bootEnabled,
-                  names: namesOn, arrange: arranging }),
+                  names: namesOn, arrange: arranging,
+                  hasOldBackdrop: oldBackdrop !== null }),
 });
 // The bar may have mounted after the first layout — place the case
 // below it now rather than waiting for a resize.
@@ -3481,6 +3600,7 @@ void (async () => {
   // rebind saved fish to their species' actual sheet slot and heal
   // pre-spawning rosters that never gained their fish.
   .then(() => importPanel.restore([...installedAddons], stillListed))
+  .then((failed) => restorePhotoBackdrop().then(() => failed))
   .then((failed) => {
     restoreFailed = failed;
     // The user's chosen scenery wins over install-recency — applied
@@ -3743,10 +3863,17 @@ window.addEventListener("drop", (e) => {
     // Pack files and pictures (BMP and PICT files, and resource forks
     // that carry pictures) are collected here and decoded in the pass
     // below. The head covers a PICT file's 512-byte header.
+    // F-42: PNG/JPEG/GIF photos are collected separately for the
+    // photo-backdrop path (web/photo.ts).
     const packFiles: [string, File][] = [];
+    const photoFiles: [string, File][] = [];
     let sndSkipped = 0;
     for (const [name, file] of flat) {
       const head = new Uint8Array(await file.slice(0, 0x210).arrayBuffer());
+      if (isPhoto(head)) {
+        photoFiles.push([name, file]);
+        continue;
+      }
       if (isPack(head) || isBmp(head) || isPict(head)) {
         packFiles.push([name, file]);
         continue;
@@ -3894,6 +4021,18 @@ window.addEventListener("drop", (e) => {
       imported++;
       if (!packName) packName = p.name || name;
       console.info(`${name}: pack imported${stored ? "" : " (session only)"}`);
+    }
+    // F-42: process dropped photos as backdrops. One at a time — the
+    // last photo in the drop wins, matching how same-named packs
+    // replace each other.
+    for (const [name, file] of photoFiles) {
+      if (epoch !== tankEpoch) {
+        console.warn(`drop: ${name}: the tank was emptied while it was read`);
+        continue;
+      }
+      const msg = await handlePhotoDrop(name, file);
+      notes.push(msg);
+      console.info(`photo: ${msg}`);
     }
     if (imported)
       notes.push(imported === 1 ? `Added ${packName}.`

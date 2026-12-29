@@ -5,7 +5,8 @@ import { buildPict, rect } from "../core/data/pict.fixture.js";
 import { buildRsrc, wrapAppledouble, wrapBinhex, wrapMacbinary }
   from "../core/data/resfork.fixture.js";
 const NO_FORK = new Uint8Array(0);
-import { decodeDroppedPack, dropSection, isRefusedPicture, sortClientDrop }
+import { decodeDroppedPack, dropSection, isPhoto, isRefusedPicture,
+         sortClientDrop }
   from "./drop.js";
 import type { DroppedPack } from "./drop.js";
 import { buildBmp8, buildChunkPack, cat, PAL, u16le, u32le }
@@ -352,5 +353,35 @@ describe("sortClientDrop", () => {
     ]);
     expect(got.pictures.map((x) => [...x.pack.images.values()]
       .map((i) => [i.w, i.h]))).toEqual([[[640, 480]]]);
+  });
+});
+
+describe("isPhoto", () => {
+  it("detects PNG by magic bytes", () => {
+    expect(isPhoto(new Uint8Array(
+      [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))).toBe(true);
+  });
+
+  it("detects JPEG by magic bytes", () => {
+    expect(isPhoto(new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0]))).toBe(true);
+  });
+
+  it("detects GIF by magic bytes", () => {
+    expect(isPhoto(new Uint8Array([0x47, 0x49, 0x46, 0x38]))).toBe(true);
+    expect(isPhoto(new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61])))
+      .toBe(true);
+  });
+
+  it("rejects non-photo bytes", () => {
+    expect(isPhoto(new Uint8Array([0x42, 0x4D]))).toBe(false); // BMP
+    expect(isPhoto(new Uint8Array([0x00, 0x00, 0x01, 0x00]))).toBe(false);
+    expect(isPhoto(new Uint8Array([0x89, 0x50, 0x4E, 0x47]))).toBe(false);
+    expect(isPhoto(new Uint8Array([]))).toBe(false);
+    expect(isPhoto(new Uint8Array([0xFF]))).toBe(false);
+  });
+
+  it("rejects a truncated PNG signature", () => {
+    expect(isPhoto(new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D])))
+      .toBe(false);
   });
 });

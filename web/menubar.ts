@@ -123,6 +123,9 @@ export interface TankMenuActions {
   toggleScold(): void;
   toggleHints(): void;
   toggleBoot(): void;
+  /** F-42: restore the backdrop that was showing before the last
+   *  photo drop. No-op when there is nothing to undo. */
+  undoBackdrop(): void;
   /** Live state, read each time a menu opens. Osmium's items have no
    * checkmark, so toggles name the action they would take instead,
    * like System 8's Show Balloons / Hide Balloons. */
@@ -130,7 +133,8 @@ export interface TankMenuActions {
              lampOn: boolean; muted: boolean; paused: boolean;
              zen: boolean; scoldOn: boolean; hintsOn: boolean;
              bootOn: boolean;
-             names: boolean; arrange: boolean };
+             names: boolean; arrange: boolean;
+             hasOldBackdrop: boolean };
 }
 
 /** True while a pull-down menu is open — the tank page's bare-key
@@ -397,6 +401,9 @@ export function mountTankMenuBar(a: TankMenuActions): (() => void) | null {
             action: a.toggleArrange },
           MENU_SEPARATOR,
           { title: "Take a Picture", action: a.takePicture },
+          // F-42: dimmed when no photo backdrop was dropped this session.
+          { title: "Use the Old Backdrop",
+            ...(s.hasOldBackdrop ? { action: a.undoBackdrop } : {}) },
           { title: "Export Tank…", action: a.exportTank },
           { title: "Import Tank…", action: a.importTank },
           { title: "Import Add-ons…", action: a.importAddons },
