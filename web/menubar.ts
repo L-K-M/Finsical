@@ -208,16 +208,24 @@ function showDocWindow(title: string,
 
 /** Drag a document window by its title bar, whole pixels, kept on
  * screen (same clamps as the add-on overlay's drag). */
+/** The menu bar's box height, so windows clear its hit areas on touch
+ * screens (the bar box grows there, app.css) — a no-op while the bar
+ * is the plain 20px strip or absent (native shell, zen). */
+function barBoxH(): number {
+  return document.getElementById("menubar")?.offsetHeight ?? 0;
+}
+
 function dragDoc(win: HTMLElement, e: PointerEvent): void {
   e.preventDefault();
   const r = win.getBoundingClientRect();
   const dx = e.clientX - r.left, dy = e.clientY - r.top;
+  const minTop = Math.max(24, barBoxH() + 4);
   const move = (ev: PointerEvent) => {
     if (ev.pointerId !== e.pointerId) return;
     const x = Math.round(Math.min(window.innerWidth - 40,
       Math.max(40 - r.width, ev.clientX - dx)));
     const y = Math.round(Math.min(window.innerHeight - 20,
-      Math.max(24, ev.clientY - dy)));
+      Math.max(minTop, ev.clientY - dy)));
     win.style.left = `${x}px`;
     win.style.top = `${y}px`;
   };
@@ -236,7 +244,8 @@ function placeDoc(win: HTMLElement): void {
   win.style.left =
     `${Math.max(8, Math.floor((window.innerWidth - w) / 2))}px`;
   win.style.top =
-    `${Math.max(28, Math.floor((window.innerHeight - h) / 2))}px`;
+    `${Math.max(Math.max(28, barBoxH() + 8),
+                Math.floor((window.innerHeight - h) / 2))}px`;
 }
 
 function aboutContent(c: HTMLElement): void {

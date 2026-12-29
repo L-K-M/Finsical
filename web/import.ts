@@ -1209,6 +1209,14 @@ const MINI_W = 38, MINI_H = 28;
 const OVERLAY_W = 560, OVERLAY_H = 400;
 /** Height of the native tank window's drag strip, kept clear. */
 const TOP_CLEAR = 24;
+/** The menu bar's box height on touch screens grows past the strip
+ * (app.css, pointer: coarse); windows must clear the hit areas, not
+ * just the painted strip. A no-op while the bar is the plain 20px
+ * strip or absent (host mode, native shell, zen). */
+function topClear(): number {
+  const barH = document.getElementById("menubar")?.offsetHeight ?? 0;
+  return Math.max(TOP_CLEAR, barH + 4);
+}
 /** Below this viewport width the overlay stacks the details under the
  * list and drops the preview. */
 const NARROW_W = 480;
@@ -1798,7 +1806,7 @@ export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
       const x = Math.round(Math.min(window.innerWidth - 40,
                                     Math.max(40 - r.width, ev.clientX - dx)));
       const y = Math.round(Math.min(window.innerHeight - 20,
-                                    Math.max(TOP_CLEAR, ev.clientY - dy)));
+                                    Math.max(topClear(), ev.clientY - dy)));
       win.style.left = `${x}px`;
       win.style.top = `${y}px`;
     };
@@ -1816,13 +1824,14 @@ export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
   // strip along the top edge.
   function placeOverlay(): void {
     const win = ov!.firstElementChild as HTMLElement;
+    const clear = topClear();
     const w = Math.min(OVERLAY_W, window.innerWidth - 16);
-    const hh = Math.min(OVERLAY_H, window.innerHeight - TOP_CLEAR - 8);
+    const hh = Math.min(OVERLAY_H, window.innerHeight - clear - 8);
     win.style.width = `${w}px`;
     win.style.height = `${hh}px`;
     win.style.left = `${Math.floor((window.innerWidth - w) / 2)}px`;
     win.style.top =
-      `${Math.max(TOP_CLEAR, Math.floor((window.innerHeight - hh) / 2))}px`;
+      `${Math.max(clear, Math.floor((window.innerHeight - hh) / 2))}px`;
   }
 
   function paintThumb(row: Element, th: HTMLCanvasElement): void {
