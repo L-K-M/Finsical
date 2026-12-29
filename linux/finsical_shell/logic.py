@@ -643,6 +643,16 @@ def _umask() -> int:
     return mask
 
 
+def _chmod_best_effort(path: str, mode: int) -> None:
+    """chmod when the file system allows it. The document portal's file
+    system can refuse chmod on the granted file, and a saved file must
+    not be reported as a failed write because of it."""
+    try:
+        os.chmod(path, mode & ~_umask())
+    except OSError:
+        pass
+
+
 def write_file_atomic(path: str, data: bytes, mode: int = 0o600) -> None:
     """Write `data` to `path` through a temporary file in the same
     directory, so readers never see half a file and a failed write
@@ -653,7 +663,7 @@ def write_file_atomic(path: str, data: bytes, mode: int = 0o600) -> None:
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        os.chmod(tmp, mode & ~_umask())
+        _chmod_best_effort(tmp, mode)
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -703,7 +713,7 @@ def _write_file_direct(path: str, data: bytes, mode: int) -> None:
                else "; the previous content could NOT be restored")
         ) from e
     f.close()
-    os.chmod(path, mode & ~_umask())
+    _chmod_best_effort(path, mode)
 
 
 def write_file_atomic_or_direct(

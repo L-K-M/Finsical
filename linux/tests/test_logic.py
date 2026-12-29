@@ -1247,6 +1247,19 @@ class TestTankExport(unittest.TestCase):
         self.assertFalse(st.auto_feed)
         self.assertTrue(st.paused)
 
+    def test_a_failing_chmod_does_not_fail_a_saved_file(self):
+        # The document portal's file system can refuse chmod; the file is
+        # saved and must not be reported as a failed write because of it.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "tank.fins")
+            with mock.patch.object(
+                logic.os, "chmod",
+                side_effect=OSError(1, "Operation not permitted"),
+            ):
+                logic.write_file_atomic_or_direct(path, b"tank", 0o644)
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), b"tank")
+
     def test_export_and_import_are_in_the_menus_and_the_bridge(self):
         actions = [e and e.action for e in logic.APP_MENU]
         self.assertEqual(actions[actions.index("picture") + 1], "export-tank")
