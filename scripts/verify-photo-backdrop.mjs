@@ -580,6 +580,8 @@ try {
       assert.ok(isColor(s.pixel, GREEN), `the tank shows ${s.pixel}`);
       assert.equal(photo(s), "second.png");
       assert.equal(await stored(PHOTO, tank), second);
+      // The sentence is written in the next frame.
+      await waitFor("__probe.dropText() !== ''", tank);
       const text = await evalJs("__probe.dropText()", tank);
       assert.match(text, /couldn't save first\.png .* second\.png stays/);
       await evalJs("window.__failPhotoPut = false", tank);
