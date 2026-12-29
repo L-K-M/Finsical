@@ -259,6 +259,9 @@ interface SavedTank {
   /** Each installed fish pack's care needs, by pack url, so catch-up
    * can run before the packs themselves have restored. */
   care?: Record<string, SpeciesCare>;
+  /** Last live plant area, px². Catch-up runs before asynchronous decor
+   * art has restored; without it the plants miss the whole absence. */
+  plantArea?: number;
   journal?: DiaryEntry[];
 }
 /** The structural check shared by loadTank and tank-file import:
@@ -468,6 +471,12 @@ if (saved) {
   if (Number.isFinite(saved.tickCount))
     sim.tickCount = Math.max(0, Math.trunc(saved.tickCount));
   if (saved.aquarium) sim.restoreAquarium(saved.aquarium);
+  // Decor art restores asynchronously, after the first life catch-up
+  // has already run. Seed the plants' last measured area now; syncCover
+  // replaces it with live geometry as each piece lands or leaves.
+  if (typeof saved.plantArea === "number" &&
+      Number.isFinite(saved.plantArea))
+    sim.plantArea = Math.max(0, saved.plantArea);
 }
 // Species care by pack url: from the save now, from each pack as it
 // (re)installs. Fish without a known pack get the stand-in's needs.
@@ -755,6 +764,7 @@ function tankSnapshot(): SavedTank {
     aquarium: sim.aquarium.toJSON(),
     savedAt: lifeClock,
     care: Object.fromEntries(careByPack),
+    plantArea: sim.plantArea,
     journal: [...journal],
   };
 }
