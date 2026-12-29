@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.DragEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -29,6 +30,11 @@ import java.util.Optional;
  * interactive; touching a panel brings it to the front. A closed panel is
  * destroyed, not hidden: the page's next window.open for that name creates
  * a fresh one.
+ *
+ * <p>The layer is full-screen and above the tank, so every drag in the
+ * window lands here first; a drop outside every panel would be lost instead
+ * of reaching the tank's drop import, so {@link #dispatchDragEvent} routes
+ * such drags to the tank (see {@link #attachTank}).
  */
 // Built in code with its listener, never inflated from a layout, so it has
 // no constructor for the layout tools (ViewConstructor).
@@ -51,10 +57,24 @@ final class PanelLayer extends ViewGroup {
     // (WebView must not be destroyed inside its own callbacks). Not
     // View.post: that never runs once the layer is detached.
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    /** The tank, which receives drags that miss every panel; set once. */
+    private WebView tank;
+    /**
+     * Where a drag that started outside every panel is being routed, or
+     * null for one that started over a panel (stock dispatch then). A
+     * drag is routed by where it started, so moving over a panel mid-drag
+     * does not hand it over.
+     */
+    private WebView dragTarget;
 
     PanelLayer(Context context, Listener listener) {
         super(context);
         this.listener = listener;
+    }
+
+    /** The tank WebView; drags outside all panels are handed to it. */
+    void attachTank(WebView tank) {
+        this.tank = tank;
     }
 
     /** Adds a new window.open child, invisible until {@link #show}. */
@@ -149,10 +169,49 @@ final class PanelLayer extends ViewGroup {
     void destroyAll() {
         List<WebView> views = webViews();
         panels.clear();
+        dragTarget = null;
         removeAllViews();
         for (WebView view : views) {
             view.destroy();
         }
+    }
+
+    /**
+     * Routes a drag by where it started: outside every visible panel the
+     * whole drag goes to the tank (its drop import), over a panel stock
+     * dispatch delivers it to the panel.
+     */
+    @Override
+    public boolean dispatchDragEvent(DragEvent event) {
+        switch (event.getAction()) {
+            case DragEvent.ACTION_DRAG_STARTED:
+                dragTarget = tank != null
+                        && outsideVisiblePanels(event.getX(), event.getY())
+                        ? tank : null;
+                break;
+            case DragEvent.ACTION_DRAG_ENDED:
+                dragTarget = null;
+                break;
+            default:
+                break;
+        }
+        if (dragTarget != null) {
+            return dragTarget.dispatchDragEvent(event);
+        }
+        return super.dispatchDragEvent(event);
+    }
+
+    /** Whether (x, y) is outside every visible panel's bounds. */
+    private boolean outsideVisiblePanels(float x, float y) {
+        List<int[]> rects = new ArrayList<>();
+        for (int i = 0; i < getChildCount(); i++) {
+            View child = getChildAt(i);
+            if (child.getVisibility() == View.VISIBLE) {
+                rects.add(new int[] {child.getLeft(), child.getTop(),
+                                     child.getRight(), child.getBottom()});
+            }
+        }
+        return PanelHitTest.outsideAll(x, y, rects);
     }
 
     private int visibleCount() {

@@ -146,6 +146,8 @@ public final class MainActivity extends Activity {
         client = new ShellClient(new AssetServer(getAssets()));
         panels = new PanelLayer(this, this::syncBackCallback);
         tank = newWebView(Role.TANK);
+        // Drags that miss every panel go to the tank's drop import.
+        panels.attachTank(tank);
         // Before the first load, which is when it appears on the page. The
         // tank only: popups lose interfaces when WebView binds them.
         tank.addJavascriptInterface(new PageBridge(), BlobDownload.INTERFACE_NAME);
