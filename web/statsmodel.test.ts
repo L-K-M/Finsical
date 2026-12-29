@@ -509,6 +509,46 @@ describe("deriveStats", () => {
     expect(hint).toMatch(/treat/i);
     expect(hint).toMatch(/Green Remedy|Methylene Blue/);
   });
+
+  // ---- Oxygen-safety wording (fourth stretch) ----
+
+  it("names Green Remedy first and warns about Methylene Blue's oxygen cost", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }], // White Spot
+      aquarium: { doses: [] },
+    });
+    const hint = s.advice.join(" ");
+    // Green Remedy must come before Methylene Blue.
+    const greenIdx = hint.indexOf("Green Remedy");
+    const methIdx = hint.indexOf("Methylene Blue");
+    expect(greenIdx).toBeGreaterThanOrEqual(0);
+    expect(methIdx).toBeGreaterThan(greenIdx);
+    // Must warn about oxygen cost.
+    expect(hint).toMatch(/uses up oxygen|oxygen/i);
+    expect(hint).toMatch(/filter/i);
+  });
+
+  it("wrong-medicine case: 'Wait about X hours, then use Green Remedy'", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }], // White Spot
+      aquarium: { doses: [{ id: 2500, ml: 120 }] }, // Rust Remedy
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Rust Remedy/);
+    expect(hint).toMatch(/doesn't treat/i);
+    expect(hint).toMatch(/Wait.*then use/i);
+    expect(hint).toMatch(/Green Remedy/);
+  });
+
+  it("Rust Remedy alone (Red Rust) carries no oxygen warning", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 5 }], // Red Rust
+      aquarium: { doses: [] },
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Rust Remedy/);
+    expect(hint).not.toMatch(/uses up oxygen/i);
+  });
 });
 
 describe("labels", () => {

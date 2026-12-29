@@ -121,10 +121,42 @@ export function deriveWater(a: AquariumInput | undefined): WaterStats | null {
   };
 }
 
-/** Medicines that cure a disease, by name. */
+/** O2 cost per ml for each medicine, from core/aquarium/disease.ts.
+ *  Measured: Methylene Blue at the label dose (300ml in 100L) drops O2
+ *  from 7.86 to 0.20 mg/L over 4h with the filter on; with the filter
+ *  off it kills all fish within 4h. Green Remedy's cost is negligible
+ *  (the original patches it from -5 to -0.05). Rust Remedy adds CO2,
+ *  not O2 cost. */
+const MEDICINE_O2_COST: Record<string, number> = {
+  "Green Remedy": 0.05,
+  "Methylene Blue": 4.5,
+  "Rust Remedy": 0,
+};
+
+/** Medicines that cure a disease, by name, safest first (lowest O2
+ *  cost). Green Remedy covers everything Methylene Blue does and more,
+ *  at a hundredth of the oxygen cost — it must be named first. */
 export function curesFor(disease: number): string[] {
   return MEDICINES.filter((m) => m.kind === 1 && (m.cures >> disease & 1))
+    .sort((a, b) => (MEDICINE_O2_COST[a.name] ?? 0) -
+                    (MEDICINE_O2_COST[b.name] ?? 0))
     .map((m) => m.name);
+}
+
+/** Format a cure list with an oxygen-safety warning. When Methylene
+ *  Blue is among the cures, note its oxygen cost — at the label dose
+ *  it can suffocate fish in a tank without filter aeration. */
+function formatCures(cures: string[]): string {
+  if (cures.length === 0) return "no known cure";
+  const safe = cures.filter((c) => (MEDICINE_O2_COST[c] ?? 0) < 1);
+  const costly = cures.filter((c) => (MEDICINE_O2_COST[c] ?? 0) >= 1);
+  if (costly.length === 0) return cures.join(" or ");
+  const safeText = safe.length > 0 ? safe.join(" or ") : null;
+  const costlyText = costly.join(" or ");
+  if (safeText)
+    return `${safeText} (${costlyText} also works but uses up oxygen — ` +
+      "keep the filter running)";
+  return `${costlyText} — uses up oxygen; keep the filter running`;
 }
 
 export function deriveStats(s: StatsInput): TankStats {
@@ -251,16 +283,22 @@ function sickHint(sick: { name: string; disease: number }[],
       // The dissolving medicine treats none of the present diseases.
       const diseaseNames = [...byDisease.keys()]
         .map((d) => diseaseName(d)).join(" or ");
+      // Single disease: just name the cure. Multiple: prefix each with
+      // its disease so the owner knows which medicine is for which fish.
+      const single = byDisease.size === 1;
       const cureParts: string[] = [];
       for (const [disease] of byDisease) {
         const cures = curesFor(disease);
-        cureParts.push(cures.length
-          ? `${diseaseName(disease)}: ${cures.join(" or ")}`
-          : `${diseaseName(disease)}: no known cure`);
+        const formatted = cures.length
+          ? formatCures(cures)
+          : "no known cure";
+        cureParts.push(single
+          ? formatted
+          : `${diseaseName(disease)}: ${formatted}`);
       }
-      return `${who} — ${medNames} is in the water but doesn't treat ` +
-        `${diseaseNames}. ${cureParts.join("; ")}. ` +
-        `Wait ${timeStr} for it to finish first.`;
+      return `${who} — ${medNames} is in the water, but it doesn't treat ` +
+        `${diseaseNames}. Wait ${timeStr}, then use ` +
+        `${cureParts.join("; ")}.`;
     }
 
     // Partial coverage: some diseases covered, some not.
@@ -270,7 +308,7 @@ function sickHint(sick: { name: string; disease: number }[],
     const needed: string[] = [];
     for (const d of uncovered) {
       const cures = curesFor(d);
-      if (cures.length) needed.push(cures.join(" or "));
+      if (cures.length) needed.push(formatCures(cures));
     }
     return `${who} — ${medNames} is working on ${coveredNames} ` +
       `(${timeStr} left). ${uncoveredNames} needs ${needed.join(" or ")}; ` +
@@ -285,13 +323,13 @@ function sickHint(sick: { name: string; disease: number }[],
       : common.filter((c) => cures.includes(c));
   }
   if (common && common.length > 0)
-    return `${who} — treat the tank with ${common.join(" or ")}.`;
+    return `${who} — treat the tank with ${formatCures(common)}.`;
 
   const cureParts: string[] = [];
   for (const [disease] of byDisease) {
     const cures = curesFor(disease);
     cureParts.push(cures.length
-      ? `${diseaseName(disease)}: ${cures.join(" or ")}`
+      ? `${diseaseName(disease)}: ${formatCures(cures)}`
       : `${diseaseName(disease)}: no known cure`);
   }
   return `${who} — ${cureParts.join("; ")}.`;
