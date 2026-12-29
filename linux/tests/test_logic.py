@@ -1377,11 +1377,17 @@ class TestCrashExhaustedPanel(unittest.TestCase):
 
     def test_the_store_key_is_the_page_s_save_key(self):
         """The helper page reads the same localStorage key the tank page
-        saves to (web/main.ts SAVE_KEY)."""
-        main = (LINUX_DIR.parent / "web" / "main.ts").read_text("utf-8")
-        match = re.search(r'SAVE_KEY = "([^"]+)";', main)
-        assert match is not None
-        self.assertEqual(logic.TANK_STORE_KEY, match.group(1))
+        saves to (SAVE_KEY — in web/tanksave.ts on newer trees, in
+        web/main.ts on older ones)."""
+        web = LINUX_DIR.parent / "web"
+        for name in ("tanksave.ts", "main.ts"):
+            match = re.search(
+                r'SAVE_KEY = "([^"]+)"', (web / name).read_text("utf-8")
+            )
+            if match is not None:
+                self.assertEqual(logic.TANK_STORE_KEY, match.group(1))
+                return
+        raise AssertionError("no SAVE_KEY declaration in web/")
 
 
 class TestStoredTankHelper(unittest.TestCase):
