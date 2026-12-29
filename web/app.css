@@ -372,9 +372,6 @@ body.crt canvas#tank { opacity: 0; }
   position: absolute; left: 14px; right: 14px; top: 12px; bottom: 74px;
   display: flex; flex-direction: column;
   justify-content: flex-start;
-  /* Narrow windows wrap the slider rows (see the media query below);
-     the pane scrolls when the wrapped content outgrows the height. */
-  overflow-y: auto;
 }
 .pfpane[hidden] { display: none; }
 
@@ -443,37 +440,6 @@ body.crt canvas#tank { opacity: 0; }
 /* CRT off: the sliders and preset buttons are disabled and their
    captions dim with them. */
 .pfcrtoff :is(#pftraits, #pfpicture) .pfslider, .pfslider.pfoff { color: #888; }
-
-/* Narrow windows: three 125 px sliders plus two 20 px gaps need 415 px
-   of row width, which overflows below about 520 px of viewport (80 px
-   pane strip + 28 px pane padding + 22 px group padding). Let the rows
-   wrap and the sliders share the width, so every control stays
-   reachable; the pane scrolls (above) when the taller content
-   outgrows the window. The designed 565x518 window is untouched. */
-@media (max-width: 520px) {
-  .pfrow { flex-wrap: wrap; gap: 6px 12px; }
-  .pfslider { flex: 1 1 125px; max-width: 200px; }
-  .pfgroup { padding: 8px 6px 4px; }
-}
-
-/* The pane's scrollbar (only seen when narrow-window wrapping makes
-   the content taller than the pane) in the same Platinum style the
-   document windows use, so it does not read as a modern overlay. */
-.pfpane::-webkit-scrollbar { width: 16px; }
-.pfpane::-webkit-scrollbar-track {
-  background: var(--osm-sprite-scroll-track) 0 0 / 16px 1px repeat-y;
-}
-.pfpane::-webkit-scrollbar-thumb {
-  background: #ccc; border: 1px solid #000; border-radius: 0;
-  box-shadow: inset 1px 1px #fff, inset -1px -1px #888;
-}
-.pfpane::-webkit-scrollbar-button:single-button { width: 16px; height: 16px; }
-.pfpane::-webkit-scrollbar-button:vertical:decrement {
-  background: var(--osm-sprite-scroll-up) 0 0 / 16px 16px no-repeat;
-}
-.pfpane::-webkit-scrollbar-button:vertical:increment {
-  background: var(--osm-sprite-scroll-down) 0 0 / 16px 16px no-repeat;
-}
 
 /* Sound: the volume slider with Mute beside it, as in Monitors & Sound,
    then a group of checkboxes for the tank's own sounds. */
@@ -835,3 +801,64 @@ body.zen .nametag, body.zen #audio-hint {
  * must wrap to its own line, not shrink and clip its nowrap text. */
 .alertbuttons .osm-button { flex-shrink: 0; }
 .alertbuttons:empty { display: none; }
+
+/* ---- Small windows (consolidates #519, #524, #574) -------------------
+   Designed at 565x518. Below 565 px wide the three-slider rows
+   (3 x 125 px + 2 x 20 px gaps = 415 px) no longer fit beside the
+   80 px strip, 28 px pane padding, 22 px group padding — and a visible
+   scrollbar takes 16 px more — so rows wrap and sliders share the
+   width. Panes and the pane strip scroll when content outgrows them
+   (short windows, large text); the machine list narrows so the preview
+   well keeps a usable width; checkbox labels wrap instead of clipping.
+   The designed 565x518 window is untouched. */
+.pfpane:not(#pane-machine) { overflow-y: auto; overflow-x: hidden; }
+#pfstrip { overflow-y: auto; }
+@media (max-width: 564px) {
+  .pfrow { flex-wrap: wrap; gap: 6px 12px; }
+  .pfslider { flex: 1 1 125px; max-width: 200px; }
+  .pfgroup { padding: 8px 6px 4px; }
+  .pflrow { flex-wrap: wrap; row-gap: 6px; }
+  .pflctl { display: flex; flex-wrap: wrap; row-gap: 2px; }
+  #pfmachines { width: 140px; }
+  #pfpreview { left: 154px; }
+  #pflamp { margin-left: 0; }
+  #pfpanes .pfpane .osm-checkbox { width: auto; max-width: 100%; }
+}
+/* Platinum scrollbars for the pane and strip scroll areas, as the
+   document windows use, so they do not read as modern overlays. */
+.pfpane::-webkit-scrollbar, #pfstrip::-webkit-scrollbar { width: 16px; }
+.pfpane::-webkit-scrollbar-track, #pfstrip::-webkit-scrollbar-track {
+  background: var(--osm-sprite-scroll-track) 0 0 / 16px 1px repeat-y;
+}
+.pfpane::-webkit-scrollbar-thumb, #pfstrip::-webkit-scrollbar-thumb {
+  background: #ccc; border: 1px solid #000; border-radius: 0;
+  box-shadow: inset 1px 1px #fff, inset -1px -1px #888;
+}
+.pfpane::-webkit-scrollbar-button:single-button,
+#pfstrip::-webkit-scrollbar-button:single-button {
+  width: 16px; height: 16px;
+}
+.pfpane::-webkit-scrollbar-button:vertical:decrement,
+#pfstrip::-webkit-scrollbar-button:vertical:decrement {
+  background: var(--osm-sprite-scroll-up) 0 0 / 16px 16px no-repeat;
+}
+.pfpane::-webkit-scrollbar-button:vertical:increment,
+#pfstrip::-webkit-scrollbar-button:vertical:increment {
+  background: var(--osm-sprite-scroll-down) 0 0 / 16px 16px no-repeat;
+}
+
+/* Strip scrollbar fix: no horizontal scrolling anywhere, and the
+   button column fits beside the strip's own 16 px bar. */
+#pfstrip { overflow-x: hidden; }
+/* The pane-button wrapper fills the strip's content width (80 px,
+   or 64 px when the strip's own bar is present) and centers its
+   contents: the 54 px button keeps its designed size and lands on
+   the designed axis (13 px margins when no bar is present), clear
+   of the bar when there is one. */
+.pfpanebtn { width: 100%; margin: 0 0 18px; text-align: center; }
+/* Captions get the full content width and clip inside it (ellipsis,
+   as the machine list does) so large text never spills sideways
+   into the strip. */
+.pfpanebtn .osm-bevel-caption {
+  width: 100%; overflow: hidden; text-overflow: ellipsis;
+}
