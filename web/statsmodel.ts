@@ -143,20 +143,17 @@ export function curesFor(disease: number): string[] {
     .map((m) => m.name);
 }
 
-/** Format a cure list with an oxygen-safety warning. When Methylene
- *  Blue is among the cures, note its oxygen cost — at the label dose
- *  it can suffocate fish in a tank without filter aeration. */
+/** Format a cure list. When a cheap cure exists, name only the cheap
+ *  ones: Methylene Blue at the label dose costs 13.5 mg/L of oxygen
+ *  per dose at 100 L and has suffocated fish in the good-owner runs,
+ *  so naming it next to Green Remedy makes an obedient owner lose
+ *  fish to the remedy. Only when every cure is costly does the hint
+ *  name them, with the oxygen warning. */
 function formatCures(cures: string[]): string {
   if (cures.length === 0) return "no known cure";
   const safe = cures.filter((c) => (MEDICINE_O2_COST[c] ?? 0) < 1);
-  const costly = cures.filter((c) => (MEDICINE_O2_COST[c] ?? 0) >= 1);
-  if (costly.length === 0) return cures.join(" or ");
-  const safeText = safe.length > 0 ? safe.join(" or ") : null;
-  const costlyText = costly.join(" or ");
-  if (safeText)
-    return `${safeText} (${costlyText} also works but uses up oxygen — ` +
-      "keep the filter running)";
-  return `${costlyText} — uses up oxygen; keep the filter running`;
+  if (safe.length > 0) return safe.join(" or ");
+  return `${cures.join(" or ")} — uses up oxygen; keep the filter running`;
 }
 
 export function deriveStats(s: StatsInput): TankStats {
@@ -348,16 +345,24 @@ function advice(st: TankStats, water: number): string[] {
   // hours, so they must never be hidden by a fish-level hint (#403's
   // deliberate call). When both are true they share ONE sentence and
   // therefore one slot.
-  const hasChlorine = !!w && w.chlorine > 0.1;
+  // Chlorine from a normal water change (20-25% of 1.1 mg/L tap
+  // chlorine = 0.22-0.28 mg/L) gasses off within a day and measured
+  // kills no fish, so below 0.3 mg/L the hint stays silent. Above that
+  // it informs but never advises Chlorine Remover: at the label dose
+  // that remedy adds 1.25 mg/L ammonia and costs 2.5 mg/L oxygen per
+  // dose at 100 L — in the good-owner runs that killed twice-daily
+  // owners' fish, while the chlorine itself killed none.
+  const hasChlorine = !!w && w.chlorine > 0.3;
   const hasLowOxygen = !!w && w.oxygenPct < OXYGEN_WARN_PCT;
   if (hasChlorine && hasLowOxygen)
     waterProblems.push({ urgency: 1, hint:
-      "Chlorine is in the water and oxygen is low — add Chlorine " +
-      "Remover and let the filter aerate the water." });
+      "Chlorine is in the water and oxygen is low — let the filter " +
+      "aerate the water; the chlorine gasses off within a day or two, " +
+      "nothing to do." });
   else if (hasChlorine)
     waterProblems.push({ urgency: 1, hint:
-      "There is chlorine in the water — add Chlorine Remover, " +
-      "or let it gas off over a few days." });
+      "Chlorine is in the water after a big change — it gasses off " +
+      "within a day or two, nothing to do." });
   else if (hasLowOxygen)
     waterProblems.push({ urgency: 1, hint:
       "Oxygen is low: reduce crowding in Tank Overview and " +
@@ -398,17 +403,21 @@ function advice(st: TankStats, water: number): string[] {
   // Feeding hints keep their if/else-if relationship from main: a high
   // average says "fish are hungry"; a single starving fish beneath a
   // fine average says "X is starving". Both stay gated on canFeed —
-  // the sim refuses food in foul water.
+  // the sim refuses food in foul water. Both name the AMOUNT, never
+  // "until they stop begging": begging ends at hunger 0.75, which is
+  // one pellet for a small fish and measured to underfeed, while the
+  // stomach empties in 18 h and three or four pellets a day rot on the
+  // gravel and foul the water (good-owner.txt). Two pellets per fish
+  // a day is the measured sweet spot.
   if (canFeed) {
     if (st.avgHunger !== null && st.avgHunger >= HUNGER_FEED)
       fishProblems.push({ urgency: 4, hint:
         "Fish are hungry — press F (or click above the waterline) " +
-        "until they stop begging: one pinch feeds one fish, so feed " +
-        "about two pellets per fish." });
+        "for about two pellets per fish; more only rots on the gravel." });
     else if (st.hungriest && st.hungriest.hunger >= HUNGER_STARVING)
       fishProblems.push({ urgency: 3, hint:
-        `${st.hungriest.name} is starving — feed until it stops ` +
-        "begging, not just once." });
+        `${st.hungriest.name} is starving — feed now, about two ` +
+        "pellets per fish; uneaten pellets rot on the gravel." });
   }
 
   if (st.foodSettled > 0 && canFeed && water < 0.7)
