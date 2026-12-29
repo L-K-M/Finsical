@@ -567,6 +567,75 @@ class TestGeometry(unittest.TestCase):
         )
 
 
+class TestClientOpenPosition(unittest.TestCase):
+    """Where a client window maps on X11: its saved position only while a
+    patch of at least TANK_GRAB_MIN of it still lands on some work area
+    (a frame saved under a panel or on an unplugged display would restore
+    where nobody can grab it), else beside the tank."""
+
+    # 1920x1080 monitor with a 40 px bottom panel: the work area stops at
+    # y=1040, the monitor rect does not.
+    MONITOR = Rect(0, 0, 1920, 1080)
+    AREA = Rect(0, 0, 1920, 1040)
+    AREAS = [AREA]
+    TANK = Rect(100, 100, 310, 400)
+    SIZE = Size(380, 330)
+
+    _UNSET = object()
+
+    def pos(self, saved, areas=None, tank_area=_UNSET):
+        return logic.client_open_position(
+            saved,
+            self.SIZE,
+            self.AREAS if areas is None else areas,
+            self.TANK,
+            self.AREA if tank_area is self._UNSET else tank_area,
+        )
+
+    def test_saved_position_on_a_work_area_is_restored(self):
+        saved = logic.SavedFrame(380, 330, 600, 200)
+        self.assertEqual(self.pos(saved), (600, 200))
+
+    def test_saved_position_in_the_panel_strip_goes_beside_the_tank(self):
+        # The frame reaches the monitor (y 1000..1330 overlaps 1000..1080)
+        # but only 40 px of it are inside the work area: below the 44 px
+        # grab minimum, and 290 px of the window would sit under the panel.
+        saved = logic.SavedFrame(380, 330, 1500, 1000)
+        self.assertEqual(self.pos(saved), (422, 100))
+
+    def test_a_sliver_of_work_area_goes_beside_the_tank(self):
+        # 20 px wide overlap with the work area: below the 64 px minimum.
+        saved = logic.SavedFrame(380, 330, 1900, 200)
+        self.assertEqual(self.pos(saved), (422, 100))
+
+    def test_exactly_the_grab_minimum_is_restored(self):
+        saved = logic.SavedFrame(380, 330, 1856, 996)
+        self.assertEqual(self.pos(saved), (1856, 996))
+
+    def test_a_display_since_unplugged_goes_beside_the_tank(self):
+        # Saved on a second monitor at x=2000; only the first is attached.
+        saved = logic.SavedFrame(380, 330, 2000, 100)
+        self.assertEqual(self.pos(saved), (422, 100))
+
+    def test_saved_size_without_a_position_goes_beside_the_tank(self):
+        self.assertEqual(self.pos(logic.SavedFrame(380, 330)), (422, 100))
+
+    def test_no_saved_frame_goes_beside_the_tank(self):
+        self.assertEqual(self.pos(None), (422, 100))
+
+    def test_beside_the_tank_flips_left_when_the_right_does_not_fit(self):
+        tank = Rect(1500, 100, 310, 400)
+        self.assertEqual(
+            logic.client_open_position(
+                None, self.SIZE, self.AREAS, tank, self.AREA
+            ),
+            (1108, 100),
+        )
+
+    def test_no_work_area_and_no_saved_position_is_none(self):
+        self.assertIsNone(self.pos(None, tank_area=None))
+
+
 class TestClientWindowState(unittest.TestCase):
     FRAME = Rect(100, 50, 521, 381)
 

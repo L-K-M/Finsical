@@ -465,6 +465,28 @@ def beside_tank(
     return x, y
 
 
+def client_open_position(
+    saved: Optional["SavedFrame"],
+    size: Size,
+    areas: list[Rect],
+    tank: Rect,
+    tank_area: Optional[Rect],
+    gap: int = CLIENT_GAP,
+) -> Optional[tuple[int, int]]:
+    """Where a client window maps (X11): its saved position when a patch
+    of at least TANK_GRAB_MIN of the window still lands on some work area
+    — a frame saved under a panel or on a display since unplugged would
+    otherwise restore where nobody can see or grab it — else beside the
+    tank. None when there is no work area to place it in."""
+    if saved is not None and saved.x is not None and saved.y is not None:
+        frame = Rect(saved.x, saved.y, size.w, size.h)
+        if grabbable_on_any(frame, areas):
+            return (frame.x, frame.y)
+    if tank_area is None:
+        return None
+    return beside_tank(tank, size, tank_area, gap)
+
+
 # ---------------------------------------------------------------------------
 # Client windows (osmium-ui OsmiumWindows.swift)
 
