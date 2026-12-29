@@ -2,6 +2,7 @@ import { answerBook } from "./answers.js";
 import { openBus, TANK_QUIET_MS } from "./bus.js";
 import { qualifySoundNames } from "../core/data/snd.js";
 import { showAlert } from "./alert.js";
+import { swallowContextMenu } from "./contextmenu.js";
 import { BACKDROP_MIN, sortClientDrop } from "./drop.js";
 import { mountImportPanel } from "./import.js";
 import { previewOf } from "./render.js";
@@ -168,10 +169,6 @@ document.addEventListener("visibilitychange", () => {
 });
 // Right-click inside a borderless WebKit window surfaces WebKit's
 // generic menu (Reload etc.) — nothing in it applies to a desk
-// accessory, so swallow it like the tank page does.
-window.addEventListener("contextmenu", (e) => {
-  // Editable fields keep their native Cut/Copy/Paste menu.
-  if ((e.target as HTMLElement).closest(
-      "input, textarea, select, [contenteditable]")) return;
-  e.preventDefault();
-});
+// accessory, so swallow it like the tank page does. Editable fields
+// keep their native Cut/Copy/Paste menu (web/contextmenu.ts).
+window.addEventListener("contextmenu", swallowContextMenu);

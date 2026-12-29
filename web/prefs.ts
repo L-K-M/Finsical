@@ -7,6 +7,7 @@ import type { CrtConfig, CrtLevel, CrtMask, CrtPreset } from "./crt.js";
 import { centerText, hostWindow, installOsmium, mountList, mountPopup,
          pushButton, registerSprites, setEnabled, trackHighlight,
          trackPress } from "osmium-ui";
+import { swallowContextMenu } from "./contextmenu.js";
 import { ICON_PALETTE, ICON_SPRITES } from "./icons.js";
 import { hourLabel, LIGHTING_DEFAULTS, sanitizeLighting }
   from "../core/light.js";
@@ -1165,10 +1166,6 @@ document.addEventListener("visibilitychange", () => {
 });
 // Right-click inside a borderless WebKit window surfaces WebKit's
 // generic menu (Reload etc.) — nothing in it applies to a desk
-// accessory, so swallow it like the tank page does.
-window.addEventListener("contextmenu", (e) => {
-  // Editable fields keep their native Cut/Copy/Paste menu.
-  if ((e.target as HTMLElement).closest(
-      "input, textarea, select, [contenteditable]")) return;
-  e.preventDefault();
-});
+// accessory, so swallow it like the tank page does. Editable fields
+// keep their native Cut/Copy/Paste menu (web/contextmenu.ts).
+window.addEventListener("contextmenu", swallowContextMenu);
