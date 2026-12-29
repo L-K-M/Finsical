@@ -158,8 +158,10 @@ class Recorder(shell.Observer):
     def tank_hung(self) -> None:
         self.events.append(("hung",))
 
-    def quit_finished(self, via_timeout: bool) -> None:
-        self.events.append(("quit_finished", via_timeout))
+    def quit_finished(
+        self, via_timeout: bool, save_error: Any = None
+    ) -> None:
+        self.events.append(("quit_finished", via_timeout, save_error))
 
 
 # What each menu action does, once. A menu action with no entry among
@@ -169,6 +171,7 @@ class Recorder(shell.Observer):
 # run, and what the page answers with.
 TANK_CALLS = {
     "feed": ("feedFish", None),
+    "autofeed": ("toggleAutoFeed", True),
     "water": ("changeWater", None),
     "crt": ("toggleCrt", None),
     "lamp": ("toggleLights", None),
@@ -176,6 +179,9 @@ TANK_CALLS = {
     "mute": ("toggleMute", None),
     "pause": ("togglePause", True),
     "picture": ("takePicture", None),
+    "export-tank": ("exportTank", None),
+    "import-tank": ("importTank", None),
+    "revert": ("revertTank", None),
 }
 CLIENT_WINDOWS = {
     "overview": logic.OVERVIEW.name,
@@ -577,7 +583,7 @@ class TestPicture(ShellCase):
             path = os.path.join(folder, "tank.png")
             dialog.finish(gtkstandin.File(path))
             self.assertEqual(pathlib.Path(path).read_bytes(), self.PNG)
-        self.assertIsNone(app._picture_dialog)
+        self.assertIsNone(app._save_dialog)
 
     def test_a_second_picture_is_dropped_while_the_dialog_is_up(self):
         app = self.app()
@@ -592,7 +598,7 @@ class TestPicture(ShellCase):
         first = self.take_picture(app)
         first.finish(gtkstandin.Error(
             "Dismissed", Gtk.DialogError.quark(), Gtk.DialogError.DISMISSED))
-        self.assertIsNone(app._picture_dialog)
+        self.assertIsNone(app._save_dialog)
         second = self.take_picture(app)
         with self.assertLogs(logic.log, logging.WARNING) as logs:
             second.finish(gtkstandin.Error("broken", 0, 1))
@@ -615,12 +621,12 @@ class TestQuit(ShellCase):
         self.assertEqual((app.quits, app._observer.events), (0, []))
         self.view.answer(gtkstandin.JavascriptResult(None))
         self.assertEqual(app.quits, 1)
-        self.assertEqual(app._observer.events, [("quit_finished", False)])
+        self.assertEqual(app._observer.events, [("quit_finished", False, None)])
         # The give-up timer, when the main loop gets to it, does nothing.
         self.assertEqual(gtk.timers.run(self.timer()),
                          gtkstandin.SOURCE_REMOVE)
         self.assertEqual((app.quits, app._observer.events),
-                         (1, [("quit_finished", False)]))
+                         (1, [("quit_finished", False, None)]))
 
     def test_quitting_gives_up_on_a_tank_that_never_answers(self):
         app = self.app()
@@ -628,7 +634,7 @@ class TestQuit(ShellCase):
         with self.assertLogs(logic.log, logging.WARNING):
             self.assertEqual(gtk.timers.run(self.timer()),
                              gtkstandin.SOURCE_REMOVE)
-        self.assertEqual(app._observer.events, [("quit_finished", True)])
+        self.assertEqual(app._observer.events, [("quit_finished", True, None)])
         self.assertEqual((app.quits, gtk.timers.sources), (1, {}))
         # A late save changes nothing, and a second Quit does nothing.
         self.view.answer(gtkstandin.JavascriptResult(None))
