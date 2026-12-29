@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { Cause, cure, newLife, rescaleStomach, sanitizeLife, startSickness,
-         stepAge, shock, stomachSize, susceptibleTo, vitalityAt,
-         waterReadings, worstOutsideIdeal } from "./life.js";
-import { WHITE_SPOT } from "./disease.js";
+import { Cause, cure, eat, newLife, rescaleStomach, sanitizeLife,
+         startSickness, stepAge, shock, stomachSize, susceptibleTo,
+         vitalityAt, waterReadings, worstOutsideIdeal } from "./life.js";
+import { DISEASES, WHITE_SPOT } from "./disease.js";
 import { tapWater } from "./water.js";
 import { makeRng } from "../rng.js";
 import { DEFAULT_CARE } from "../data/species.js";
+import { DISEASES } from "./disease.js";
 import type { SpeciesCare } from "../data/species.js";
 
 describe("sanitizeLife", () => {
@@ -25,6 +26,17 @@ describe("sanitizeLife", () => {
       .toBeNull();
   });
 
+  it("rejects a life record with no age", () => {
+    expect(sanitizeLife({ health: 50 })).toBeUndefined();
+  });
+
+  it("keeps the last valid disease id in a saved record", () => {
+    const last = DISEASES.length - 1;
+    const life = sanitizeLife({ health: 50, age: 1,
+                                sick: { disease: last, amount: 2 } });
+    expect(life?.sick?.disease).toBe(last);
+  });
+
   it("keeps a corrupt dead record dead instead of reviving it", () => {
     const dead = (cause: unknown) =>
       sanitizeLife({ health: 0, age: 1, dead: { cause } });
@@ -33,6 +45,27 @@ describe("sanitizeLife", () => {
     expect(dead(12)!.dead).toEqual({ cause: 12, at: 0 });
     expect(sanitizeLife({ health: 50, age: 1 })!.dead).toBeNull();
     expect(sanitizeLife({ health: 50, age: 1, dead: null })!.dead).toBeNull();
+  });
+});
+
+describe("dead fish", () => {
+  it("does not start a new sickness", () => {
+    const rand = makeRng(7);
+    const life = newLife(rand, DEFAULT_CARE, 0);
+    life.dead = { cause: Cause.oldAge, at: 0 };
+    const ctx = { rand, care: DEFAULT_CARE, weight: 25,
+                  events: { died: () => {}, sick: () => {}, recovered: () => {} } };
+    startSickness(life, 0, ctx);
+    expect(life.sick).toBeNull();
+  });
+
+  it("does not eat food", () => {
+    const life = newLife(makeRng(8), DEFAULT_CARE, 0);
+    life.dead = { cause: Cause.oldAge, at: 0 };
+    life.stomach = 5;
+    life.ate = 0;
+    expect(eat(life, 3)).toBe(3);
+    expect(life.ate).toBe(0);
   });
 });
 

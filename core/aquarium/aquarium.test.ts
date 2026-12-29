@@ -6,7 +6,7 @@ import { Aquarium } from "./aquarium.js";
 import type { Resident } from "./aquarium.js";
 import { Cause, newLife, vitalityAt } from "./life.js";
 import { DISEASES } from "./disease.js";
-import { acidity, hardness, mixIn, o2Saturation, setElement, tapWater }
+import { addElement, acidity, hardness, mixIn, o2Saturation, setElement, tapWater }
   from "./water.js";
 
 const DAY = 24 * 60;
@@ -47,6 +47,13 @@ describe("water chemistry", () => {
     expect(acidity(1, 30)).toBeLessThan(acidity(10, 30));
     expect(acidity(4, 50)).toBeLessThan(acidity(4, 4));
     expect(hardness(0, 0, 100)).toBe(0.1);
+  });
+
+  it("applies a one-unit element addition", () => {
+    const w = tapWater(100, 26, true);
+    w.protein = 0;
+    expect(addElement(w, "protein", 1)).toBe(1);
+    expect(w.protein).toBe(1);
   });
 });
 
@@ -98,6 +105,14 @@ describe("equipment", () => {
     expect(removed(50)).toBeCloseTo(50 * k, 3);
     expect(removed(75) / 25).toBeCloseTo(k, 3);
     expect(removed(99)).toBeCloseTo(k, 3);
+  it("clogs the filter as it removes ammonia", () => {
+    const a = new Aquarium(makeRng(1));
+    a.filter.dirt = 40;
+    a.water.ammonia = 100;
+    for (const e of ["protein", "carbohydrate", "fat", "vitamin"] as const)
+      a.water[e] = 0;
+    a.advanceMinutes(DAY, []);
+    expect(a.filter.dirt).toBeGreaterThan(40);
   });
 
   it("the heater brings the water to its target at watts ÷ litres °C/h", () => {
@@ -446,6 +461,13 @@ describe("water change", () => {
     expect(w.pH).toBeCloseTo(7.55, 9);
   });
 
+  it("mixes the requested fraction above one half", () => {
+    const w = tapWater(100, 26, true);
+    w.nitrate = 1000;
+    mixIn(w, tapWater(100, 26, true), 0.9);
+    expect(w.nitrate).toBeCloseTo(100, 6);
+  });
+
   it("caps oxygen at the mixed temperature's saturation", () => {
     // 36 °C water topped up with a quarter of 16 °C tap water: the mix
     // lands at 31 °C, which holds less than the blended oxygen.
@@ -523,6 +545,12 @@ describe("time", () => {
     expect(b.filter.dirt).toBe(17);
     expect(b.doses).toEqual([{ medicine: 1100, ml: 40, clock: 0 }]);
     expect(b.speed).toBe(2.5);
+  });
+
+  it("preserves high filter dirt in a save", () => {
+    const a = new Aquarium(makeRng(14));
+    const b = Aquarium.fromJSON({ ...a.toJSON(), dirt: 75 }, makeRng(1));
+    expect(b.filter.dirt).toBe(75);
   });
 
   it("keeps a restored frozen tank safe during a long absence", () => {

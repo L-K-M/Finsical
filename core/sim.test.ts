@@ -335,6 +335,13 @@ describe("Sim", () => {
           .toBeGreaterThan(bare.aquarium.water.co2 - bareLit.co2);
       });
 
+  it("converts plant area to aquarium plant size", () => {
+    const sim = new Sim({ width: 320, height: 200 }, 4);
+    sim.plantArea = 1000;
+    sim.advanceLife(60);
+    expect(sim.aquarium.plantSize).toBe(1);
+  });
+
   it("a plantless tank does no photosynthesis at all", () => {
     const sim = new Sim({ width: 320, height: 200 }, 4);
     sim.aquarium.water.nitrate = 40;

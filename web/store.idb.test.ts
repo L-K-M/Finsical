@@ -169,6 +169,15 @@ describe("localPacks", () => {
     expect(got.map((p) => p.url)).toEqual(["local:Reef.pct"]);
     expect(got[0]!.at).toBeGreaterThanOrEqual(before);
   });
+
+  it("never trims the only copy of a dropped pack", async () => {
+    const store = await import("./store.js");
+    // trimPacks reads this metadata value; no 150 MB allocation is needed.
+    const huge = { byteLength: 150 * 1024 * 1024 + 1 } as unknown as Uint8Array;
+    await store.packPut("local:only-copy.fsh", huge);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(await store.packGet("local:only-copy.fsh")).not.toBeNull();
+  });
 });
 
 describe("sndsMerge", () => {
