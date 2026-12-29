@@ -105,7 +105,8 @@ import { docOpen, menuOpen, mountTankMenuBar, openClientWindow }
 import { stateLabel } from "./overviewmodel.js";
 import { DIARY_LIMIT, sanitizeDiary } from "./diary.js";
 import type { DiaryEntry } from "./diary.js";
-import { crtClientToTank, crtTankToClient, initCrt, sanitizeCrtConfig }
+import { crtClientToTank, crtTankToClient, initCrt, pictureSource,
+         sanitizeCrtConfig }
   from "./crt.js";
 import { bubbleOffset, bubblePops, drawAir, drawBubblePop, drawCausticSurface,
          drawBubbles, drawFood, drawLaser, drawLight, drawMurk,
@@ -878,7 +879,7 @@ function tankRect(): DOMRect {
   return canvasRect ??= canvas.getBoundingClientRect();
 }
 // The CRT canvas spans the whole glass; its box is cached the same way.
-const crtEl = document.getElementById("crt")!;
+const crtEl = document.getElementById("crt") as HTMLCanvasElement;
 let crtRect: DOMRect | null = null;
 function crtClientRect(): DOMRect {
   return crtRect ??= crtEl.getBoundingClientRect();
@@ -2504,6 +2505,7 @@ function sendState(): void {
       available: crt?.usable ?? false,
       on: crt?.enabled ?? false,
       cfg: crtCfg,
+      picture: crtPicture,
     },
     sound: soundCfg,
     effects,
@@ -2694,6 +2696,8 @@ function onBusMessage(m: BusMsg): void {
     setCrt(m.on === true);
   } else if (m.op === "crtConfig") {
     applyCrtConfig(m.cfg);
+  } else if (m.op === "crtPicture") {
+    setCrtPicture(m.on === true);
   } else if (m.op === "lighting") {
     applyLighting(m.lighting);
   } else if (m.op === "soundConfig") {
@@ -3113,9 +3117,13 @@ function setNames(on: boolean): boolean {
 // texture for a device-resolution shader. Off = untouched 2D path.
 const CRT_KEY = "finsical:crt";
 const CRT_CFG_KEY = "finsical:crt-cfg";
+/** Take a Picture captures through the tube shader when this is on and
+ *  the CRT is running; the clean 2D capture stays the default. */
+const CRT_PICTURE_KEY = "finsical:crt-picture";
 const crt = initCrt(canvas);
 let crtOn = false;
 let crtCfg: CrtConfig = sanitizeCrtConfig(readJsonPreference(CRT_CFG_KEY));
+let crtPicture = readPreference(CRT_PICTURE_KEY) === "1";
 crt?.configure(crtCfg);
 function setCrt(on: boolean): void {
   const was = crtOn;
@@ -3140,6 +3148,13 @@ function setCrt(on: boolean): void {
     else if (on && crt === null)
       say("The CRT effect is not available in this browser.");
   }
+}
+/** Whether Take a Picture captures through the tube shader. Persisted
+ *  independently of the CRT switch so the choice survives a toggle. */
+function setCrtPicture(on: boolean): void {
+  crtPicture = on;
+  savePreference(CRT_PICTURE_KEY, on ? "1" : "0");
+  postState();
 }
 /** Ring the degauss coil — the raster wobble plus the BWONG. Silent
  * no-op while the tube is off or dead. */
@@ -3626,16 +3641,12 @@ function toggleLights(): boolean {
   // The native menu's checkmark reads the reply, so it is right at once.
   return lighting.lamp;
 }
-// A souvenir PNG of the live tank at 2x, nearest-neighbor so the
-// pixels stay crisp. The 2D canvas always holds the scene, CRT or not.
+// A souvenir PNG of the live tank. The default captures the 2D canvas
+// at 2x, nearest-neighbor so the pixels stay crisp. When Preferences >
+// Monitor > "CRT effect in pictures" is on and the tube is running, the
+// capture comes from the CRT canvas instead — the tank as seen through
+// the tube, at the glass's device resolution.
 function takePicture(): void {
-  const out = document.createElement("canvas");
-  out.width = TANK.width * 2;
-  out.height = TANK.height * 2;
-  const c = out.getContext("2d")!;
-  c.imageSmoothingEnabled = false;
-  // Repaint without screen-only overlays for the shot, then put them
-  // back. Both renders run inside this task, so nothing flickers.
   const d = new Date();
   const clean = needsCleanPicture({
     paused,
@@ -3645,9 +3656,37 @@ function takePicture(): void {
     laserActive: laser !== null,
     arrangeActive: arranging,
   });
-  if (clean) render(d, "picture");
-  c.drawImage(canvas, 0, 0, out.width, out.height);
-  if (clean) render(d);
+  const useCrt = pictureSource(crtPicture, crtOn,
+                               crt?.usable === true) === "tube";
+  const out = document.createElement("canvas");
+  const c = out.getContext("2d")!;
+  if (useCrt) {
+    // Repaint without screen-only overlays, push through the shader,
+    // and copy the WebGL canvas in the same task — without
+    // preserveDrawingBuffer the drawing buffer is only valid until the
+    // task ends. Then restore the screen scene and re-render the tube
+    // so nothing flickers. The copy is 1:1, so no smoothing flag.
+    if (clean) render(d, "picture");
+    crt!.render();
+    out.width = crtEl.width;
+    out.height = crtEl.height;
+    c.drawImage(crtEl, 0, 0);
+    if (clean) render(d);
+    crt!.render();
+  } else {
+    out.width = TANK.width * 2;
+    out.height = TANK.height * 2;
+    // Sizing the canvas resets the context's drawing state, so the
+    // nearest-neighbor flag is set after it, as the clean path always
+    // has — setting it before the resize would silently smooth the 2x
+    // upscale.
+    c.imageSmoothingEnabled = false;
+    // Repaint without screen-only overlays for the shot, then put them
+    // back. Both renders run inside this task, so nothing flickers.
+    if (clean) render(d, "picture");
+    c.drawImage(canvas, 0, 0, out.width, out.height);
+    if (clean) render(d);
+  }
   const pad = (n: number): string => String(n).padStart(2, "0");
   const name = `finsical-${d.getFullYear()}${pad(d.getMonth() + 1)}` +
     `${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}` +
