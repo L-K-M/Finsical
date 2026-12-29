@@ -2,7 +2,7 @@ import { BOTTOM_PAD, DAY_TICKS, FOOD_ENTRY_Y, Sim,
          SURFACE, WAKE_LIGHT } from "../core/sim.js";
 import { lightAt, nightFloor, sanitizeLighting } from "../core/light.js";
 import { fishPose, pitch, restPose } from "../core/pose.js";
-import { FISH_CAP, HUNGER_SEEK, TANK_SIZE }
+import { FISH_CAP, HUNGER_SEEK, QUALITY_SEEK, TANK_SIZE }
   from "../core/tuning.js";
 import { planFrame } from "../core/loop.js";
 import type { SavedAquarium } from "../core/aquarium/aquarium.js";
@@ -115,7 +115,8 @@ import { crtClientToTank, crtTankToClient, initCrt, pictureSource,
   from "./crt.js";
 import { bubbleOffset, bubblePops, drawAir, drawBubblePop, drawCausticSurface,
          drawBubbles, drawFood, drawLaser, drawLight, drawMurk, drawNight,
-         drawRefraction, drawSurface, drawTorch, feedPinch, feedRoom, keepTorch,
+         drawRefraction, drawSurface, drawTorch, feederPinch, feedPinch,
+         feedRoom, keepTorch,
          paintSmudges, smudgePrint, sunFactor, tapBubble, torchShows }
   from "./water.js";
 import { disturbSurface, newSurface, surfaceLine, SURFACE_W, tickSurface }
@@ -561,9 +562,8 @@ function collectEvents(): void {
   // The feeder trips on the aquarium's own clock, so it agrees with hunger
   // at any speed and resumes mid-cycle after a restore. A catch-up burst
   // still drops one pinch — feederDrop's in-water cap keeps it from piling.
-  if (feeds && autoFeed && sim.fish.length &&
-      sim.uneatenCount() < AUTOFEED_MAX_FOOD)
-    feederDrop();
+  if (feeds && autoFeed && sim.fish.length)
+    feederDrop(); // it looks before it feeds: gravel clear, fish hungry
   if (ev.length) { requestPaint(); saveTank(); }
 }
 function showNotices(): void {
@@ -3732,8 +3732,17 @@ function saveFailed(reason: string): void {
               buttons: [{ title: "OK", default: true, cancel: true }] });
 }
 function feederDrop(): void {
+  // Look before it feeds: no pellets while food still lies on the
+  // gravel, none when nobody would eat, and a portion for the fish
+  // that do — a lone pellet a sated fish never touches only rots and
+  // fouls the smallest tanks.
+  const hungry = sim.fish.filter((f) =>
+    f.state !== "dead" && f.hunger > HUNGER_SEEK &&
+    sim.waterQuality > QUALITY_SEEK).length;
+  const pinch = feederPinch(Math.random, hungry, sim.uneatenCount());
+  if (!pinch.length) return;
   const x = 30 + Math.random() * (TANK.width - 60);
-  for (const p of feedPinch(Math.random, 0)) {
+  for (const p of pinch) {
     if (sim.uneatenCount() >= AUTOFEED_MAX_FOOD) break; // cap, not just a gate
     const pellet = sim.dropFood(x + p.dx);
     if (!pellet) break; // a racer refilled the tank past MAX_UNEATEN

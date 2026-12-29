@@ -6,9 +6,9 @@ import type { Lighting } from "../core/light.js";
 import { makeRng } from "../core/rng.js";
 import {
   bubbleOffset, bubblePops, bubbleSize, CAUSTIC_TILE_H, CAUSTIC_TILE_W, drawAir,
-  causticShimmer, causticTile, causticValue, drawNight, feedPinch, feedRoom,
-  murkParams, MURK_BOTTOM, MURK_TOP, MOONBEAM_ALPHA, paintSmudges, pelletDrift,
-  PINCH_CENTER_SPREAD, PINCH_MAX, PINCH_SPREAD, REFRACT_ROWS,
+  causticShimmer, causticTile, causticValue, drawNight, feederPinch, feedPinch,
+  feedRoom, murkParams, MURK_BOTTOM, MURK_TOP, MOONBEAM_ALPHA, paintSmudges,
+  pelletDrift, PINCH_CENTER_SPREAD, PINCH_MAX, PINCH_SPREAD, REFRACT_ROWS,
   refractShift, SMUDGE_ALPHA, SMUDGE_SPREAD, smudgePrint, sunFactor,
   surfaceAlpha, drawSurface, torchRadius, torchShows,
 } from "./water.js";
@@ -590,5 +590,26 @@ describe("drawNight", () => {
     drawNight(ctx, timerNight(NEW_MOON_MS));
     expect(built()).toBe(2); // no beam at new moon: nothing rebuilt
     expect(transforms()).toBe(3); // and nothing drawn
+  });
+});
+
+describe("feederPinch (look before it feeds)", () => {
+  it("drops nothing while food still lies on the gravel", () => {
+    const rand = makeRng(11);
+    for (const uneaten of [1, 2, 6])
+      expect(feederPinch(rand, 5, uneaten)).toEqual([]);
+  });
+
+  it("drops nothing when nobody is hungry", () => {
+    expect(feederPinch(makeRng(12), 0, 0)).toEqual([]);
+  });
+
+  it("sizes the portion to the number of fish that eat", () => {
+    expect(feederPinch(makeRng(13), 1, 0).length).toBe(1);
+    expect(feederPinch(makeRng(13), 3, 0).length).toBe(3);
+    // a full tank is capped, not flooded
+    expect(feederPinch(makeRng(13), 24, 0).length).toBe(PINCH_MAX);
+    // the pellets are an ordinary pinch (first lands at once)
+    expect(feederPinch(makeRng(14), 4, 0)[0]!.delay).toBe(0);
   });
 });
