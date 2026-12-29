@@ -11,7 +11,7 @@
  * only a display name/species tag — basenames collide across folders).
  */
 import { ownBytes } from "../core/data/bytes.js";
-import { zipEntries, zipRead } from "../core/data/zip.js";
+import { MAX_ENTRY, zipEntries, zipRead } from "../core/data/zip.js";
 import { is3Members, isIs3, readIs3Member } from "../core/data/is3.js";
 import { fshToSheets, isLegacyPack, isPack, packImages }
   from "../core/data/fsh.js";
@@ -328,20 +328,55 @@ async function fetchTimed<T>(url: string,
     return await read(r, kick);
   } finally { clearTimeout(t); }
 }
+/** Most bytes one archive body may hold. The cache keeps at most
+ * ZIP_CACHE_BYTES resolved zips, but that cap counts only what landed —
+ * an in-flight body is streamed whole into memory with no limit, so a
+ * hostile or misbehaving server could pin gigabytes. Outer zips in the
+ * wild run to tens of MB; 512 MB leaves a wide margin. */
+const MAX_BODY_BYTES = 512 << 20;
+/** Listing pages are HTML: a few MB at most. */
+const MAX_PAGE_BYTES = 4 << 20;
+/** Total decompressed bytes one add-on URL may pull out of its archives.
+ * Each zip entry is capped at MAX_ENTRY, but many entries each near
+ * that cap would still add up without bound — a crafted zip could ask
+ * for 128 MB per pack entry. The real collections decompress to a few
+ * tens of MB; 512 MB is a wide margin. */
+const ZIP_ENTRY_BUDGET = 512 << 20;
 /** Body bytes via a reader so each arrived chunk can kick the stall
- * clock — `r.arrayBuffer()` would give no progress signal. */
-async function readBody(url: string, r: Response, kick: () => void):
+ * clock — `r.arrayBuffer()` would give no progress signal. `maxBytes`
+ * caps the total: past it the reader is cancelled and the body is
+ * rejected (and, since it never resolved, never cached). Exported for
+ * its tests. */
+export async function readBody(url: string, r: Response, kick: () => void,
+                               maxBytes = MAX_BODY_BYTES):
     Promise<Uint8Array> {
   const lost = (e: unknown): never => { throw inTransit(url, e); };
+  const tooLarge = (): Error =>
+    new Error(`${url}: too large (over ${maxBytes} bytes)`);
   const rd = r.body?.getReader();
-  if (!rd) return new Uint8Array(await r.arrayBuffer().catch(lost));
+  if (!rd) {
+    // No stream to count through: the Content-Length header pre-checks
+    // when there is one; otherwise read and check (a body-less
+    // Response is rare in practice).
+    const declared = Number(r.headers?.get("content-length") ?? 0);
+    if (declared > maxBytes) throw tooLarge();
+    const buf = new Uint8Array(await r.arrayBuffer().catch(lost));
+    if (buf.length > maxBytes) throw tooLarge();
+    return buf;
+  }
   const chunks: Uint8Array[] = [];
   let len = 0;
   for (;;) {
     const { done, value } = await rd.read().catch(lost);
     if (done) break;
-    chunks.push(value);
     len += value.length;
+    if (len > maxBytes) {
+      // A cancel rejection (already-errored stream) must not mask the
+      // cap error.
+      await rd.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    chunks.push(value);
     kick();
   }
   const out = new Uint8Array(len);
@@ -364,7 +399,7 @@ function fetchZip(url: string): Promise<Uint8Array> {
       if (hit) { if (ours()) zipWeigh(url, hit.byteLength); return hit; }
       const d = await fetchTimed(url, async (r, kick) => {
         if (!r.ok) throw new Error(`${url}: ${r.status}`);
-        return readBody(url, r, kick);
+        return readBody(url, r, kick, MAX_BODY_BYTES);
       });
       // archive.org answers a path its archive view can't find with an
       // empty 200. Persisted, that would stand in for the file forever.
@@ -426,7 +461,7 @@ async function listPage(item: string, outer: string): Promise<string> {
         if (!r.ok) throw new Error(`${outer}: listing ${r.status}`);
         return { t: Date.now(),
                  html: new TextDecoder().decode(
-                   await readBody(page, r, kick)) };
+                   await readBody(page, r, kick, MAX_PAGE_BYTES)) };
       });
       if (immutableHost(page))
         void metaPut(page, fresh).catch(() => {});
@@ -488,16 +523,18 @@ async function listCollection(col: Collection): Promise<Importable[]> {
         if (exts.test(m.path)) push(m.path, `${zipUrl}#${fragEncode(m.path)}`);
       return out;
     }
+    let budget = ZIP_ENTRY_BUDGET;
     for (const e of zipEntries(z)) {
       if (e.name.endsWith("/")) continue; // directory entry
       if (exts.test(e.name) && (col.deep || !e.name.includes("/"))) {
         push(e.name, `${zipUrl}#${fragEncode(e.name)}`);
         continue;
       }
-      if (!col.inside?.test(e.name)) continue;
+      if (!col.inside?.test(e.name) || budget <= 0) continue;
       let iz: Uint8Array;
-      try { iz = await zipRead(z, e); }
+      try { iz = await zipRead(z, e, Math.min(MAX_ENTRY, budget)); }
       catch { continue; } // unreadable nested archive — skip it
+      budget -= iz.length;
       let leaves: ReturnType<typeof zipEntries>;
       try { leaves = zipEntries(iz); }
       catch { continue; } // matched the .zip filter but isn't one
@@ -615,8 +652,11 @@ export const fragDecode = (frag: string): string =>
  * addresses one entry inside a nested collection zip, and a fragment
  * that is itself a zip entry descends another level ("{zip}#{a.zip}
  * #{dir/file.mp3}") — archive.org can't serve entries that deep. An
- * InstallShield cabinet takes the zip's place, one level only. */
-async function fetchInnerBlobs(url: string): Promise<RawBlob[]> {
+ * InstallShield cabinet takes the zip's place, one level only.
+ * Exported for its tests. */
+export async function fetchInnerBlobs(url: string,
+                               budget = ZIP_ENTRY_BUDGET):
+    Promise<RawBlob[]> {
   const [zipUrl, ...frags] = url.split("#");
   if (!frags.length && !/\.zip$/i.test(zipUrl!)) {
     // Loose file inside a collection zip — the URL serves the pack or
@@ -628,6 +668,18 @@ async function fetchInnerBlobs(url: string): Promise<RawBlob[]> {
     return [{ name: decoded, data: await fetchZip(zipUrl!) }];
   }
   let z = await fetchZip(zipUrl!);
+  // One archive-wide budget for everything this URL pulls out of its
+  // zips: per-entry caps alone don't stop many entries each near
+  // MAX_ENTRY adding up. `budget` is a parameter so tests can shrink it.
+  const readEntry = async (e: ReturnType<typeof zipEntries>[number]):
+      Promise<Uint8Array> => {
+    if (budget <= 0)
+      throw new Error(`${url}: too large ` +
+        `(archive entries over ${ZIP_ENTRY_BUDGET} bytes)`);
+    const d = await zipRead(z, e, Math.min(MAX_ENTRY, budget));
+    budget -= d.length;
+    return d;
+  };
   for (let i = 0; i < frags.length; i++) {
     // Fragments are fragEncode'd at listing time; raw match first
     // keeps URLs stored before encoding (and a literal %23 name)
@@ -645,15 +697,15 @@ async function fetchInnerBlobs(url: string): Promise<RawBlob[]> {
     const e = zipEntries(z)
       .find((x) => x.name === frag || x.name === decoded);
     if (!e) throw new Error(`${url}: entry missing`);
-    const d = await zipRead(z, e);
+    const d = await readEntry(e);
     if (i === frags.length - 1) return [{ name: e.name, data: d }];
     z = d; // this fragment addressed another zip — descend into it
   }
   // No fragments: every pack entry in the zip (multi-fish inner zips).
   const packs: RawBlob[] = [];
   for (const e of zipEntries(z)) {
-    if (!PACK_EXT.test(e.name)) continue;
-    const d = await zipRead(z, e);
+    if (!PACK_EXT.test(e.name) || budget <= 0) continue;
+    const d = await readEntry(e);
     // Legacy-format files travel too — importAddon says what they are
     // instead of letting the zip look empty.
     if (isPack(d) || isLegacyPack(d))
@@ -1210,6 +1262,10 @@ export function loadProblem(e: unknown): string {
     return "archive.org sent an empty file. Try again later.";
   if (msg.endsWith(": entry missing"))
     return "The download is missing the add-on's file.";
+  // A body or archive past its byte cap: deterministic, not a hiccup
+  // (transientFailure leaves it alone, so no Try Again).
+  if (/: too large/.test(msg))
+    return "The download is too big for Finsical.";
   // Before the abort test: the URL in a cut-off's message may itself
   // contain "abort".
   if (msg.endsWith(`: ${CONNECTION_LOST}`))

@@ -1,8 +1,8 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { browserGeometry, chooseStartSection, DECOR_COPIES_MAX,
-         decorCopyRoom, decorRefusal, fragDecode,
+         decorCopyRoom, decorRefusal, fetchInnerBlobs, fragDecode,
          fragEncode, importAddon, installProblem, isArchiveUrl, listAddons,
-         loadProblem, transientFailure, isListed, orphanedSounds,
+         loadProblem, readBody, transientFailure, isListed, orphanedSounds,
          qualifySoundItemName, recordAddon, rememberSection, isSavedAddon,
          usablePacks,
          usableProblem }
@@ -126,7 +126,9 @@ const cabinet = buildIs3([[0, "Eden.azn", PACK_BLOB, false],
                           [0, "Wall.bmp", BMP_BLOB, true],
                           [0, "AZ_water.med", PACK_BLOB, false]]);
 
-vi.stubGlobal("fetch", async (u: string | URL) => {
+/** The fetch stub the listing/install tests run against. Named so a
+ * test that re-stubs fetch can put it back. */
+const fetchStub = async (u: string | URL) => {
   const s = String(u);
   const zip = s.endsWith("legacy.zip") ? legacyZip
             : s.endsWith("mixed.zip") ? mixedZip
@@ -144,7 +146,8 @@ vi.stubGlobal("fetch", async (u: string | URL) => {
                                        outerZip.byteLength) };
   return { ok: false, status: 404,
            text: async () => "", arrayBuffer: async () => new ArrayBuffer(0) };
-});
+};
+vi.stubGlobal("fetch", fetchStub);
 afterAll(() => vi.unstubAllGlobals());
 
 describe("archive.org nested collections", () => {
@@ -598,6 +601,11 @@ describe("loadProblem", () => {
     expect(loadProblem(new TypeError("Failed to fetch")))
       .toBe("Check the connection and try again.");
   });
+  it("says plainly when a download is too big", () => {
+    expect(loadProblem(new Error(
+      "https://archive.org/download/x/y.zip: too large (over 10 bytes)")))
+      .toBe("The download is too big for Finsical.");
+  });
 });
 
 describe("transientFailure", () => {
@@ -614,6 +622,85 @@ describe("transientFailure", () => {
     expect(transientFailure(new Error("no pack inside"))).toBe(false);
     expect(transientFailure(new Error("png: bad signature"))).toBe(false);
     expect(transientFailure(new Error("bad pack format 9"))).toBe(false);
+  });
+  it("treats an over-cap download as final, not a hiccup", () => {
+    expect(transientFailure(new Error(
+      "https://a/b.zip: too large (over 4096 bytes)"))).toBe(false);
+  });
+});
+
+describe("readBody byte cap", () => {
+  /** A Response-shaped stub whose reader yields `chunks` chunks of
+   * `size` bytes; `cancelled` reports whether cancel() ran. */
+  function fakeResponse(chunks: number, size: number,
+                        contentLength: string | null = null,
+                        stream = true) {
+    let i = 0, cancelled = false;
+    const reader = {
+      read: async () => i++ < chunks
+        ? { done: false, value: new Uint8Array(size).fill(1) }
+        : { done: true, value: undefined },
+      cancel: async () => { cancelled = true; },
+    };
+    const r = {
+      body: stream ? { getReader: () => reader } : null,
+      headers: { get: (k: string) =>
+        k === "content-length" ? contentLength : null },
+      arrayBuffer: async () => new ArrayBuffer(0),
+    } as unknown as Response;
+    return { r, cancelled: () => cancelled };
+  }
+
+  it("caps the running total and cancels the reader", async () => {
+    const { r, cancelled } = fakeResponse(100, 1024); // 100 KB offered
+    await expect(readBody("https://a.test/f.zip", r, () => {}, 4096))
+      .rejects.toThrow(/: too large/);
+    expect(cancelled()).toBe(true);
+  });
+
+  it("returns an under-cap body whole and kicks per chunk", async () => {
+    const { r } = fakeResponse(3, 1024);
+    let kicks = 0;
+    const out = await readBody("https://a.test/f.zip", r, () => { kicks++; },
+                               4096);
+    expect(out.length).toBe(3072);
+    expect(kicks).toBe(3);
+  });
+
+  it("pre-checks a declared Content-Length when there is no stream", async () => {
+    const { r } = fakeResponse(0, 0, "999999", false);
+    await expect(readBody("https://a.test/f.zip", r, () => {}, 10))
+      .rejects.toThrow(/: too large/);
+  });
+
+  it("reads a body-less response under the cap", async () => {
+    const r = {
+      body: null,
+      headers: { get: () => null },
+      arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+    } as unknown as Response;
+    const out = await readBody("https://a.test/f.zip", r, () => {}, 10);
+    expect([...out]).toEqual([1, 2, 3]);
+  });
+});
+
+describe("archive entry budget", () => {
+  it("stops pulling entries once the budget is spent", async () => {
+    const zip = buildZip([
+      { name: "a.fsh", data: PACK_BLOB },
+      { name: "b.fsh", data: PACK_BLOB },
+      { name: "c.fsh", data: PACK_BLOB },
+    ]);
+    const url = "https://archive.org/download/test/budget1.zip";
+    vi.stubGlobal("fetch", async () => ({
+      ok: true,
+      arrayBuffer: async () =>
+        zip.buffer.slice(zip.byteOffset, zip.byteOffset + zip.byteLength),
+    }));
+    // One entry's worth of budget: only the first pack comes out.
+    const packs = await fetchInnerBlobs(url, PACK_BLOB.length);
+    expect(packs.map((p) => p.name)).toEqual(["a.fsh"]);
+    vi.stubGlobal("fetch", fetchStub);
   });
 });
 
