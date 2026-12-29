@@ -608,7 +608,18 @@ tankFile.addEventListener("change", () => {
                 buttons: [{ title: "OK", default: true, cancel: true }] });
   });
 });
-function importTank(): void { tankFile.click(); }
+function importTank(): void {
+  // A view-only tab can't import: the change handler would silently
+  // drop the pick. Say so before opening the picker.
+  if (!tankOwner) {
+    showAlert({ icon: "note",
+                text: "This copy of the tank is view only. Import a " +
+                      "tank from the window that owns it.",
+                buttons: [{ title: "OK", default: true, cancel: true }] });
+    return;
+  }
+  tankFile.click();
+}
 
 window.addEventListener("pagehide", saveTank);
 // WKWebView doesn't reliably deliver pagehide on quit; it does

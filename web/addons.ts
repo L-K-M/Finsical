@@ -85,7 +85,12 @@ window.addEventListener("drop", (e) => {
                      data: new Uint8Array(await file.arrayBuffer()) });
       } catch (err) { console.warn("drop skip:", file.name, err); }
     }
-    const { sounds: recs, pictures, refused } = sortClientDrop(files);
+    const { sounds: allRecs, pictures, refused } = sortClientDrop(files);
+    // Same cap the tank's own drop uses (web/main.ts DROP_SOUNDS_MAX):
+    // a folder of hundreds of audio files must not decode them all.
+    const DROP_SOUNDS_MAX = 64;
+    const recs = allRecs.slice(0, DROP_SOUNDS_MAX);
+    const sndSkipped = allRecs.length - recs.length;
     if (recs.length) {
       qualifySoundNames(recs);
       try {
@@ -139,9 +144,12 @@ window.addEventListener("drop", (e) => {
       notes.push(`Couldn't save ${unsaved > 1 ? "those pictures"
         : "the dropped picture"}. If storage is full, remove some add-ons ` +
         "to make room.");
+    if (sndSkipped)
+      notes.push(`${sndSkipped} sound${sndSkipped > 1 ? "s were" : " was"} ` +
+        `skipped — ${DROP_SOUNDS_MAX} per drop is plenty.`);
     if (notes.length)
       showNote(notes.join(" "), failed.length || unheard.length || refused ||
-        unsaved ? "caution" : "note");
+        unsaved || sndSkipped ? "caution" : "note");
   })().catch((err) => console.warn("drop failed:", err));
 });
 
