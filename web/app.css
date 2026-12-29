@@ -471,9 +471,11 @@ body.crt canvas#tank { opacity: 0; }
 #osummary, #oheads, #obar { flex: none; }
 .ohead-name { flex: 1; min-width: 150px; padding-left: 50px; }
 .ohead-kind { flex: none; width: 96px; }
-/* Runs over the scroll bar. In a narrow window Status gives way first
-   and Name keeps its room, as in the Finder. */
-.ohead-status { flex: 0 1 151px; min-width: 0; }
+/* Same basis as the cells below (W-10/B6): the header used to run
+   15px wider than the cells, so their right edges did not line up.
+   In a narrow window Status gives way first and Name keeps its room,
+   as in the Finder. */
+.ohead-status { flex: 0 1 136px; min-width: 0; }
 #olist { flex: 1; min-height: 0; border: 0; background: #eee; }
 /* Edge to edge in the window, a focus ring would only show top and
    bottom; the selection already marks the keyboard's place. */
