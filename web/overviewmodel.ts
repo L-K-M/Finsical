@@ -4,7 +4,7 @@ import { fishThumbKey } from "./bus.js";
 import type { BusMsg } from "./bus.js";
 import type { Importable } from "./import.js";
 import type { FishState } from "../core/sim.js";
-import { conditionLabel } from "./lifecopy.js";
+import { conditionLabel, isWeak } from "./lifecopy.js";
 import { fishLabel } from "./fishname.js";
 import { hungerLabel, uptime } from "./statsmodel.js";
 import type { HungerBand } from "./statsmodel.js";
@@ -52,9 +52,10 @@ export interface Item {
   /** Fish rows carry the sim id so a selection can spotlight it. */
   fishId?: number;
   /** Status-column order as an explicit lexicographic key: ailing fish
-   * first, then hunger bands, then a fixed state order — a fish turning
-   * or startling for a second must not reshuffle the list under the
-   * pointer. A tuple can't collide the way packed integer ranks can. */
+   * first, then weak fish, then hunger bands, then a fixed state
+   * order — a fish turning or startling for a second must not
+   * reshuffle the list under the pointer. A tuple can't collide the
+   * way packed integer ranks can. */
   statusKey: readonly number[];
 }
 
@@ -141,20 +142,27 @@ export function itemsOf(s: TankState): Item[] {
   const fish = s.fish ?? [];
   const items: Item[] = fish.map((f) => {
     const ailing = typeof f.dead === "number" || typeof f.sick === "number";
+    const weak = !ailing && isWeak(f);
     const stateTxt = stateLabel(f.state);
     return {
       key: fishThumbKey(f),
       name: fishRowName(f),
       kind: "Fish",
       // Bus data is untrusted: an unknown state reads as swimming.
+      // A weak fish (low health, not yet sick) warns in the status
+      // column — conditionLabel's "Weak" band was unreachable before,
+      // gated behind the dead/sick check every caller makes.
       status: ailing ? conditionLabel(f)
-                     : `${stateTxt}, ${hungerLabel(f.hunger)}`,
+        : weak ? `Weak, ${hungerLabel(f.hunger)}`
+        : `${stateTxt}, ${hungerLabel(f.hunger)}`,
       remove: { op: "removeFish", id: f.id },
       fishId: f.id,
       // Ailing rows lead the list, Dead before Sick — a corpse needs
-      // attention before a patient does.
+      // attention before a patient does. Weak fish follow the sick,
+      // then healthy fish by hunger band and state.
       statusKey: ailing ? [typeof f.dead === "number" ? 0 : 1]
-        : [2, hungerBand(f.hunger), stateRank(f.state)],
+        : weak ? [2, hungerBand(f.hunger)]
+        : [3, hungerBand(f.hunger), stateRank(f.state)],
     };
   });
   const showing = new Set(
@@ -172,7 +180,7 @@ export function itemsOf(s: TankState): Item[] {
       status: on ? "Showing" : "In tank",
       // Add-ons sit after every fish; "In tank" sorts ahead of
       // "Showing" the way the old status-text compare did.
-      statusKey: [3, on ? 1 : 0],
+      statusKey: [4, on ? 1 : 0],
       remove: { op: "removeAddon", url: a.url },
       use: !on && USABLE.has(a.section)
         ? { op: "useAddon", url: a.url } : undefined,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { conditionLabel, eventText, noticeText } from "./lifecopy.js";
+import { conditionLabel, eventText, isWeak, noticeText,
+         WEAK_HEALTH } from "./lifecopy.js";
 
 describe("life copy", () => {
   it("words each event", () => {
@@ -23,5 +24,18 @@ describe("life copy", () => {
     expect(conditionLabel({ health: 10, sick: 1 })).toBe("Sick: Tailrot");
     expect(conditionLabel({ sick: 1, dead: 13 })).toBe("Dead: Disease");
     expect(conditionLabel({ dead: 99 })).toBe("Dead: Unknown");
+  });
+
+  it("isWeak flags low-health fish that are not yet sick or dead", () => {
+    expect(isWeak({ health: WEAK_HEALTH - 1 })).toBe(true);
+    expect(isWeak({ health: WEAK_HEALTH })).toBe(false);
+    expect(isWeak({ health: WEAK_HEALTH + 1 })).toBe(false);
+    // Sick or dead fish are past "weak" — their condition label says more.
+    expect(isWeak({ health: 10, sick: 0 })).toBe(false);
+    expect(isWeak({ health: 10, dead: 1 })).toBe(false);
+    // No health reading, or a malformed one, is not a warning.
+    expect(isWeak({})).toBe(false);
+    expect(isWeak({ health: NaN })).toBe(false);
+    expect(isWeak({ health: Infinity })).toBe(false);
   });
 });
