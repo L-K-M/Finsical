@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { SLOW_LISTING_MS, WELCOME_TEXT, listNames, listingText } from "./welcome.js";
+import { SLOW_LISTING_MS, WELCOME_TEXT, listNames, listingText,
+         welcomeGate } from "./welcome.js";
 
 describe("listNames", () => {
   it("formats failed starter items without Array.at", () => {
@@ -36,5 +37,25 @@ describe("listingText", () => {
 
   it("offers the offline alternative in the slow hint", () => {
     expect(listingText(SLOW_LISTING_MS)).toContain("Import Add-ons");
+});
+
+describe("welcomeGate", () => {
+  it("keeps the dialog closed until a ticked frame has painted", () => {
+    // Painted frames alone never open the gate: the dialog must not be
+    // built before the tank has rendered a frame that ran a sim tick.
+    expect(welcomeGate(0, false)).toBe(false);
+    expect(welcomeGate(0, false)).toBe(false);
+  });
+
+  it("opens at the first ticked frame and stays open", () => {
+    expect(welcomeGate(1, false)).toBe(true);
+    expect(welcomeGate(2, false)).toBe(true);
+    expect(welcomeGate(5, false)).toBe(true);
+  });
+
+  it("opens for a paused tank, where no tick will ever come", () => {
+    expect(welcomeGate(0, true)).toBe(true);
+    expect(welcomeGate(3, true)).toBe(true);
+
   });
 });

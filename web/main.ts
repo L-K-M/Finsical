@@ -48,8 +48,9 @@ import { LONG_PRESS_MS, touchDecision, touchStart }
 import type { TouchGesture } from "./touchgesture.js";
 import { recentTaps, shouldScold } from "./scold.js";
 import { DROP_SOUNDS_MAX, importTankDecision } from "./dropcap.js";
-import { backfillStarterSounds, launchOffer, showWelcome }
+import { backfillStarterSounds, launchOffer, showWelcome, welcomeGate }
   from "./welcome.js";
+import type { StarterOffer } from "./welcome.js";
 import { clampDecorCopies, decorCopyRoom, decorRefusal, fetchAddon,
          importAddon, installCancelReason, installProblem,
          mountImportPanel, orphanedSounds, recordAddon,
@@ -4349,13 +4350,10 @@ async function sweepDroppedFiles(): Promise<void> {
 // stand-ins leave once a real fish is in; declining keeps them.
 // Only the owning tab may offer: the welcome writes shared state
 // (web/welcome.ts), and an answer here would stand in for the owner.
-if (offer && tankOwner) {
-  showWelcome(offer, {
-    install: (it) => installAddon(it, false),
-    installed: stillListed,
-    fishArrived: removePlaceholders,
-  });
-}
+// The dialog itself is built later, from frame(), once the tank has
+// painted a ticked frame — see welcomeGate below.
+let welcomePending: StarterOffer | null = offer && tankOwner ? offer : null;
+let welcomeTickedFrames = 0;
 function removePlaceholders(): void {
   let gone = false;
   for (const id of placeholderIds) gone = sim.removeFish(id) || gone;
@@ -5561,6 +5559,29 @@ function frame(now: number): void {
   // otherwise hold a dead Overview's marquee until the next paint.
   // Lifting it asks for that paint, which erases the ants.
   if (liftStaleSpotlight()) requestPaint();
+  // The welcome dialog is built only once the tank has painted a ticked
+  // frame (welcomeGate): its construction must not gate the first frame
+  // or the first tick — measured on a cold profile the build costs ~60 ms
+  // at 1x CPU and ~90 ms at 4x, which used to sit inside module
+  // evaluation. The check sits above the early return below so the gate
+  // is evaluated on every frame, painted or skipped: a paused tank opens
+  // the gate (no tick will ever come) and must not depend on a frame
+  // happening to paint. A launch in a hidden tab shows the dialog when
+  // the tab becomes visible, since no frame runs while hidden.
+  if (welcomePending !== null) {
+    if (ticks > 0) welcomeTickedFrames++;
+    if (welcomeGate(welcomeTickedFrames, paused)) {
+      const due = welcomePending;
+      welcomePending = null;
+      // Registered after frame() re-registered itself, so the dialog is
+      // built on the next frame, after the tank's own callback painted.
+      requestAnimationFrame(() => showWelcome(due, {
+        install: (it) => installAddon(it, false),
+        installed: stillListed,
+        fishArrived: removePlaceholders,
+      }));
+    }
+  }
   if (ticks === 0 && !frameDirty && !crtBusy && bootT0 === null) return;
   frameDirty = false;
   render(frameDate);
