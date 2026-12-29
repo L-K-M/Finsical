@@ -188,11 +188,20 @@ interface SliceState {
 const yieldChannel: MessageChannel | null =
   typeof MessageChannel !== "undefined" ? new MessageChannel() : null;
 
+/** Who is waiting for the next message of the channel, oldest first.
+ *  One post is answered by exactly one message and messages arrive in
+ *  post order, so a queue keeps concurrent yields apart; a single
+ *  onmessage handler replaced by each yield would resolve the newest
+ *  caller twice and leave the older ones pending for ever. */
+const yieldWaiters: (() => void)[] = [];
+if (yieldChannel)
+  yieldChannel.port1.onmessage = () => yieldWaiters.shift()?.();
+
 /** The default slice yield (exported for tests). */
 export function defaultSliceYield(): Promise<void> {
   if (yieldChannel) {
     return new Promise((resolve) => {
-      yieldChannel.port1.onmessage = () => resolve();
+      yieldWaiters.push(resolve);
       yieldChannel.port2.postMessage(0);
     });
   }

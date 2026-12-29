@@ -434,6 +434,18 @@ describe("slice yield (G3)", () => {
     expect(order).toEqual(["micro", "after-yield"]); // a real macrotask yield
   });
 
+  it("keeps two yields waiting at once apart", async () => {
+    // One post is answered by one message, in post order. A single
+    // onmessage handler replaced by each yield would answer the newest
+    // caller twice and leave the older one pending for ever.
+    const order: number[] = [];
+    await Promise.all([
+      defaultSliceYield().then(() => order.push(1)),
+      defaultSliceYield().then(() => order.push(2)),
+    ]);
+    expect(order).toEqual([1, 2]);
+  }, 2000);
+
   it("sliced decode with the default yield stays byte-identical and really sliced", async () => {
     const slices: number[] = [];
     const sliced = await decodeDroppedPackSliced("Heavy.fsh", heavyPack, {
