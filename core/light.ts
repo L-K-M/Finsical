@@ -94,6 +94,17 @@ export function nightFloor(s: Lighting): number {
   return s.lamp && s.mode === "timer" ? CLOCK_NIGHT_LIGHT : DEMO_NIGHT_LIGHT;
 }
 
+/** The timer night's moonbeam strength, 0..1, for a tank lit at
+ * `light`. Timer nights only — and never while the lamp is off:
+ * lightAt() holds a lamp-off tank at the demo floor in every mode, so
+ * a lamp-off tank is not a timer night. Without the lamp gate the
+ * demo floor (0.3) normalized against the clock night floor (0.45)
+ * reads as a full moonbeam, even at noon. */
+export function moonbeamNight(s: Lighting, light: number): number {
+  if (s.mode !== "timer" || !s.lamp) return 0;
+  return Math.min(1, (1 - light) / (1 - CLOCK_NIGHT_LIGHT));
+}
+
 /** Clock-driven light, 0.45 night .. 1 day, at `minutes` past local
  * midnight. Null in demo mode, which the sim's tick cycle drives. */
 export function lightAt(minutes: number, s: Lighting): number | null {
