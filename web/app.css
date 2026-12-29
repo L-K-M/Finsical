@@ -689,16 +689,25 @@ body.zen .nametag, body.zen #audio-hint {
 .alertscrim { position: fixed; inset: 0; z-index: 20; cursor: default; }
 .alertwin {
   position: absolute; box-sizing: border-box;
-  /* A short window scrolls the alert rather than hiding its buttons
-   * (16px = alert.ts EDGE on both sides). */
-  max-height: calc(100vh - 16px); overflow-y: auto;
-  display: grid; grid-template-columns: 32px minmax(0, 1fr);
-  column-gap: 14px; padding: 14px 14px 13px;
+  /* A short window caps the alert's height (16px = alert.ts EDGE on
+   * both sides); the body inside scrolls, the frame and buttons stay.
+   * Previously .alertwin itself scrolled, taking the bevel and the
+   * buttons with it — the default button could end up off-screen. */
+  max-height: calc(100vh - 16px);
+  display: flex; flex-direction: column;
   background: var(--osm-dialog);
   box-shadow: inset 0 0 0 1px #000, inset 2px 2px #fff, inset -2px -2px #999;
   color: #000; font: var(--osm-font-system); font-synthesis: none;
   -webkit-font-smoothing: none;
   user-select: none; -webkit-user-select: none;
+}
+/* The scrollable body: icon, text, field and progress bar in the
+ * dialog's two-column grid. Scrolls when the text is taller than the
+ * window; the frame and buttons outside it stay put. */
+.alertbody {
+  display: grid; grid-template-columns: 32px minmax(0, 1fr);
+  column-gap: 14px; padding: 14px 14px 0;
+  overflow-y: auto; flex: 1; min-height: 0;
 }
 /* The alert takes focus so Return and Escape reach it; the window
  * itself is no control, so no browser focus ring around its frame.
@@ -734,7 +743,7 @@ body.zen .nametag, body.zen #audio-hint {
 }
 .alertprogress[hidden] { display: none; }
 .alertbuttons {
-  grid-column: 1 / -1; margin-top: 15px;
+  flex: none; margin-top: 15px; padding: 0 14px 13px;
   display: flex; flex-wrap: wrap; justify-content: flex-end;
   align-items: center; gap: 8px 12px;
 }

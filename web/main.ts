@@ -138,8 +138,12 @@ if (alertScreenEl)
   setAlertBounds(() => {
     // Before the first layout (or in markup without a sized screen) a
     // zero rect would squeeze the alert to nothing — fall back to the
-    // whole viewport instead.
+    // whole viewport instead. The same applies when the machine's
+    // screen is too small to read an alert in: below these minimums
+    // the alert uses the whole viewport, where its text wraps at a
+    // readable width and its buttons stay on screen.
     const r = alertScreenEl.getBoundingClientRect();
+    if (r.width < 200 || r.height < 120) return null;
     return r.width > 0 && r.height > 0 ? r : null;
   });
 
