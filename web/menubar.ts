@@ -253,7 +253,7 @@ function aboutContent(c: HTMLElement): void {
   const blurb = document.createElement("div");
   blurb.className = "dbblurb";
   blurb.textContent =
-    "A little aquarium for modern Macs, in the spirit of the 90s " +
+    "A little aquarium for modern computers, in the spirit of the 90s " +
     "classic Aquazone (9003inc). Fish, gravel, plants and sounds " +
     "come from the add-on files you import — none ship with the app.";
   const credit = document.createElement("div");

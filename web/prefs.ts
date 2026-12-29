@@ -367,7 +367,7 @@ function describe(spec: SliderSpec | ChoiceSpec | LightSpec | CheckItem | null,
   const p = PANES.find((x) => x.id === pane)!;
   if (!spec) {
     descEl.textContent = !crtAvail && p.offHint
-      ? "This Mac can't show the CRT effect. Settings are kept."
+      ? "This device can't show the CRT effect. Settings are kept."
       : !onBox.checked && p.offHint ? p.offHint : p.hint;
     return;
   }
@@ -737,7 +737,7 @@ const MODES: { mode: LightMode; name: string; blurb: string }[] = [
     blurb: "A whole day and night pass every 13 minutes, with a warm " +
       "dawn and dusk in between." },
   { mode: "timer", name: "Light timer",
-    blurb: "The lights follow this Mac's clock, fading on and off at " +
+    blurb: "The lights follow the device's clock, fading on and off at " +
       "the hours you set. Nights stay light enough to watch, with a " +
       "moonbeam that follows the real moon." },
   { mode: "always", name: "Always on", blurb: "Daylight all the time." },
