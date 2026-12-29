@@ -5,8 +5,8 @@ import { buildPict, rect } from "../core/data/pict.fixture.js";
 import { buildRsrc, wrapAppledouble, wrapBinhex, wrapMacbinary }
   from "../core/data/resfork.fixture.js";
 const NO_FORK = new Uint8Array(0);
-import { decodeDroppedPack, dropSection, isRefusedPicture, sortClientDrop }
-  from "./drop.js";
+import { azpackDropMessage, decodeDroppedPack, dropSection,
+         isRefusedPicture, sortClientDrop } from "./drop.js";
 import type { DroppedPack } from "./drop.js";
 import { buildBmp8, buildChunkPack, cat, PAL, u16le, u32le }
   from "../core/data/fsh.fixture.js";
@@ -352,5 +352,41 @@ describe("sortClientDrop", () => {
     ]);
     expect(got.pictures.map((x) => [...x.pack.images.values()]
       .map((i) => [i.w, i.h]))).toEqual([[[640, 480]]]);
+  });
+});
+
+describe("azpackDropMessage", () => {
+  it("says Added when a fish spawned", () => {
+    expect(azpackDropMessage({ idx: 0, spawned: true, tag: "Banggai",
+      hasImages: false, full: null })).toBe("Added Banggai.");
+  });
+
+  it("says the tank is full when a valid sheet could not spawn", () => {
+    expect(azpackDropMessage({ idx: 2, spawned: false, tag: "Banggai",
+      hasImages: false,
+      full: "The tank is full: 24 fish is plenty. Release one from " +
+            "Tank Overview first." }))
+      .toBe("The tank is full: 24 fish is plenty. Release one from " +
+            "Tank Overview first.");
+  });
+
+  it("falls back to a generic full message without a refusal", () => {
+    expect(azpackDropMessage({ idx: 0, spawned: false, tag: "Banggai",
+      hasImages: false, full: null })).toBe("The tank is full.");
+  });
+
+  it("does not say Added when no drawable sheet was found", () => {
+    // The old inline condition reported "Added <tag>" here: idx < 0
+    // made `idx >= 0 && !spawn` false, falling through to the Added
+    // branch even though no fish went in.
+    expect(azpackDropMessage({ idx: -1, spawned: false, tag: "Reef",
+      hasImages: false, full: null }))
+      .toBe("Couldn't add Reef. The pack has no usable art.");
+  });
+
+  it("mentions the scenery when images decoded but no fish sheet did", () => {
+    expect(azpackDropMessage({ idx: -1, spawned: false, tag: "Reef",
+      hasImages: true, full: null }))
+      .toBe("Added Reef's scenery. The pack has no usable fish art.");
   });
 });

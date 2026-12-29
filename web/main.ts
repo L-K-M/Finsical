@@ -15,7 +15,8 @@ import { isPack } from "../core/data/fsh.js";
 import { isBmp } from "../core/data/bmp.js";
 import { hasMacPictures } from "../core/data/macpics.js";
 import { isPict } from "../core/data/pict.js";
-import { BACKDROP_MIN, decodeDroppedPack, isRefusedPicture } from "./drop.js";
+import { azpackDropMessage, BACKDROP_MIN, decodeDroppedPack,
+         isRefusedPicture } from "./drop.js";
 import { decorFrame, decorPhase, decorPhaseFrac, keyToZero }
   from "../core/data/decor.js";
 import { decorDepth, drawOrder } from "../core/depth.js";
@@ -3725,9 +3726,13 @@ window.addEventListener("drop", (e) => {
         catch { /* keep going without that image */ }
       }
       pickBackdrop(imgs, "", true);
-      dropSay(idx >= 0 && !spawn
-        ? fishRefusal("fish") ?? "The tank is full."
-        : `Added ${pack.manifest.tag?.trim() || "the add-on"}.`);
+      dropSay(azpackDropMessage({
+        idx,
+        spawned: spawn !== null,
+        tag: pack.manifest.tag?.trim() || "the add-on",
+        hasImages: imgs.length > 0,
+        full: idx >= 0 ? fishRefusal("fish") : null,
+      }));
       console.info(`azpack imported: ${flat.size} files`);
       return;
     }
