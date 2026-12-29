@@ -39,7 +39,17 @@ export type WorkerFactory = (url: string) => WorkerLike;
 /** How long a fresh worker gets to answer the handshake ping before the
  *  shell is declared worker-less. */
 const HANDSHAKE_MS = 2000;
-// Overridable per call so a test doesn't wait out the real timeout.
+
+/** How long a worker decode may go without a word before it is
+ *  declared silent, in proportion to the pack: at least 15 s, 5 s more
+ *  per MB, capped at 2 min. Every progress report re-arms it, so it
+ *  bounds silence, not slowness; a worker that answered the handshake
+ *  and then never reports must not leave the drop pending for good —
+ *  past this long it is terminated and the decode continues sliced. */
+export function watchdogFor(bytes: number): number {
+  return Math.min(120_000,
+                  Math.max(15_000, Math.ceil(bytes / (1 << 20)) * 5_000));
+}
 
 /** Remembered per shell, so file:// or a custom-scheme shell asks once.
  *  Only the default factory reads and writes this — an injected test
@@ -60,6 +70,8 @@ export interface DecodeOptions {
   slice?: SliceOptions;
   /** Test seam for the handshake timeout. */
   handshakeMs?: number;
+  /** Test seam for the decode watchdog. */
+  watchdogMs?: number;
 }
 
 interface WorkerResult {
@@ -67,6 +79,8 @@ interface WorkerResult {
   ok: boolean;
   pack: DroppedPack | null;
   error: string;
+  /** The worker stopped reporting and the watchdog terminated it. */
+  silent: boolean;
 }
 
 function handshake(w: WorkerLike, ms: number,
@@ -93,31 +107,51 @@ function handshake(w: WorkerLike, ms: number,
   });
 }
 
+/** Decode in the worker. The watchdog is a silence limit, not a time
+ *  limit: every progress report re-arms it, so a slow but living worker
+ *  is never cut off, while one that stops reporting is terminated and
+ *  its job answered on the sliced path. */
 function decodeInWorker(w: WorkerLike, name: string, data: Uint8Array,
-    registerCancel: (fn: () => void) => void): Promise<WorkerResult> {
+    registerCancel: (fn: () => void) => void,
+    watchdogMs: number): Promise<WorkerResult> {
   return new Promise((resolve) => {
     const id = nextId++;
     let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const arm = () => {
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        try { w.terminate(); } catch { /* already gone */ }
+        finish({ cancelled: false, ok: false, pack: null,
+                 error: "worker went silent", silent: true });
+      }, watchdogMs);
+    };
     const onMsg = (e: MessageEvent) => {
       const m = e.data as { kind?: string; id?: number; ok?: boolean;
         pack?: DroppedPack | null; error?: string } | null;
-      if (m?.kind !== "result" || m.id !== id) return;
+      if (m?.id !== id) return;
+      if (m.kind === "progress") { arm(); return; }
+      if (m.kind !== "result") return;
       finish({ cancelled: false, ok: m.ok ?? false,
-               pack: m.pack ?? null, error: m.error ?? "decode failed" });
+               pack: m.pack ?? null, error: m.error ?? "decode failed",
+               silent: false });
     };
-    const onErr = () => finish({ cancelled: false, ok: false,
-                                 pack: null, error: "worker error" });
+    const onErr = () => finish({ cancelled: false, ok: false, pack: null,
+                                 error: "worker error", silent: false });
     const finish = (r: WorkerResult) => {
       if (settled) return;
       settled = true;
+      if (timer !== null) clearTimeout(timer);
       w.removeEventListener("message", onMsg);
       w.removeEventListener("error", onErr);
       resolve(r);
     };
     registerCancel(() =>
-      finish({ cancelled: true, ok: false, pack: null, error: "" }));
+      finish({ cancelled: true, ok: false, pack: null, error: "",
+               silent: false }));
     w.addEventListener("message", onMsg);
     w.addEventListener("error", onErr);
+    arm();
     // Transfer a copy: the caller keeps `data` to store the pack under.
     const copy = data.slice();
     w.postMessage({ kind: "decode", id, name, data: copy }, [copy.buffer]);
@@ -153,13 +187,21 @@ export function decodePackOffThread(name: string, data: Uint8Array,
         if (await handshake(w, opts.handshakeMs ?? HANDSHAKE_MS, registerCancel)) {
           if (!injected) workerSupport = "yes";
           via = "worker";
-          const res = await decodeInWorker(w, name, data, registerCancel);
+          // Watchdog in proportion to the pack's size, re-armed by
+          // every progress report: a worker that answered the handshake
+          // and then never reports is terminated and the decode
+          // continues sliced, not pending forever.
+          const res = await decodeInWorker(w, name, data, registerCancel,
+            opts.watchdogMs ?? watchdogFor(data.byteLength));
           if (res.cancelled) throw new PackDecodeCancelled();
-          if (!res.ok) throw new Error(res.error);
-          return res.pack ? rehydratePack(res.pack) : null;
+          if (res.ok) return res.pack ? rehydratePack(res.pack) : null;
+          if (!res.silent) throw new Error(res.error);
+          // silent: fall through to the sliced path below; the shell
+          // still runs workers, so workerSupport stays "yes".
+        } else {
+          if (cancelled) throw new PackDecodeCancelled();
+          if (!injected) workerSupport = "no";
         }
-        if (cancelled) throw new PackDecodeCancelled();
-        if (!injected) workerSupport = "no";
       } catch (e) {
         if (e instanceof PackDecodeCancelled) throw e;
         if (!injected) workerSupport = "no";

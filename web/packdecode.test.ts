@@ -1,14 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SpriteSheet } from "../core/data/azpack.js";
 import { buildPict, rect } from "../core/data/pict.fixture.js";
 import { buildRsrc, wrapAppledouble, wrapBinhex, wrapMacbinary }
   from "../core/data/resfork.fixture.js";
 import { buildBmp8, buildChunkPack, cat, PAL, u16le, u32le }
   from "../core/data/fsh.fixture.js";
-import { decodeDroppedPack, decodeDroppedPackSliced, packTransferBuffers,
-         rehydratePack } from "./packdecode.js";
+import { decodeDroppedPack, decodeDroppedPackSliced, defaultSliceYield,
+         packTransferBuffers, rehydratePack, sliceYieldTransport }
+  from "./packdecode.js";
 import type { DroppedPack } from "./packdecode.js";
-import { decodePackOffThread, PackDecodeCancelled } from "./packworker.js";
+import { decodePackOffThread, PackDecodeCancelled,
+         watchdogFor } from "./packworker.js";
 import type { WorkerLike } from "./packworker.js";
 
 /** FNV-1a over the bytes, hex — a digest without node types, so this
@@ -212,6 +214,55 @@ function fakeWorker(reply: (msg: never) => unknown):
   return w;
 }
 
+/** A Worker stand-in for a slow but living worker: it answers the
+ *  handshake, reports progress every `everyMs` while it decodes and
+ *  sends `result` after `totalMs`. terminate() ends its timers, as a
+ *  real terminate() ends the thread. */
+function livingWorker(result: unknown, everyMs: number, totalMs: number):
+    WorkerLike & { terminated: boolean } {
+  // Listeners are kept per event type, as a real Worker keeps them:
+  // a message must not reach an "error" listener.
+  const listeners: Record<"message" | "error",
+    Set<(e: MessageEvent) => void>> = {
+    message: new Set(), error: new Set(),
+  };
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const post = (data: unknown) => queueMicrotask(() => {
+    for (const l of [...listeners.message]) l({ data } as MessageEvent);
+  });
+  const w = {
+    terminated: false,
+    postMessage(message: unknown) {
+      const m = message as { kind: string; id?: number };
+      if (m.kind === "ping") { post({ kind: "pong" }); return; }
+      if (m.kind !== "decode") return;
+      const id = m.id;
+      const tick = setInterval(() => post({ kind: "progress", id }),
+                               everyMs);
+      const done = setTimeout(() => {
+        clearInterval(tick);
+        timers.delete(tick);
+        timers.delete(done);
+        post({ kind: "result", id, ok: true, pack: result });
+      }, totalMs);
+      timers.add(tick);
+      timers.add(done);
+    },
+    terminate() {
+      w.terminated = true;
+      for (const t of timers) { clearInterval(t); clearTimeout(t); }
+      timers.clear();
+    },
+    addEventListener(type: "message" | "error",
+                     l: (e: MessageEvent) => void) { listeners[type].add(l); },
+    removeEventListener(type: "message" | "error",
+                        l: (e: MessageEvent) => void) {
+      listeners[type].delete(l);
+    },
+  };
+  return w;
+}
+
 describe("decodeDroppedPackSliced", () => {
   it("is byte-identical to decodeDroppedPack on every fixture", async () => {
     for (const [name, data] of fixtures) {
@@ -330,4 +381,133 @@ describe("decodePackOffThread", () => {
     await expect(job.promise).rejects.toBeInstanceOf(PackDecodeCancelled);
     expect(fake.terminated).toBe(true);
   });
+
+  it("a worker that answers the ping then goes silent is watchdogged and falls back to sliced", async () => {
+    // G2: the decode has no timeout today, so this hangs forever; with
+    // the watchdog it must terminate the worker and answer on the
+    // sliced path with the same bytes.
+    const fake = fakeWorker((msg: { kind: string }) =>
+      msg.kind === "ping" ? { kind: "pong" } : undefined);
+    const job = decodePackOffThread("Guppy.fsh", packB, {
+      workerFactory: () => fake, watchdogMs: 30,
+    });
+    const p = await job.promise;
+    expect(job.via()).toBe("sliced");
+    expect(fake.terminated).toBe(true);
+    expect(packHash(p)).toBe(packHash(decodeDroppedPack("Guppy.fsh", packB)));
+  });
+
+  it("a slow but living worker is not cut off: progress re-arms the watchdog", async () => {
+    // G2: the watchdog bounds silence, not slowness. A worker that
+    // keeps reporting must finish on the worker path even when the
+    // whole decode takes several times the silence limit.
+    const pack = decodeDroppedPack("Guppy.fsh", packB);
+    const fake = livingWorker(structuredClone(pack), 5, 800);
+    const job = decodePackOffThread("Guppy.fsh", packB, {
+      workerFactory: () => fake, watchdogMs: 250,
+    });
+    const p = await job.promise;
+    expect(job.via()).toBe("worker");
+    expect(packHash(p)).toBe(packHash(pack));
+  }, 10_000);
+
+  it("watchdogFor is proportional to the pack: at least 15 s, 5 s per MB, capped at 2 min", () => {
+    expect(watchdogFor(1)).toBe(15_000);
+    expect(watchdogFor(1 << 20)).toBe(15_000);
+    expect(watchdogFor(4 * 1024 * 1024)).toBe(20_000);
+    expect(watchdogFor(4.2 * 1024 * 1024)).toBe(25_000);
+    expect(watchdogFor(23 * 1024 * 1024)).toBe(115_000);
+    expect(watchdogFor(100 * 1024 * 1024)).toBe(120_000); // capped
+  });
+});
+
+describe("slice yield (G3)", () => {
+  it("yields through a MessageChannel macrotask, not a clamped setTimeout", async () => {
+    // setTimeout(0) is clamped to ~4 ms once nested in Chrome, which
+    // made the sliced path ~15x slower than the worker (4.6 s vs 0.3 s
+    // on the heavy pack). A MessageChannel post is unclamped.
+    expect(sliceYieldTransport()).toBe("messagechannel");
+    const order: string[] = [];
+    void Promise.resolve().then(() => order.push("micro"));
+    await defaultSliceYield();
+    order.push("after-yield");
+    expect(order).toEqual(["micro", "after-yield"]); // a real macrotask yield
+  });
+
+  it("keeps two yields waiting at once apart", async () => {
+    // One post is answered by one message, in post order. A single
+    // onmessage handler replaced by each yield would answer the newest
+    // caller twice and leave the older one pending for ever.
+    const order: number[] = [];
+    await Promise.all([
+      defaultSliceYield().then(() => order.push(1)),
+      defaultSliceYield().then(() => order.push(2)),
+    ]);
+    expect(order).toEqual([1, 2]);
+  }, 2000);
+
+  it("sliced decode with the default yield stays byte-identical and really sliced", async () => {
+    const slices: number[] = [];
+    const sliced = await decodeDroppedPackSliced("Heavy.fsh", heavyPack, {
+      onSlice: (work) => slices.push(work),
+    });
+    expect(packHash(sliced))
+      .toBe(packHash(decodeDroppedPack("Heavy.fsh", heavyPack)));
+    expect(slices.length).toBeGreaterThan(50);
+  });
+});
+
+describe("the worker entry itself", () => {
+  it("decodes in slices, reports progress and answers with the same bytes", async () => {
+    // The real script (web/pack-decoder.worker.ts), driven through a
+    // stand-in scope: the page's watchdog needs those progress
+    // reports, and the answer must be the same pack the page decodes.
+    const posted: { data: unknown; transfer?: Transferable[] | undefined }[] = [];
+    const scope = {
+      onmessage: null as ((e: MessageEvent) => void) | null,
+      postMessage(message: unknown, transfer?: Transferable[]) {
+        posted.push({ data: message, transfer });
+      },
+    };
+    const globals = globalThis as { self?: unknown };
+    const had = Object.prototype.hasOwnProperty.call(globals, "self");
+    const before = globals.self;
+    globals.self = scope;
+    try {
+      vi.resetModules();
+      await import("./pack-decoder.worker.js");
+      const onmessage = scope.onmessage;
+      expect(typeof onmessage).toBe("function");
+      onmessage!({ data: { kind: "ping" } } as MessageEvent);
+      expect(posted[0]?.data).toEqual({ kind: "pong" });
+      posted.length = 0;
+      onmessage!({ data: { kind: "decode", id: 7, name: "Heavy.fsh",
+                           data: heavyPack } } as MessageEvent);
+      const kind = (p: { data: unknown }) =>
+        (p.data as { kind?: string }).kind;
+      const deadline = Date.now() + 30_000;
+      while (!posted.some((p) => kind(p) === "result")) {
+        if (Date.now() > deadline)
+          throw new Error("the worker entry never answered");
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const progress = posted.filter((p) => kind(p) === "progress");
+      expect(progress.length).toBeGreaterThan(0);
+      expect(progress.every((p) => (p.data as { id?: number }).id === 7))
+        .toBe(true);
+      const answer = posted.find((p) => kind(p) === "result")!;
+      const result = answer.data as { id: number; ok: boolean;
+                                     pack: DroppedPack | null };
+      expect(result.id).toBe(7);
+      expect(result.ok).toBe(true);
+      // The pixel buffers travel in the transfer list, not by copy.
+      expect(answer.transfer?.length)
+        .toBe(packTransferBuffers(result.pack).length);
+      expect(packHash(rehydratePack(result.pack!)))
+        .toBe(packHash(decodeDroppedPack("Heavy.fsh", heavyPack)));
+    } finally {
+      if (had) globals.self = before;
+      else delete globals.self;
+    }
+  }, 60_000);
 });

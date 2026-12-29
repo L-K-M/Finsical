@@ -180,6 +180,39 @@ interface SliceState {
   work: number;
 }
 
+/** Yields to the event loop without a timer. Chrome clamps nested
+ *  setTimeout(0) to ~4 ms, which stretched the sliced path to ~15x the
+ *  worker's time on a heavy pack (4.6 s vs 0.3 s); a MessageChannel
+ *  post is a plain unclamped macrotask. Falls back to setTimeout only
+ *  where MessageChannel doesn't exist. */
+const yieldChannel: MessageChannel | null =
+  typeof MessageChannel !== "undefined" ? new MessageChannel() : null;
+
+/** Who is waiting for the next message of the channel, oldest first.
+ *  One post is answered by exactly one message and messages arrive in
+ *  post order, so a queue keeps concurrent yields apart; a single
+ *  onmessage handler replaced by each yield would resolve the newest
+ *  caller twice and leave the older ones pending for ever. */
+const yieldWaiters: (() => void)[] = [];
+if (yieldChannel)
+  yieldChannel.port1.onmessage = () => yieldWaiters.shift()?.();
+
+/** The default slice yield (exported for tests). */
+export function defaultSliceYield(): Promise<void> {
+  if (yieldChannel) {
+    return new Promise((resolve) => {
+      yieldWaiters.push(resolve);
+      yieldChannel.port2.postMessage(0);
+    });
+  }
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/** Which transport the default slice yield uses (test seam). */
+export function sliceYieldTransport(): "messagechannel" | "timeout" {
+  return yieldChannel ? "messagechannel" : "timeout";
+}
+
 async function sliceCheck(st: SliceState): Promise<void> {
   if (st.isCancelled()) throw new PackDecodeCancelled();
   if (st.work >= st.sliceWork || st.now() - st.t0 > st.sliceMs) {
@@ -218,8 +251,7 @@ export async function decodeDroppedPackSliced(name: string,
     data: Uint8Array, opts: SliceOptions = {}): Promise<DroppedPack | null> {
   const st: SliceState = {
     now: opts.now ?? (() => performance.now()),
-    yieldToLoop: opts.yieldToLoop ??
-      (() => new Promise<void>((resolve) => setTimeout(resolve, 0))),
+    yieldToLoop: opts.yieldToLoop ?? defaultSliceYield,
     sliceMs: opts.sliceMs ?? 8,
     sliceWork: opts.sliceWork ?? 0x10000,
     onSlice: opts.onSlice ?? null,
