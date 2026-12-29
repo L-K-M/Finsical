@@ -22,7 +22,8 @@ import { macPictures } from "../core/data/macpics.js";
 import { AUDIO_FILE_EXT, fileSoundRecords, isAudioFileName }
   from "../core/data/snd.js";
 import { bankSounds } from "../core/data/sndbank.js";
-import { isLocalPack, metaGet, metaPut, packDelete, packGet, packPut }
+import { isLocalPack, packDelete, packGet, packPut, pageGet,
+         pagePut }
   from "./store.js";
 import { lruGet, lruSet } from "./lru.js";
 import { pickDrawableSheet } from "../core/data/swimsheet.js";
@@ -464,7 +465,7 @@ async function listPage(item: string, outer: string): Promise<string> {
     if (shared) return shared.html;
   }
   const p = (async (): Promise<CachedPage> => {
-    const hit = immutableHost(page) ? await metaGet<CachedPage>(page)
+    const hit = immutableHost(page) ? await pageGet(page)
                                     : null;
     if (hit && typeof hit.html === "string" &&
         Number.isFinite(hit.t) && Date.now() - hit.t < PAGE_TTL_MS)
@@ -479,7 +480,7 @@ async function listPage(item: string, outer: string): Promise<string> {
                    await readBody(page, r, kick, MAX_PAGE_BYTES)) };
       });
       if (immutableHost(page))
-        void metaPut(page, fresh).catch(() => {});
+        void pagePut(page, fresh).catch(() => {});
       return fresh;
     } catch (e) {
       // Stale serve keeps offline browsing working. The memoized
