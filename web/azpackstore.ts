@@ -8,12 +8,16 @@ import { zipSync, unzipSync } from "fflate";
 import type { Zippable } from "fflate";
 import { LOCAL_PREFIX } from "./store.js";
 
-/** Zip a folder's files into a single blob for packPut. */
+/** Zip a folder's files into a single blob for packPut. Level 0
+ *  (store, no deflate): pack pictures are already compressed, so
+ *  deflating them only costs time on the tank's thread and can even
+ *  grow the blob. The stored size stays within zip-header overhead of
+ *  the folder's own size. */
 export function zipFiles(files: Map<string, Uint8Array>): Uint8Array {
   const zippable: Zippable = {};
   for (const [path, data] of files)
     zippable[path] = data;
-  return zipSync(zippable);
+  return zipSync(zippable, { level: 0 });
 }
 
 /** Unzip a stored blob back into a path -> bytes map. */
@@ -30,6 +34,26 @@ export function unzipFiles(data: Uint8Array): Map<string, Uint8Array> {
 export function azpackLocalUrl(name: string): string {
   const safe = name.replace(/[/\\]/g, "_").replace(/[^\w._-]/g, "_");
   return `${LOCAL_PREFIX}${safe}.azpack`;
+}
+
+/** The storage key for a dropped .azpack folder, keyed by the pack's
+ *  own tag as well as the folder name — two different packs in
+ *  same-named folders must not overwrite each other. When the base key
+ *  is already owned by a different pack (its add-on record carries a
+ *  different tag), a numbered suffix is tried until a free key is
+ *  found. The same pack re-dropped under the same folder name keeps
+ *  its key and replaces its bytes. `taken` maps existing keys to the
+ *  tag that owns them (from installedAddons' inner field). */
+export function azpackStorageKey(
+    tag: string, folderName: string,
+    taken: ReadonlyMap<string, string>): string {
+  const base = azpackLocalUrl(`${tag} ${folderName}`);
+  const owner = taken.get(base);
+  if (owner === undefined || owner === tag) return base;
+  for (let i = 2; ; i++) {
+    const candidate = azpackLocalUrl(`${tag} ${folderName} ${i}`);
+    if (!taken.has(candidate)) return candidate;
+  }
 }
 
 /** A read function over an unzipped folder, matching the signature

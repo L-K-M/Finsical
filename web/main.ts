@@ -66,7 +66,7 @@ import { fitThenReplace } from "./sceneryfit.js";
 import { fileSoundRecords, qualifySoundNames } from "../core/data/snd.js";
 import { isLocalPack, LOCAL_PREFIX, localPacks, packDelete, packPut, packGet,
          sndsGet, sndsMerge, sndsRemove } from "./store.js";
-import { azpackLocalUrl, zipFiles, unzipFiles, readUnzipped }
+import { azpackStorageKey, zipFiles, unzipFiles, readUnzipped }
   from "./azpackstore.js";
 import { coverCrop, decorCanvases, gravelKey, gravelStripHeight, imageCanvas,
          isBackdropImage, isGravelImage,
@@ -4601,8 +4601,18 @@ async function importDroppedFiles(entries: FileSystemEntry[],
       // Store the folder as a single zip blob so it survives a restart.
       // A full store must never cost the tank's own save: the pack still
       // applies for this session, but the keeper is told it won't persist.
+      // The key carries the pack's own tag as well as the folder name, so
+      // two different packs in same-named folders never overwrite each
+      // other; a key already owned by a different tag takes a numbered
+      // suffix. The same pack re-dropped keeps its key and updates its
+      // display name. (No migration: #573 is not merged, so no pack was
+      // ever stored under the old folder-name-only key.)
       const folderName = entries[0]?.name ?? pack.manifest.tag ?? "dropped";
-      const localUrl = azpackLocalUrl(folderName);
+      const tag = pack.manifest.tag?.trim() || folderName;
+      const taken = new Map(installedAddons
+        .filter((a) => isLocalPack(a.url) && a.url.endsWith(".azpack"))
+        .map((a) => [a.url, a.inner] as const));
+      const localUrl = azpackStorageKey(tag, folderName, taken);
       const allFiles = new Map<string, Uint8Array>();
       for (const [path, file] of flat)
         allFiles.set(path, new Uint8Array(await file.arrayBuffer()));
@@ -4620,10 +4630,14 @@ async function importDroppedFiles(entries: FileSystemEntry[],
         catch { /* keep going without that image */ }
       }
       pickBackdrop(imgs, srcUrl, true);
-      if (persisted)
-        recordInstall({ section: "fish",
-                        inner: pack.manifest.tag ?? folderName,
-                        url: localUrl });
+      if (persisted) {
+        // Re-dropping the same pack updates its display name; a new key
+        // records a fresh add-on.
+        const existing = installedAddons.find((a) => a.url === localUrl);
+        if (existing) { existing.inner = tag; saveTank(); }
+        else
+          recordInstall({ section: "fish", inner: tag, url: localUrl });
+      }
       dropSay(!persisted
         ? "Store is full — this add-on lasts for this session only."
         : azpackDropMessage({
