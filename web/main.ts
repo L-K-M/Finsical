@@ -78,6 +78,7 @@ import { placeItem, tankFit } from "./tanklayout.js";
 import type { TankLayout } from "../core/data/azn.js";
 import type { Footprint } from "./arrange.js";
 import { spotlightAlive } from "./spotlight.js";
+import { nextInfoFish } from "./infocycle.js";
 import { THERMO_H, THERMO_W, thermoCanvas, thermoTip }
   from "./thermometer.js";
 import { decodeImage } from "./decode.js";
@@ -1291,12 +1292,19 @@ window.addEventListener("blur", () => endArrangeDrag(true));
 // A tiny Mac window that follows the ⌥-clicked fish — its name, hunger
 // and mood. Closed by its close box, Escape, an ⌥-click on empty water,
 // or the fish leaving the tank. Clicking the name renames the fish.
+// Bare I opens it from the keyboard too, walking the tank fish by fish.
 let infoCard: {
   root: HTMLElement; name: HTMLElement; kind: HTMLElement;
   health: HTMLElement; hunger: HTMLElement; mood: HTMLElement; fish: Fish;
   /** The rename field, while the name is being edited. */
   edit: HTMLInputElement | null;
 } | null = null;
+/** The fish the last keyboard Get Info press showed, so the next press
+ * walks on from it — including a card Alt-click opened. */
+let infoKeyId: number | null = null;
+/** What held focus when the card opened; a keyboard close gives it
+ * back, the way alert.ts returns focus to a dialog's opener. */
+let infoOpener: HTMLElement | null = null;
 
 /** Give `f` the name `raw` (cleaned; blank clears it back to the
  * species) and save. From the Get Info card and Overview's Rename. */
@@ -1356,15 +1364,44 @@ function editInfoName(): void {
 }
 
 function closeInfo(): void {
-  infoCard?.root.remove();
+  const card = infoCard;
+  if (!card) return;
+  // Focus inside a card that leaves the page would drop to <body>;
+  // hand it back to whatever opened the card, as alerts do.
+  const hadFocus = card.root.contains(document.activeElement);
+  card.root.remove();
   infoCard = null;
+  if (hadFocus && infoOpener?.isConnected)
+    infoOpener.focus({ preventScroll: true });
+  infoOpener = null;
   laserCursor(); // the card no longer hides the dot
   requestPaint(); // the fish's name tag comes back, even while paused
+}
+
+/** Bare I: open the card without a mouse, walking the tank. Each
+ * press shows the next fish (wrapping), so every fish's health,
+ * hunger and mood are reachable by keyboard; Escape closes and gives
+ * focus back. The card itself is the announcement — focus lands on
+ * its title button, which names the fish. */
+function cycleInfo(): void {
+  const current = infoCard ? infoCard.fish.id : infoKeyId;
+  const id = nextInfoFish(sim.fish.map((f) => f.id), current);
+  if (id === null) {
+    dropSay("There are no fish in the tank to inspect.");
+    return;
+  }
+  const f = sim.fish.find((x) => x.id === id)!;
+  infoKeyId = id;
+  openInfo(f);
+  infoCard?.name.focus({ preventScroll: true });
 }
 
 function openInfo(f: Fish): void {
   if (zen) setZen(false); // the card is chrome — show it, leave zen
   closeInfo();
+  // Remember what held focus (closeInfo may have just restored the
+  // previous card's opener): a keyboard close hands it back.
+  infoOpener = document.activeElement as HTMLElement | null;
   fishTip.style.display = "none"; // the card says more
   const root = document.createElement("div");
   root.className = "finfo";
@@ -3599,6 +3636,10 @@ window.addEventListener("keydown", (e) => {
     setZen(!zen); // bare Z: ⌘Z is Undo via the Edit menu
   } else if (bare && k === "j") {
     setLaser(!laserOn); // bare J: shine the laser-pointer toy
+  } else if (bare && k === "i") {
+    // Bare I: Get Info without a mouse — Alt-click's keyboard twin.
+    // Cmd-I above is Import Add-ons; the bare key walks the tank.
+    cycleInfo();
   } else if (bare && k === "s" && !inNativeShell()) {
     // Browser-only — the app opens stats.html via Tank ▸ Tank Stats.
     // Reuse without re-navigating: a reload would wipe the 90 s trend
