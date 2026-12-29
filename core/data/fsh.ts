@@ -72,6 +72,36 @@ function bmpPalette(d: Uint8Array): [number, number, number][] {
 
 interface RawFrame { w: number; h: number; idx: Uint8Array }
 
+/** One frame's header record: where its stream sits in the payload,
+ * plus the dims and stream length — parsed without decoding pixels. */
+export interface FrameRecord {
+  g: number; f: number; w: number; h: number;
+  at: number; ln: number;
+}
+
+/** Parse a sprite stream's frame records, validating each against the
+ * payload's size; null when the stream isn't well-formed. No pixels
+ * are decoded, so the aggregate atlas budget can be checked before any
+ * RLE work. Exported for its tests. */
+export function spriteRecords(b: Uint8Array): FrameRecord[] | null {
+  if (!isSpriteStream(b)) return null;
+  const ng = u16(b, 0), nf = u16(b, 2);
+  const recs: FrameRecord[] = [];
+  let p = 8;
+  for (let g = 0; g < ng; g++) {
+    for (let f = 0; f < nf; f++) {
+      if (p + 10 > b.length) return null;
+      const w = u16(b, p), h = u16(b, p + 2), ln = u32(b, p + 6);
+      if (!(w > 0 && w < 4096 && h > 0 && h < 4096 &&
+            p + 10 + ln <= b.length && w * h <= 64 * ln + 0x400)) return null;
+      recs.push({ g, f, w, h, at: p + 10, ln });
+      p += 10 + ln;
+      p += f === nf - 1 ? (g === ng - 1 ? 0 : 6) : 4;
+    }
+  }
+  return recs;
+}
+
 /** Decode one frame's RLE stream into palette indices. Records are an
  * s16 count then data: -n repeats the next byte n times, +n copies n
  * bytes, 0 is empty. Pixels run down each column (the art is stored on
@@ -132,28 +162,30 @@ function isSpriteStream(b: Uint8Array): boolean {
   return w > 0 && w < 4096 && h > 0 && h < 4096 && 18 + ln <= b.length;
 }
 
-/** Decode one sprite-stream chunk into a group-major sheet image. */
-function spriteSheet(b: Uint8Array, palette: [number, number, number][]):
+/** Decode one sprite-stream chunk into a group-major sheet image.
+ * `decode` is injectable so tests can prove the budget check runs
+ * before any pixel is decoded. Exported for its tests. */
+export function spriteSheet(
+    b: Uint8Array, palette: [number, number, number][],
+    decode: (s: Uint8Array, w: number, h: number) => Uint8Array =
+      decodePixels):
     { meta: SpriteSheetMeta; img: IndexedImage } | null {
-  if (!isSpriteStream(b)) return null;
+  const recs = spriteRecords(b);
+  if (!recs) return null;
   const ng = u16(b, 0), nf = u16(b, 2);
-  const frames: { g: number; f: number; fr: RawFrame }[] = [];
-  let p = 8;
-  for (let g = 0; g < ng; g++) {
-    for (let f = 0; f < nf; f++) {
-      if (p + 10 > b.length) return null;
-      const w = u16(b, p), h = u16(b, p + 2), ln = u32(b, p + 6);
-      if (!(w > 0 && w < 4096 && h > 0 && h < 4096 &&
-            p + 10 + ln <= b.length && w * h <= 64 * ln + 0x400)) return null;
-      frames.push({ g, f, fr: { w, h, idx: decodePixels(b.subarray(p + 10, p + 10 + ln), w, h) } });
-      p += 10 + ln;
-      p += f === nf - 1 ? (g === ng - 1 ? 0 : 6) : 4;
-    }
-  }
-  const cw = Math.max(...frames.map((x) => x.fr.w));
-  const ch = Math.max(...frames.map((x) => x.fr.h));
+  const cw = Math.max(...recs.map((r) => r.w));
+  const ch = Math.max(...recs.map((r) => r.h));
   const sw = cw * nf, sh = ch * ng;
-  if (sw * sh > 1 << 26) return null; // reject corrupt streams before allocating
+  // Reject over-budget streams before decoding any pixels: frames tile
+  // into cellW x cellH cells, so sum(w*h) <= sw*sh, and this one check
+  // bounds all the RLE work and every frame buffer the stream can ask
+  // for. Decoding first would let a small stream amplify into billions
+  // of pixel writes before the check ran.
+  if (sw * sh > 1 << 26) return null;
+  const frames: { g: number; f: number; fr: RawFrame }[] = recs.map((r) => ({
+    g: r.g, f: r.f,
+    fr: { w: r.w, h: r.h, idx: decode(b.subarray(r.at, r.at + r.ln), r.w, r.h) },
+  }));
   const sheet = new Uint8Array(sw * sh);
   for (const { g, f, fr } of frames)
     for (let y = 0; y < fr.h; y++)
@@ -172,6 +204,14 @@ function spriteSheet(b: Uint8Array, palette: [number, number, number][]):
  * Parse a whole pack and return chunk-name → SpriteSheet for every
  * decodable sprite stream, sharing the first BMP chunk's palette.
  */
+/** Total atlas pixels one pack may decode across all its sprite
+ * streams. Each stream is capped at 1<<26 on its own, but a pack can
+ * hold many chunks, and a crafted one can put a near-cap stream in
+ * each — the per-stream cap alone doesn't bound the pack's total.
+ * Real packs hold two streams (adult + baby) of a few hundred thousand
+ * pixels; 256M leaves a wide margin. */
+export const MAX_PACK_SHEET_PIXELS = 1 << 28;
+
 export function fshToSheets(d: Uint8Array): Map<string, SpriteSheet> {
   const chunks = packChunks(d);
   let palette: [number, number, number][] = [];
@@ -183,9 +223,22 @@ export function fshToSheets(d: Uint8Array): Map<string, SpriteSheet> {
   }
   for (let i = palette.length; i < 256; i++) palette.push([i, i, i]);
   const sheets = new Map<string, SpriteSheet>();
+  let pixels = 0;
   for (const c of chunks) {
+    // Budget check on the header records, before spriteSheet decodes:
+    // a stream past the remaining budget is skipped, keeping the
+    // sheets before it.
+    const recs = spriteRecords(c.payload);
+    if (!recs) continue;
+    const cw = Math.max(...recs.map((r) => r.w));
+    const ch = Math.max(...recs.map((r) => r.h));
+    const area = cw * u16(c.payload, 2) * ch * u16(c.payload, 0);
+    if (pixels + area > MAX_PACK_SHEET_PIXELS) continue;
     const r = spriteSheet(c.payload, palette);
-    if (r) sheets.set(`chunk@${c.pos.toString(16)}`, new SpriteSheet(r.meta, r.img));
+    if (r) {
+      pixels += area;
+      sheets.set(`chunk@${c.pos.toString(16)}`, new SpriteSheet(r.meta, r.img));
+    }
   }
   return sheets;
 }

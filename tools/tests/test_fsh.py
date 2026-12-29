@@ -109,6 +109,26 @@ class TestSpriteStream(unittest.TestCase):
         frames = list(iter_frames(blob))
         self.assertEqual(len(frames), 1)
 
+    def test_records_parse_without_decoding(self):
+        # iter_frame_records is the header pass _sprite_sheet budgets on:
+        # it must yield every record without calling decode_pixels.
+        import tools.az.fsh as fsh_mod
+        blob = build_fsh(2, [(4, 4, bytes(16))] * 2)
+        orig = fsh_mod.decode_pixels
+
+        def boom(*_a):
+            raise AssertionError("decode_pixels called")
+
+        fsh_mod.decode_pixels = boom
+        try:
+            recs = list(fsh_mod.iter_frame_records(blob))
+        finally:
+            fsh_mod.decode_pixels = orig
+        self.assertEqual([(g, f, w, h) for g, f, w, h, _a, _s in recs],
+                         [(0, 0, 4, 4), (0, 1, 4, 4)])
+        # iter_frames decodes on top of the same records.
+        self.assertEqual(len(list(iter_frames(blob))), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
