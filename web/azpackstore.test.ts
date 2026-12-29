@@ -119,6 +119,37 @@ describe("azpackStorageKey", () => {
     expect(key).toBe("local:Alpha_Pack_4.azpack");
   });
 
+  it("reuses the suffix key the same tag already owns (no copy accumulation)", () => {
+    // Two tags that clean to the same characters (e.g. two Japanese
+    // names of the same length — every non-ASCII char becomes "_").
+    // Drop A, then B three times: A keeps the base key, B keeps _2.
+    // Without reusing the owned suffix, each B drop would mint a new
+    // key and every copy would stay in the store.
+    const tagA = "日本語"; // cleans to "___"
+    const tagB = "한국어"; // also cleans to "___"
+    const taken = new Map<string, string>();
+
+    // Drop A.
+    const keyA = azpackStorageKey(tagA, "Pack", taken);
+    taken.set(keyA, tagA);
+
+    // Drop B — base is owned by A, so B takes _2.
+    const keyB1 = azpackStorageKey(tagB, "Pack", taken);
+    taken.set(keyB1, tagB);
+    expect(keyB1).not.toBe(keyA);
+
+    // Drop B again — must reuse _2, not mint _3.
+    const keyB2 = azpackStorageKey(tagB, "Pack", taken);
+    expect(keyB2).toBe(keyB1);
+
+    // Drop B a third time — still _2.
+    const keyB3 = azpackStorageKey(tagB, "Pack", taken);
+    expect(keyB3).toBe(keyB1);
+
+    // Exactly two keys at the end.
+    expect(taken.size).toBe(2);
+  });
+
   it("sanitizes special characters in tag and folder name", () => {
     const key = azpackStorageKey("My Pack!", "Folder/Sub", new Map());
     expect(key.startsWith("local:")).toBe(true);

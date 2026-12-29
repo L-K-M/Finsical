@@ -40,10 +40,13 @@ export function azpackLocalUrl(name: string): string {
  *  own tag as well as the folder name — two different packs in
  *  same-named folders must not overwrite each other. When the base key
  *  is already owned by a different pack (its add-on record carries a
- *  different tag), a numbered suffix is tried until a free key is
- *  found. The same pack re-dropped under the same folder name keeps
- *  its key and replaces its bytes. `taken` maps existing keys to the
- *  tag that owns them (from installedAddons' inner field). */
+ *  different tag), a numbered suffix is tried until a key that is
+ *  either free or already owned by the same tag is found — so the same
+ *  pack re-dropped keeps its key instead of accumulating copies.
+ *  `taken` maps existing keys to the tag that owns them (from
+ *  installedAddons' inner field). Tags that clean to the same
+ *  characters (two Japanese names of the same length, say) share a
+ *  base key; the suffix keeps them apart. */
 export function azpackStorageKey(
     tag: string, folderName: string,
     taken: ReadonlyMap<string, string>): string {
@@ -52,7 +55,9 @@ export function azpackStorageKey(
   if (owner === undefined || owner === tag) return base;
   for (let i = 2; ; i++) {
     const candidate = azpackLocalUrl(`${tag} ${folderName} ${i}`);
-    if (!taken.has(candidate)) return candidate;
+    const candidateOwner = taken.get(candidate);
+    if (candidateOwner === undefined || candidateOwner === tag)
+      return candidate;
   }
 }
 
