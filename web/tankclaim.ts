@@ -129,14 +129,6 @@ export function claimTank(onLost: () => void,
   }): TankClaim {
   const id = `t${Date.now().toString(36)}${Math.random().toString(36)
     .slice(2)}`;
-<<<<<<< HEAD
-  const spectator = (): TankClaim =>
-    ({ owned: false,
-       ownerGone: () =>
-         !leaseAlive(readLease(storage.get()), Date.now()) });
-  if (!tryClaim(storage, id, Date.now()))
-    return spectator();
-=======
   const spectate = (): TankClaim => ({
     owned: false,
     ownerGone: () => !leaseAlive(readLease(storage.get()), Date.now()),
@@ -149,7 +141,6 @@ export function claimTank(onLost: () => void,
     if (!rival || !takesBack(rival, held.get())) return spectate();
     storage.set(JSON.stringify({ id, at: Date.now() }));
   }
->>>>>>> refs/remotes/prhead/550
   // Null read-back = unwritable store (private mode): nothing to
   // coordinate with, hold the claim without a heartbeat. A different
   // id = a rival's claim landed between our write and this read —
@@ -157,21 +148,15 @@ export function claimTank(onLost: () => void,
   const back = readLease(storage.get());
   if (back === null) return { owned: true, ownerGone: () => false };
   if (back.id !== id) {
-<<<<<<< HEAD
-    if (leaseAlive(back, Date.now()))
-      return spectator();
-=======
     if (leaseAlive(back, Date.now())) return spectate();
->>>>>>> refs/remotes/prhead/550
     storage.set(JSON.stringify({ id, at: Date.now() }));
     // Verify the retake like the initial claim: a live rival that
     // overwrote it wins, or two stale-claim observers would both
     // "retake" and run as dual owners until the first beat.
     const retaken = readLease(storage.get());
     if (retaken !== null && retaken.id !== id &&
-<<<<<<< HEAD
         leaseAlive(retaken, Date.now()))
-      return spectator();
+      return spectate();
     // The read-back still doesn't name us and no live rival does:
     // our writes aren't landing (a readable but unwritable store
     // still holding a stale lease). Degrade like the null read-back
@@ -179,9 +164,6 @@ export function claimTank(onLost: () => void,
     // that fails at once and reloads the tab in a loop.
     if (retaken === null || retaken.id !== id)
       return { owned: true, ownerGone: () => false };
-=======
-        leaseAlive(retaken, Date.now())) return spectate();
->>>>>>> refs/remotes/prhead/550
   }
   // Owned: the next page of this context may take the lease back.
   held.set(id);
