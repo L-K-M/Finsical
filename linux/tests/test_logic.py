@@ -1471,8 +1471,8 @@ class TestCrashExhaustedPanel(unittest.TestCase):
         self.assertTrue(limiter.allow_reload(41))
 
     def test_the_panel_words_are_the_agreed_ones(self):
-        """The coordinator's words, identical on all three shells; each
-        shell pins them in one test like this one."""
+        """The words agreed for the crash panel on all three shells;
+        each shell pins them in one test like this one."""
         self.assertEqual(logic.CRASH_PANEL_TITLE, "Finsical")
         self.assertEqual(
             logic.CRASH_PANEL_TEXT,
