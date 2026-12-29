@@ -1,7 +1,6 @@
 import { BOTTOM_PAD, DAY_TICKS, FOOD_ENTRY_Y, Sim,
          SURFACE, WAKE_LIGHT } from "../core/sim.js";
-import { DEMO_NIGHT_LIGHT, lightAt, moonbeamNight, moonIllumination,
-         nightFloor, sanitizeLighting, twilightTint } from "../core/light.js";
+import { lightAt, nightFloor, sanitizeLighting } from "../core/light.js";
 import { fishPose, pitch, restPose } from "../core/pose.js";
 import { FISH_CAP, HUNGER_SEEK, TANK_SIZE }
   from "../core/tuning.js";
@@ -111,7 +110,7 @@ import { crtClientToTank, crtTankToClient, initCrt, pictureSource,
          sanitizeCrtConfig }
   from "./crt.js";
 import { bubbleOffset, bubblePops, drawAir, drawBubblePop, drawCausticSurface,
-         drawBubbles, drawFood, drawLaser, drawLight, drawMurk,
+         drawBubbles, drawFood, drawLaser, drawLight, drawMurk, drawNight,
          drawRefraction, drawSurface, drawTorch, feedPinch, feedRoom, keepTorch,
          paintSmudges, smudgePrint, sunFactor, tapBubble, torchShows }
   from "./water.js";
@@ -5004,7 +5003,8 @@ function render(now: Date, target: RenderTarget = "screen"): void {
     torchOn() ? lastHover : null;
   torchLit = torch !== null;
   if (torch) keepTorch(ctx, torch.x, torch.y, 1 - sun);
-  drawNight(now);
+  drawNight(ctx, { light: sim.light, lighting, minutes: minutesOfDay(now),
+    cycle: (sim.tickCount % DAY_TICKS) / DAY_TICKS, moonMs: now.getTime() });
   if (torch) drawTorch(ctx);
 
   // The laser dot rides over the night veil: it is the brightest thing
@@ -5042,66 +5042,6 @@ function render(now: Date, target: RenderTarget = "screen"): void {
     drawBoot(ctx, "parade", paradeIcons);
     ctx.restore();
   }
-}
-
-/** Night's blue, multiplied over the scene at the darkest demo night:
- * the water keeps its blues while warm colors fade. A dim blue screen
- * then lifts the shadows, so fish read as moonlit gray rather than
- * sinking into black. */
-const NIGHT_TINT = { r: 70, g: 90, b: 150 };
-const NIGHT_LIFT = { r: 26, g: 34, b: 60 };
-/** Moonbeam strength under a full moon. */
-const MOONBEAM_ALPHA = 0.08;
-function drawNight(now: Date): void {
-  const k = Math.min(1, (1 - sim.light) / (1 - DEMO_NIGHT_LIGHT));
-  const W = TANK.width, H = TANK.height;
-  ctx.save();
-  if (k > 0.01) {
-    const mix = (c: number): number => Math.round(255 - (255 - c) * k);
-    ctx.globalCompositeOperation = "multiply";
-    ctx.fillStyle =
-      `rgb(${mix(NIGHT_TINT.r)},${mix(NIGHT_TINT.g)},${mix(NIGHT_TINT.b)})`;
-    ctx.fillRect(0, 0, W, H);
-    ctx.globalCompositeOperation = "screen";
-    ctx.fillStyle = `rgb(${Math.round(NIGHT_LIFT.r * k)},` +
-      `${Math.round(NIGHT_LIFT.g * k)},${Math.round(NIGHT_LIFT.b * k)})`;
-    ctx.fillRect(0, 0, W, H);
-  }
-  const cycle = (sim.tickCount % DAY_TICKS) / DAY_TICKS;
-  const tint = twilightTint(lighting, minutesOfDay(now), cycle);
-  if (tint) {
-    // Warmest at the surface, where the low sun comes in. Soft-light
-    // leaves black black and warms midtones — source-over lifted the
-    // whole tank toward brown mud instead.
-    const rgb = `${tint.r},${tint.g},${tint.b}`;
-    const g = ctx.createLinearGradient(0, 0, 0, H);
-    g.addColorStop(0,
-      `rgba(${rgb},${Math.min(1, 2 * tint.a).toFixed(3)})`);
-    g.addColorStop(1, `rgba(${rgb},${(0.6 * tint.a).toFixed(3)})`);
-    ctx.globalCompositeOperation = "soft-light";
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, W, H);
-  }
-  // Timer nights get a faint slanted moonbeam that waxes and wanes
-  // with the real moon, so an evening tank has something to glow.
-  // moonbeamNight owns the mode and lamp gates: a lamp-off tank sits
-  // at the demo floor in every mode and is not a timer night.
-  const night = moonbeamNight(lighting, sim.light);
-  const beam = MOONBEAM_ALPHA * night * moonIllumination(now.getTime());
-  if (beam > 0.002) {
-    const x0 = W * 0.62, slant = 70, half = 20;
-    const g = ctx.createLinearGradient(x0 - half, 0, x0 + half, 0);
-    g.addColorStop(0, "rgba(200,220,255,0)");
-    g.addColorStop(0.5, `rgba(200,220,255,${beam.toFixed(3)})`);
-    g.addColorStop(1, "rgba(200,220,255,0)");
-    ctx.globalCompositeOperation = "lighter";
-    ctx.fillStyle = g;
-    // Skewed so the beam leans down and to the left; the gradient
-    // skews with it and stays centered across the beam.
-    ctx.transform(1, 0, -slant / H, 1, 0, 0);
-    ctx.fillRect(x0 - half, 0, half * 2, H);
-  }
-  ctx.restore();
 }
 
 // ---- the cat ------------------------------------------------------------
