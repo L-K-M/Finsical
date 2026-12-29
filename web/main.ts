@@ -43,6 +43,7 @@ import { clampDecorCopies, decorCopyRoom, decorRefusal, fetchAddon,
          usableProblem, COLLECTIONS, isArchiveUrl }
   from "./import.js";
 import { SWAY_AMP, SWAY_BANDS, swayOffset } from "./sway.js";
+import { fitThenReplace } from "./sceneryfit.js";
 import { fileSoundRecords, qualifySoundNames } from "../core/data/snd.js";
 import { isLocalPack, LOCAL_PREFIX, localPacks, packDelete, packPut, sndsGet,
          sndsMerge, sndsRemove } from "./store.js";
@@ -1486,17 +1487,11 @@ function pickBackdrop(images: Iterable<IndexedImage>, src: string,
     if (!isBackdropImage(img, TANK)) continue;
     if (!best || img.w * img.h > best.w * best.h) best = img;
   }
-  // Fit first, then delete-then-set: Map keeps an existing key's
-  // insertion position, so re-picks must reinsert to keep key order ==
-  // install recency. Fitting before deleting means a throwing fit
-  // (corrupt image data) leaves the old entry — and the canvas currently
-  // on screen — in place instead of losing the picture.
-  if (best) { const fitted = fitBackdrop(best);
-              backdropByPack.delete(src);
-              backdropByPack.set(src, fitted); }
-  if (gravel) { const fitted = fitGravel(gravel);
-                gravelByPack.delete(src);
-                gravelByPack.set(src, fitted); }
+  // Fit first, then delete-then-set (fitThenReplace): a throwing fit
+  // leaves the old entry — and the canvas currently on screen — in
+  // place instead of losing the picture.
+  if (best) fitThenReplace(backdropByPack, src, best, fitBackdrop);
+  if (gravel) fitThenReplace(gravelByPack, src, gravel, fitGravel);
   // A pack with no qualifying art leaves the current winner in place.
   if (best && showsOnLoad("backdrop", src, live)) {
     backdropCv = backdropByPack.get(src)!; backdropSrc = src;
@@ -1513,9 +1508,7 @@ function pickGravel(images: Iterable<IndexedImage>, src: string,
     if (isGravelImage(img, TANK.width) &&
         (!gravel || img.w > gravel.w)) gravel = img;
   }
-  if (gravel) { const fitted = fitGravel(gravel);
-                gravelByPack.delete(src);
-                gravelByPack.set(src, fitted); }
+  if (gravel) fitThenReplace(gravelByPack, src, gravel, fitGravel);
   if (gravel && showsOnLoad("gravel", src, live)) {
     gravelCv = gravelByPack.get(src)!; gravelSrc = src;
   }
