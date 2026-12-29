@@ -215,6 +215,25 @@ describe("spriteSheet", () => {
     expect(r!.meta.cellH).toBe(131);
     expect([...r!.img.idx].every((px) => px === 5 || px === 0)).toBe(true);
   });
+
+  it("skips streams past the pack-wide atlas budget", () => {
+    // Each stream's atlas is 7749x7749 = 60,047,001 pixels — under the
+    // per-stream 1<<26 cap, but five of them exceed MAX_PACK_SHEET_PIXELS
+    // (1<<28), so only the first four decode and the rest are skipped
+    // before any of their pixels are decoded.
+    const w = 123, ln = 221; // per-frame guard: w*w <= 64*ln + 0x400
+    const s = new Uint8Array(ln);
+    const v = -(w * w); // one color run filling the frame
+    s[0] = v & 0xff; s[1] = (v >> 8) & 0xff; s[2] = 5;
+    const chunk = rawFsh(63, 63, w, w, s);
+    const pack = buildChunkPack(chunk, chunk, chunk, chunk, chunk);
+    const sheets = fshToSheets(pack);
+    expect(sheets.size).toBe(4);
+    for (const sh of sheets.values()) {
+      expect(sh.img.w).toBe(63 * w);
+      expect(sh.img.h).toBe(63 * w);
+    }
+  });
 });
 
 describe("decodePixels", () => {

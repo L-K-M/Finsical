@@ -40,13 +40,13 @@ class TestSpriteSheet(unittest.TestCase):
             _sprite_sheet(blob)
 
     def test_cap_is_checked_before_any_pixels_decode(self):
-        # Same over-cap grid, but every frame large enough that decoding
-        # all of them first is the expensive part: 63x63 frames of 512px
-        # decode ~1.04G pixels from a ~16 MB payload on the old path.
-        # The cap must raise from the header records alone.
+        # The over-cap grid with decode_pixels rigged to explode: if the
+        # cap ran after decoding, the AssertionError would surface
+        # instead of the ValueError.
         import tools.az.emit as emit_mod
-        cells = [(512, 512, bytes(512 * 512))] * (63 * 63)
-        blob = build_fsh(63, cells)
+        cells = [(131, 131, bytes(i % 251 for i in range(131 * 131)))]
+        cells += [(1, 1, b"\0")] * (63 * 63 - 1)
+        blob = build_fsh(63, cells)  # atlas 8253x8253 = 68,112,009 px
         orig = emit_mod.decode_pixels
 
         def boom(*_a):
@@ -61,6 +61,28 @@ class TestSpriteSheet(unittest.TestCase):
         # And within budget, decoding does happen (positive control).
         small = build_fsh(2, [(4, 4, bytes(16))] * 2)
         self.assertIsNotNone(_sprite_sheet(small))
+
+    def test_pack_budget_is_checked_before_decoding(self):
+        # A grid under the per-stream cap (7749x7749 = 60M px) but over a
+        # tiny remaining budget: the budget ValueError must come from the
+        # header records, before decode_pixels runs.
+        import tools.az.emit as emit_mod
+        cells = [(123, 123, bytes(i % 251 for i in range(123 * 123)))]
+        cells += [(1, 1, b"\0")] * (63 * 63 - 1)
+        blob = build_fsh(63, cells)
+        orig = emit_mod.decode_pixels
+
+        def boom(*_a):
+            raise AssertionError("decode_pixels called before the budget")
+
+        emit_mod.decode_pixels = boom
+        try:
+            with self.assertRaises(ValueError):
+                _sprite_sheet(blob, budget=1000)
+        finally:
+            emit_mod.decode_pixels = orig
+        # The same stream within the default pack budget still decodes.
+        self.assertIsNotNone(_sprite_sheet(blob))
 
     def test_not_a_sprite_stream_reads_as_none(self):
         self.assertIsNone(_sprite_sheet(b"BM" + b"\0" * 64))

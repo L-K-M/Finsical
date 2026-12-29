@@ -13,6 +13,12 @@ import struct
 import sys
 
 from .fsh import Frame, decode_pixels, is_sprite_stream, iter_frame_records
+
+# Total atlas pixels one pack may decode across all its sprite-stream
+# chunks — MAX_PACK_SHEET_PIXELS in core/data/fsh.ts. Real packs hold two
+# streams of a few hundred thousand pixels each; this leaves a wide
+# margin while bounding a crafted pack that fills every chunk.
+MAX_PACK_SHEET_PIXELS = 1 << 28
 from .img import bmp_palette, read_bmp_indexed, save_indexed_png
 from .macpics import mac_pictures
 from .pack import Pack
@@ -25,12 +31,14 @@ def _chunk_name(c):
     return f"{rid}_{sub}_{c.pos:x}"
 
 
-def _sprite_sheet(payload: bytes):
+def _sprite_sheet(payload: bytes, budget: int = MAX_PACK_SHEET_PIXELS):
     """Decode a sprite-stream chunk into a grid sheet.
 
     Returns (groups, frames_per_group, cell_w, cell_h, sheet_idx, dims)
     where dims lists each frame's (group, frame, w, h) in emission order,
-    or None if the payload isn't a sprite stream.
+    or None if the payload isn't a sprite stream. `budget` is how many
+    atlas pixels the caller still allows this stream; over it the ValueError
+    fires before any pixels are decoded.
     """
     if not is_sprite_stream(payload):
         return None
@@ -52,6 +60,9 @@ def _sprite_sheet(payload: bytes):
     # return None so emit() records the reason on the chunk.
     if sw * sh > 1 << 26:
         raise ValueError(f"sprite sheet {sw}x{sh} exceeds 1<<26 pixels")
+    if sw * sh > budget:
+        raise ValueError(f"sprite sheet {sw}x{sh} exceeds the pack's "
+                         f"remaining budget of {budget} pixels")
     frames = [(g, f, Frame(w, h, a, decode_pixels(stream, w, h)))
               for g, f, w, h, a, stream in recs]
     sheet = bytearray(sw * sh)
@@ -79,6 +90,10 @@ def emit(pack: Pack, outdir: str) -> dict:
     pal += [(i, i, i) for i in range(len(pal), 256)]  # sprite indices are 8-bit
 
     records = []
+    # Total atlas pixels across all sprite-stream chunks, as
+    # MAX_PACK_SHEET_PIXELS in core/data/fsh.ts: the per-stream cap
+    # doesn't bound a pack that puts a near-cap stream in every chunk.
+    sheet_pixels = 0
     for c in pack.chunks:
         fname = _chunk_name(c)
         raw_path = f"chunks/{fname}.bin"
@@ -106,7 +121,11 @@ def emit(pack: Pack, outdir: str) -> dict:
                 rec["w"], rec["h"] = w, h
         else:
             try:
-                sheet = _sprite_sheet(c.payload)
+                sheet = _sprite_sheet(c.payload,
+                                      MAX_PACK_SHEET_PIXELS - sheet_pixels)
+                if sheet is not None:
+                    ng, nf, cw, ch, _idx, _dims = sheet
+                    sheet_pixels += cw * nf * ch * ng
             except Exception as e:
                 sheet = None
                 rec["spriteError"] = str(e)

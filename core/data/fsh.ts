@@ -204,6 +204,14 @@ export function spriteSheet(
  * Parse a whole pack and return chunk-name → SpriteSheet for every
  * decodable sprite stream, sharing the first BMP chunk's palette.
  */
+/** Total atlas pixels one pack may decode across all its sprite
+ * streams. Each stream is capped at 1<<26 on its own, but a pack can
+ * hold many chunks, and a crafted one can put a near-cap stream in
+ * each — the per-stream cap alone doesn't bound the pack's total.
+ * Real packs hold two streams (adult + baby) of a few hundred thousand
+ * pixels; 256M leaves a wide margin. */
+export const MAX_PACK_SHEET_PIXELS = 1 << 28;
+
 export function fshToSheets(d: Uint8Array): Map<string, SpriteSheet> {
   const chunks = packChunks(d);
   let palette: [number, number, number][] = [];
@@ -215,9 +223,22 @@ export function fshToSheets(d: Uint8Array): Map<string, SpriteSheet> {
   }
   for (let i = palette.length; i < 256; i++) palette.push([i, i, i]);
   const sheets = new Map<string, SpriteSheet>();
+  let pixels = 0;
   for (const c of chunks) {
+    // Budget check on the header records, before spriteSheet decodes:
+    // a stream past the remaining budget is skipped, keeping the
+    // sheets before it.
+    const recs = spriteRecords(c.payload);
+    if (!recs) continue;
+    const cw = Math.max(...recs.map((r) => r.w));
+    const ch = Math.max(...recs.map((r) => r.h));
+    const area = cw * u16(c.payload, 2) * ch * u16(c.payload, 0);
+    if (pixels + area > MAX_PACK_SHEET_PIXELS) continue;
     const r = spriteSheet(c.payload, palette);
-    if (r) sheets.set(`chunk@${c.pos.toString(16)}`, new SpriteSheet(r.meta, r.img));
+    if (r) {
+      pixels += area;
+      sheets.set(`chunk@${c.pos.toString(16)}`, new SpriteSheet(r.meta, r.img));
+    }
   }
   return sheets;
 }
