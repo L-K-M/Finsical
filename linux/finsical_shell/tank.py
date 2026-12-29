@@ -237,8 +237,9 @@ class TankWindow:
         overlay.add_overlay(strip)
         self._strip = strip
         # The crash panel, hidden until the page keeps dying past the
-        # reload cap. The coordinator's words, identical on all three
-        # shells: title, one sentence, a second line set only after the
+        # reload cap. The words agreed for all three shells (macOS,
+        # Android, Linux), so the panel reads the same everywhere:
+        # title, one sentence, a second line set only after the
         # store has been read, then Try Again (the default), Export
         # Saved Tank…, and after the second failure in a row Start with
         # an Empty Tank.

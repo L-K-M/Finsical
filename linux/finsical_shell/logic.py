@@ -1253,8 +1253,9 @@ STORED_TANK_OP = "storedTank"
 TANK_STORE_SIDECAR_KEY = TANK_STORE_KEY + ".unreadable"
 
 # What the window shows after the last automatic reload of a page that
-# keeps dying. The coordinator fixed these words for all three shells
-# (macOS, Android, Linux); each shell pins them in one test.
+# keeps dying. These are the words agreed for the crash panel on all
+# three shells (macOS, Android, Linux) so the panel reads the same
+# everywhere; each shell pins them in one test.
 CRASH_PANEL_TITLE = "Finsical"
 CRASH_PANEL_TEXT = (
     "The tank keeps stopping, so Finsical no longer restarts it by itself."
