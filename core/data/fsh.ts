@@ -90,7 +90,7 @@ export function decodePixels(s: Uint8Array, w: number, h: number): Uint8Array {
  *  can hand the event loop back between yields and resume exactly where
  *  it stopped. Draining it without awaiting is decodePixels. */
 export function* decodePixelsSteps(s: Uint8Array, w: number, h: number,
-                                   out: Uint8Array): Generator<void> {
+                                   out: Uint8Array): Generator<number, void> {
   const total = w * h;
   // `out` comes in zero-filled — padding comes free.
   const n = s.length;
@@ -109,7 +109,7 @@ export function* decodePixelsSteps(s: Uint8Array, w: number, h: number,
         for (let k = 0; k < run; k++) {
           out[y * w + x] = c;
           if (++y === h) { y = 0; x++; }
-          if ((++tick & 0xffff) === 0) yield;
+          if (++tick === 0x10000) { yield tick; tick = 0; }
         }
       }
       o += run;
@@ -123,7 +123,7 @@ export function* decodePixelsSteps(s: Uint8Array, w: number, h: number,
       for (let k = 0, j = i + 2; k < avail; k++, j++) {
         out[y * w + x] = s[j]!;
         if (++y === h) { y = 0; x++; }
-        if ((++tick & 0xffff) === 0) yield;
+        if (++tick === 0x10000) { yield tick; tick = 0; }
       }
       o += run;
       y = o % h;

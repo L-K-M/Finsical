@@ -25,7 +25,7 @@ export function decodeBmp(d: Uint8Array): IndexedImage | null {
  *  can hand the event loop back between yields and resume exactly where
  *  it stopped. Draining it without awaiting is decodeBmp. */
 export function* decodeBmpSteps(d: Uint8Array):
-    Generator<void, IndexedImage | null> {
+    Generator<number, IndexedImage | null> {
   if (!isBmp(d) || d.length < 54) return null;
   const size = u32(d, 2), pxOff = u32(d, 10), hdr = u32(d, 14);
   if (hdr < 40) return null; // BITMAPINFOHEADER or newer only
@@ -55,7 +55,7 @@ export function* decodeBmpSteps(d: Uint8Array):
       if (base + w > d.length) break;
       idx.set(d.subarray(base, base + w), y * w);
       tick += w;
-      if (tick >= 0x40000) { tick = 0; yield; }
+      if (tick >= 0x40000) { yield tick; tick = 0; }
     }
   } else {
     // RLE8: command stream, first stored scanline = image bottom.
@@ -70,7 +70,7 @@ export function* decodeBmpSteps(d: Uint8Array):
         if (n) {
           for (let k = 0; k < n; k++) {
             run.push(v);
-            if ((++tick & 0xffff) === 0) yield;
+            if (++tick === 0x10000) { yield tick; tick = 0; }
           }
         } else if (v === 0) { // end of line
           break;
@@ -88,13 +88,13 @@ export function* decodeBmpSteps(d: Uint8Array):
           } else {
             for (let k = 0; k < dx; k++) {
               run.push(0);
-              if ((++tick & 0xffff) === 0) yield;
+              if (++tick === 0x10000) { yield tick; tick = 0; }
             }
           }
         } else { // absolute run of v bytes
           for (let k = 0; k < v && p + k < end; k++) {
             run.push(d[p + k] ?? 0);
-            if ((++tick & 0xffff) === 0) yield;
+            if (++tick === 0x10000) { yield tick; tick = 0; }
           }
           p += v + (v & 1); // absolute runs pad to even
         }

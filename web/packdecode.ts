@@ -140,14 +140,23 @@ function macPicture(name: string, stem: string, data: Uint8Array):
 // still for long. Results are byte-identical (web/packdecode.test.ts
 // hashes all fixtures through both paths).
 
-/** Test seams and the slice budget for decodeDroppedPackSliced. */
+/** Test seams and the slice budgets for decodeDroppedPackSliced. */
 export interface SliceOptions {
-  /** Decode at most this much per slice before yielding; default 8 ms,
-   *  under the 16 ms frame budget with room for one decode step and the
-   *  yield's own timer clamp. */
+  /** Decode at most this many work units (pixels/bytes, yielded by the
+   *  decode generators) between two pauses; default 64k, so one pause
+   *  boundary plus one generator step bounds every slice at ~128k
+   *  units regardless of machine speed. This is the real budget —
+   *  milliseconds measure the machine, not the work. */
+  sliceWork?: number;
+  /** Also pause after this much wall time per slice; default 8 ms,
+   *  under the 16 ms frame budget with room for the yield's own timer
+   *  clamp. */
   sliceMs?: number;
   now?: () => number;
   yieldToLoop?: () => Promise<void>;
+  /** Called after each pause with the work units and ms since the
+   *  previous one — the machine-independent slice measurement. */
+  onSlice?: (work: number, ms: number) => void;
   /** Set to stop between slices; the promise rejects with
    *  PackDecodeCancelled. */
   isCancelled?: () => boolean;
@@ -164,29 +173,37 @@ interface SliceState {
   now: () => number;
   yieldToLoop: () => Promise<void>;
   sliceMs: number;
+  sliceWork: number;
+  onSlice: ((work: number, ms: number) => void) | null;
   isCancelled: () => boolean;
   t0: number;
+  work: number;
 }
 
 async function sliceCheck(st: SliceState): Promise<void> {
   if (st.isCancelled()) throw new PackDecodeCancelled();
-  if (st.now() - st.t0 > st.sliceMs) {
+  if (st.work >= st.sliceWork || st.now() - st.t0 > st.sliceMs) {
+    st.onSlice?.(st.work, st.now() - st.t0);
     await st.yieldToLoop();
     st.t0 = st.now();
+    st.work = 0;
     if (st.isCancelled()) throw new PackDecodeCancelled();
   }
 }
 
-/** Run a decode-steps generator to completion, yielding to the event
- *  loop whenever a slice has run long. The generator's own yield points
- *  (every ~64k pixels) keep each piece small; this adds the time budget
- *  between pieces. */
-async function driveSteps<T>(gen: Generator<void, T>,
+/** Run a decode-steps generator to completion, pausing whenever the
+ *  work since the last pause reaches the slice budget (or the time
+ *  budget trips). The generators yield their unit count every ~64k
+ *  pixels, so each piece between two pauses is bounded in work, not
+ *  just in time. */
+async function driveSteps<T>(gen: Generator<number, T>,
                              st: SliceState): Promise<T> {
   let r = gen.next();
   while (!r.done) {
     await sliceCheck(st);
     r = gen.next();
+    const v = r.value as unknown;
+    st.work += typeof v === "number" ? v : 0;
   }
   return r.value;
 }
@@ -204,8 +221,11 @@ export async function decodeDroppedPackSliced(name: string,
     yieldToLoop: opts.yieldToLoop ??
       (() => new Promise<void>((resolve) => setTimeout(resolve, 0))),
     sliceMs: opts.sliceMs ?? 8,
+    sliceWork: opts.sliceWork ?? 0x10000,
+    onSlice: opts.onSlice ?? null,
     isCancelled: opts.isCancelled ?? (() => false),
     t0: 0,
+    work: 0,
   };
   st.t0 = st.now();
   const stem = name.replace(/(^|\/)\._/, "$1").replace(/\.[^./]+$/, "") ||
