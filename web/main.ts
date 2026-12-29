@@ -4952,7 +4952,8 @@ function importDroppedFiles(entries: FileSystemEntry[],
       // Store the folder as a single zip blob so it survives a restart.
       // A full store must never cost the tank's own save: the pack still
       // applies for this session, but the keeper is told it won't persist.
-      const name = azpackName(folder, pack.manifest.names);
+      const name = azpackName(folder, pack.manifest.names,
+                              pack.manifest.tag);
       const allFiles = new Map<string, Uint8Array>();
       for (const [path, file] of flat)
         allFiles.set(path, new Uint8Array(await file.arrayBuffer()));

@@ -90,6 +90,15 @@ describe("azpackName", () => {
     expect(azpackName("", [{ name: 7 }])).toBe("Dropped folder");
     expect(azpackName(".azpack", [{ name: "  " }])).toBe("Dropped folder");
   });
+
+  it("takes the tag of a hand-made pack, never the original's file type", () => {
+    expect(azpackName("", [], "Reef")).toBe("Reef");
+    expect(azpackName("", [{ name: "Neon Tetra" }], "Reef")).toBe("Neon Tetra");
+    expect(azpackName("out", [], "Reef")).toBe("out");
+    expect(azpackName("", [], "XXXX")).toBe("Dropped folder");
+    expect(azpackName("", [], "")).toBe("Dropped folder");
+    expect(azpackName("", [], 7)).toBe("Dropped folder");
+  });
 });
 
 describe("azpackStorageKey", () => {

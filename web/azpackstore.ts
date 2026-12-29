@@ -38,14 +38,19 @@ export function azpackLocalUrl(name: string): string {
 
 /** What a dropped .azpack folder is called: its own name without the
  *  extension, as a dropped file is. Files dropped without their folder
- *  take the first name in the pack. The manifest's tag names nothing:
- *  it is the original file's type, "XXXX" in every fish pack. */
+ *  take the first name in the pack, then its tag. A converted pack's tag
+ *  names nothing: it is the original file's type, "XXXX" in every fish
+ *  pack. Only a pack made by hand has a name there. */
 export function azpackName(folder: string,
-                           names: readonly { name?: unknown }[] = []): string {
+                           names: readonly { name?: unknown }[] = [],
+                           tag?: unknown): string {
   const own = folder.replace(/\.azpack$/i, "").trim();
   if (own) return own;
-  const inside = names[0]?.name;
-  return typeof inside === "string" && inside.trim() || "Dropped folder";
+  for (const inside of [names[0]?.name, tag])
+    if (typeof inside === "string" && inside.trim() &&
+        inside.trim() !== "XXXX")
+      return inside.trim();
+  return "Dropped folder";
 }
 
 /** The storage key of a dropped .azpack folder: its name, and a checksum
