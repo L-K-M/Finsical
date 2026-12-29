@@ -283,6 +283,13 @@ export function showAlert(spec: AlertSpec): Alert {
     const o = alertOriginIn(b, win.offsetWidth, win.offsetHeight);
     win.style.left = `${o.left}px`;
     win.style.top = `${o.top}px`;
+    // The stylesheet's max-height (100vh - 16px) assumes the alert
+    // starts at the viewport's top edge. On the machine screen it
+    // starts lower (o.top), so the frame — and the buttons pinned at
+    // its bottom, outside the scrolling body — would extend below the
+    // viewport and be unreachable. Cap the height by what is actually
+    // left below the alert's top, minus EDGE for the bottom margin.
+    win.style.maxHeight = `calc(100vh - ${o.top + EDGE}px)`;
   };
   // Text rewraps once the bitmap fonts arrive, and on window resizes.
   const ro = new ResizeObserver(place);
