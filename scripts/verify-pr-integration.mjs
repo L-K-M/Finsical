@@ -523,9 +523,128 @@ try {
         localStorage.removeItem('finsical:tank'); 1`, sessionId);
     });
 
+  await test("a newer readable sidecar is offered with a choice", async () => {
+    const sidecar = () => evalJs(
+      "localStorage.getItem('finsical:tank.unreadable')", sessionId);
+    const saved = () => evalJs(
+      "localStorage.getItem('finsical:tank')", sessionId);
+    const alerts = () => evalJs(
+      "[...document.querySelectorAll('.alerttext')].map(e => e.textContent)",
+      sessionId);
+    const buttons = () => evalJs(
+      "[...document.querySelectorAll('.alertbuttons button')]" +
+      ".map(b => b.textContent.trim())", sessionId);
+    const clickButton = async (title) => {
+      try {
+        return await evalJs(`(() => {
+          const b = [...document.querySelectorAll('.alertbuttons button')]
+            .find(x => x.textContent.trim() === ${JSON.stringify(title)});
+          if (b) b.click();
+          return !!b;
+        })()`, sessionId);
+      } catch (error) {
+        if (!/Execution context was destroyed|Cannot find default execution context/i
+            .test(String(error))) throw error;
+        return true; // Use Newer Tank reloads immediately
+      }
+    };
+    const tank = (v, name) => JSON.stringify({
+      v, tickCount: 5000, waterQuality: 1, addons: [],
+      fish: [{ id: 0, species: "", name,
+        x: 60, y: 60, facing: 1, heading: 0, speed: 1, cruise: 1,
+        vy: 0, bandY: 70, z: 0.3, hunger: 0.2, scale: 1 }],
+      savedAt: Date.now() - 1000, journal: [],
+    });
+    const OLD = tank(1, "Old");
+    const NEW = tank(2, "New");
+    const openTank = async () => {
+      await call("Page.navigate", { url }, sessionId);
+      await waitFor(
+        "!!(window.__probe && document.querySelector('#shell image'))",
+        sessionId);
+      await sleep(150);
+    };
+    // Keep the previous page's pagehide save from overwriting the seed.
+    const seed = async () => {
+      await evalJs(`(() => {
+        localStorage.removeItem('finsical:tank');
+        localStorage.removeItem('finsical:tank.unreadable');
+        localStorage.setItem('finsical:tank', ${JSON.stringify(OLD)});
+        localStorage.setItem('finsical:tank.unreadable',
+          ${JSON.stringify(NEW)});
+        const real = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (k, v) {
+          if (k === 'finsical:tank' || k === 'finsical:tank.unreadable')
+            return;
+          return real.call(this, k, v);
+        };
+        return true;
+      })()`, sessionId);
+    };
+    const OFFER = "An older Finsical replaced this tank. The tank a newer " +
+                  "Finsical saved is still here.";
+    await seed();
+    await openTank();
+    let shown = await alerts();
+    assert.ok(shown.includes(OFFER),
+      "offer not shown: " + JSON.stringify(shown));
+    assert.deepEqual(await buttons(), ["Use Newer Tank", "Keep This Tank"]);
+    assert.equal(await sidecar(), NEW, "offer start removed the sidecar");
+    // Reload without an answer: the offer returns and the old save has
+    // not been promoted to the newer version.
+    await openTank();
+    shown = await alerts();
+    assert.ok(shown.includes(OFFER),
+      "reload without answer did not offer again: " + JSON.stringify(shown));
+    assert.equal(await sidecar(), NEW,
+      "reload without answer lost the sidecar");
+    assert.equal(JSON.parse(await saved()).v, 1,
+      "reload without answer promoted the old save");
+    // Use Newer Tank: old tank in the backup, newer tank installed,
+    // sidecar gone.
+    assert.ok(await clickButton("Use Newer Tank"),
+      "no Use Newer Tank button");
+    await waitFor(
+      "!!(window.__probe && __probe.sim.fish[0] && " +
+      "__probe.sim.fish[0].name === 'New')", sessionId);
+    await sleep(100);
+    const afterUse = JSON.parse(await saved());
+    assert.equal(afterUse.fish[0].name, "New",
+      "newer tank not installed");
+    assert.equal(await sidecar(), null,
+      "sidecar not cleared after the newer tank was installed");
+    const backup = JSON.parse(await evalJs(
+      "localStorage.getItem('finsical:tank.bak')", sessionId));
+    assert.equal(backup.fish[0].name, "Old",
+      "older tank not kept in the backup");
+    assert.ok(!(await alerts()).some((t) => t.includes("still here")),
+      "offer still shown after Use Newer Tank");
+    // Keep This Tank: the button removes the sidecar; a later start
+    // does not ask again.
+    await seed();
+    await openTank();
+    shown = await alerts();
+    assert.ok(shown.includes(OFFER),
+      "offer not shown before Keep: " + JSON.stringify(shown));
+    assert.ok(await clickButton("Keep This Tank"),
+      "no Keep This Tank button");
+    await sleep(100);
+    assert.equal(await sidecar(), null,
+      "Keep This Tank did not remove the sidecar");
+    await openTank();
+    shown = await alerts();
+    assert.ok(!shown.some((t) => t.includes("still here")),
+      "offer asked again after Keep This Tank: " + JSON.stringify(shown));
+    assert.equal(await sidecar(), null,
+      "sidecar came back after Keep This Tank");
+    await evalJs(`localStorage.removeItem('finsical:tank');
+      localStorage.removeItem('finsical:tank.unreadable');
+      localStorage.removeItem('finsical:tank.bak'); 1`, sessionId);
+  });
+
   assert.deepEqual(errors, [], "page errors");
   assert.deepEqual(failures, [], failures.join("\n"));
-  assert.equal(passed.length, 11, "Missing checks");
+  assert.equal(passed.length, 12, "Missing checks");
   console.log(`${passed.length} live integration scenarios passed`);
 } finally {
   await chrome?.close();
