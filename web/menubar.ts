@@ -10,7 +10,7 @@ import { MENU_SEPARATOR, mountMenuBar, mountWindow, pushButton,
 import { focusReturn, trapTab } from "./focustrap.js";
 import { ICON_PALETTE, ICON_SPRITES, MENU_GLYPH } from "./icons.js";
 import { inNativeShell } from "./bus.js";
-import { clockLabel } from "../core/light.js";
+import { clockLabel, msToNextSecond } from "../core/light.js";
 import type { Menu } from "osmium-ui";
 
 const DONATE_URL = "https://archive.org/donate";
@@ -343,15 +343,22 @@ function mountClock(bar: HTMLElement): () => void {
     el.textContent = clockLabel(d.getHours(), d.getMinutes());
   };
   paint();
-  // Every second, not every 30: the minute must roll over the moment
-  // it happens (the paint is a cheap textContent write).
-  const t = setInterval(paint, 1_000);
-  // Background tabs throttle the interval to ~1/min — snap the clock
-  // back to now the moment the page shows again.
+  // Repaint on each wall-clock second, not every 1000 ms from mount: the
+  // minute rolls over on the second instead of up to a second late, and
+  // the first tick after the Mac sleeps (timers pause during sleep) fires
+  // at once on wake. The paint is a cheap textContent write.
+  let t: ReturnType<typeof setTimeout>;
+  const tick = (): void => {
+    paint();
+    t = setTimeout(tick, msToNextSecond(Date.now()));
+  };
+  tick();
+  // Background tabs throttle timers to ~1/min — snap the clock back to
+  // now the moment the page shows again.
   const vis = () => { if (!document.hidden) paint(); };
   document.addEventListener("visibilitychange", vis);
   return () => {
-    clearInterval(t);
+    clearTimeout(t);
     el.remove();
     document.removeEventListener("visibilitychange", vis);
   };

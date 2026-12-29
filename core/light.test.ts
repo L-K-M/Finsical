@@ -2,9 +2,8 @@ import { describe, expect, it } from "vitest";
 import { CLOCK_NIGHT_LIGHT, clockLabel, DEMO_NIGHT_LIGHT, demoLight,
          hourLabel,
          LIGHTING_DEFAULTS,
-         lightAt, moonbeamNight, moonIllumination, moonPhase, nightFloor,
-         sanitizeLighting,
-         twilightTint } from "./light.js";
+         lightAt, moonbeamNight, moonIllumination, moonPhase, msToNextSecond,
+         nightFloor, sanitizeLighting, twilightTint } from "./light.js";
 import type { Lighting } from "./light.js";
 
 const timer: Lighting = { mode: "timer", on: 8, off: 22, lamp: true };
@@ -171,5 +170,22 @@ describe("moonbeamNight", () => {
     expect(noon).toBe(DEMO_NIGHT_LIGHT);
     expect(moonbeamNight(lampOff, noon)).toBe(0);
     expect(moonbeamNight(lampOff, lightAt(at(3), lampOff)!)).toBe(0);
+  });
+});
+
+describe("msToNextSecond", () => {
+  it("lands on the next wall-clock second boundary", () => {
+    expect(msToNextSecond(0)).toBe(1000);      // exact boundary: a full second
+    expect(msToNextSecond(1)).toBe(999);
+    expect(msToNextSecond(999)).toBe(1);
+    expect(msToNextSecond(1000)).toBe(1000);
+    expect(msToNextSecond(1234)).toBe(766);
+    // Always within (0, 1000], so a repaint can never spin or stall.
+    for (let t = -5000; t < 200000; t += 137) {
+      const d = msToNextSecond(t);
+      expect(d).toBeGreaterThan(0);
+      expect(d).toBeLessThanOrEqual(1000);
+      expect((t + d) % 1000 || 0).toBe(0); // -0 for negative t
+    }
   });
 });
