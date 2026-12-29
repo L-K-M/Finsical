@@ -118,6 +118,13 @@ class FinsicalApp(Gtk.Application):
         self._save_dialog: Optional[Gtk.FileDialog] = None
         self.tank: Optional[TankWindow] = None
         self.clients: Optional[ClientHost] = None
+        # The crash panel: the limiter that ran out (Try Again resets
+        # it) and the invisible probe page that reads the saved tank
+        # without the tank page.
+        self._crash_limiter: Optional[logic.CrashLimiter] = None
+        self._probe: Optional[PageView] = None
+        self._probe_source = 0
+        self._probe_answered = False
         # The global menu (KDE's Global Menu widget), where there is a
         # session bus.
         self._menu: Optional[dbusmenu.MenuExporter] = None
@@ -157,6 +164,7 @@ class FinsicalApp(Gtk.Application):
             self.tank.window.present()
             return
 
+        self._web.set_crash_exhausted_handler(self._on_crash_exhausted)
         page = self._web.create_view({"finsical": self._on_tank_bus})
         self.tank = TankWindow(
             self,
@@ -165,6 +173,8 @@ class FinsicalApp(Gtk.Application):
             self._frames,
             self._schedule_save,
             self.quit_gracefully,
+            self._crash_try_again,
+            self._export_stored_tank,
         )
         self._install_shortcuts(self.tank.window)
         self.clients = ClientHost(
@@ -179,11 +189,99 @@ class FinsicalApp(Gtk.Application):
         )
         self._apply_window_prefs()
         page.watch_for_hangs(
-            self._config.hang_policy, self._observer.tank_hung
+            self._config.hang_policy,
+            self._observer.tank_hung,
+            self._on_hang_exhausted,
         )
         page.load(logic.APP_URL + logic.TANK_PAGE)
         self.tank.show()
         self._observer.started(self)
+
+    def _on_crash_exhausted(
+        self, view: Any, limiter: logic.CrashLimiter
+    ) -> None:
+        """The tank's web process died past the reload cap: show the
+        crash panel instead of leaving a blank window."""
+        if self.tank is not None and view is self.tank.page.view:
+            self._crash_limiter = limiter
+            self.tank.show_crash_panel()
+
+    def _on_hang_exhausted(self, limiter: logic.CrashLimiter) -> None:
+        """The page stopped answering past the restart cap: same panel."""
+        if self.tank is not None:
+            self._crash_limiter = limiter
+            self.tank.show_crash_panel()
+
+    def _crash_try_again(self) -> None:
+        """Try Again on the crash panel: a fresh set of reloads and one
+        more load of the page."""
+        if self.tank is None:
+            return
+        if self._crash_limiter is not None:
+            self._crash_limiter.reset()
+            self._crash_limiter = None
+        self.tank.hide_crash_panel()
+        self.tank.page.reload_page()
+
+    def _export_stored_tank(self) -> None:
+        """Export the Last Saved Tank (the crash panel's second button):
+        read the saved tank out of the web store with a minimal helper
+        page — the tank page may be dead — and offer it in a save
+        dialog."""
+        if self.tank is None:
+            return
+        if self._probe is None:
+            self._probe = self._web.create_view(
+                {"finsical": self._on_probe_bus}
+            )
+            probe_view = self._probe.view
+            # Realized, so it loads, but invisible and one pixel.
+            probe_view.set_size_request(1, 1)
+            probe_view.set_halign(Gtk.Align.START)
+            probe_view.set_valign(Gtk.Align.START)
+            probe_view.set_opacity(0.0)
+            self.tank.add_overlay_child(probe_view)
+        if self._probe_source:
+            GLib.source_remove(self._probe_source)
+            self._probe_source = 0
+        self._probe_answered = False
+
+        def timeout() -> bool:
+            self._probe_source = 0
+            if not self._probe_answered:
+                self._alert(
+                    logic.CRASH_EXPORT_SAVED_LABEL.rstrip("\u2026"),
+                    "The saved tank could not be read.",
+                )
+            return GLib.SOURCE_REMOVE
+
+        self._probe_source = GLib.timeout_add(5000, timeout)
+        self._probe.load(logic.STORED_TANK_URL)
+
+    def _on_probe_bus(self, _text: str, msg: Any) -> None:
+        ok, saved = logic.parse_stored_tank(msg)
+        if not ok:
+            return
+        self._probe_answered = True
+        if self._probe_source:
+            GLib.source_remove(self._probe_source)
+            self._probe_source = 0
+        if saved is None:
+            self._alert(
+                logic.CRASH_EXPORT_SAVED_LABEL.rstrip("\u2026"),
+                logic.CRASH_NO_SAVE_DETAIL,
+            )
+            return
+        self._offer_tank_export(logic.DEFAULT_TANK_NAME, saved)
+
+    def _alert(self, message: str, detail: str) -> None:
+        assert self.tank is not None
+        alert = Gtk.AlertDialog()
+        alert.set_modal(True)
+        alert.set_message(message)
+        alert.set_detail(detail)
+        alert.set_buttons(["OK"])
+        alert.choose(self.tank.window, None, lambda *_: None)
 
     def quit_gracefully(self) -> None:
         """Hide every window, have the tank page save, wait until it has,
@@ -652,10 +750,8 @@ class FinsicalApp(Gtk.Application):
 
     def _save_tank(self, msg: dict) -> None:
         """Offer the tank's exported JSON (Export Tank) to a save dialog.
-        The page names the file; directory parts are dropped all the same.
-        In a sandbox the dialog is the portal's, which needs no extra
-        permission; the write then goes through the portal-granted file
-        (logic.write_file_atomic_or_direct)."""
+        The page names the file; directory parts are dropped all the
+        same."""
         text = logic.decode_tank_export(msg.get("json"))
         if text is None:
             log.warning("saveTank payload was not capped JSON text")
@@ -663,8 +759,16 @@ class FinsicalApp(Gtk.Application):
         name = logic.page_file_name(msg.get("name"), logic.DEFAULT_TANK_NAME)
         if self._observer.tank_export_offered(name, text):
             return
+        self._offer_tank_export(name, text)
+
+    def _offer_tank_export(self, name: str, text: str) -> None:
+        """Offer tank JSON in a save dialog: Export Tank from the page,
+        or the last saved tank from the crash panel. The dialog is the
+        portal's in a sandbox, which needs no extra permission; the
+        write then goes through the portal-granted file
+        (logic.write_file_atomic_or_direct)."""
         if self._save_dialog is not None:
-            log.info("saveTank dropped: a save dialog is open")
+            log.info("export dropped: a save dialog is open")
             return
         assert self.tank is not None
         # .fins has no MIME type of its own: like the macOS panel, take
@@ -703,13 +807,7 @@ class FinsicalApp(Gtk.Application):
     def _save_failed(self, what: str, path: str, error: OSError) -> None:
         """A clear message when the save could not be written at all (disk
         full, a folder without permission)."""
-        assert self.tank is not None
-        alert = Gtk.AlertDialog()
-        alert.set_modal(True)
-        alert.set_message(f"{what} could not save {path}")
-        alert.set_detail(str(error))
-        alert.set_buttons(["OK"])
-        alert.choose(self.tank.window, None, lambda *_: None)
+        self._alert(f"{what} could not save {path}", str(error))
 
     def _show_about(self) -> None:
         if self._about is not None:

@@ -28,6 +28,30 @@ from .web import PageView, Press
 log = logic.log
 
 TANK_TITLE = "Finsical"
+
+# The panel shown when the page keeps crashing past the reload cap: a
+# plain white box with a black border, like a small Mac OS 8 window.
+_CRASH_PANEL_CLASS = "finsical-crash-panel"
+_CRASH_PANEL_CSS = f"""
+.{_CRASH_PANEL_CLASS} {{
+  background: #ffffff;
+  border: 1px solid #000000;
+  padding: 14px 18px;
+}}
+.{_CRASH_PANEL_CLASS} label {{ color: #000000; }}
+"""
+_panel_styled_displays: set[str] = set()
+
+
+def _style_crash_panel(display: Gdk.Display) -> None:
+    if display.get_name() in _panel_styled_displays:
+        return
+    provider = Gtk.CssProvider()
+    provider.load_from_string(_CRASH_PANEL_CSS)
+    Gtk.StyleContext.add_provider_for_display(
+        display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+    )
+    _panel_styled_displays.add(display.get_name())
 # How long a window manager's resize must rest before the tank snaps to
 # its case's aspect: snapping mid-drag would fight the pointer.
 _ASPECT_SNAP_DELAY_MS = 250
@@ -169,6 +193,8 @@ class TankWindow:
         frames: logic.FrameStore,
         on_frame_changed: Callable[[], None],
         on_close: Callable[[], None],
+        on_try_again: Callable[[], None],
+        on_export_saved: Callable[[], None],
     ) -> None:
         self.page = page
         self._root = root
@@ -209,7 +235,41 @@ class TankWindow:
         strip.add_controller(click)
         overlay.add_overlay(strip)
         self._strip = strip
+        # The crash panel, hidden until the page keeps dying past the
+        # reload cap: a plain sentence, Try Again, and the saved tank
+        # without the page. The same words the other shells show.
+        panel = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=10,
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER,
+            visible=False,
+        )
+        panel.add_css_class(_CRASH_PANEL_CLASS)
+        panel.append(
+            Gtk.Label(
+                label=logic.CRASH_EXHAUSTED_SENTENCE,
+                wrap=True,
+                max_width_chars=38,
+                justify=Gtk.Justification.CENTER,
+            )
+        )
+        buttons = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=8,
+            halign=Gtk.Align.CENTER,
+        )
+        try_again = Gtk.Button(label=logic.CRASH_TRY_AGAIN_LABEL)
+        try_again.connect("clicked", lambda *_: on_try_again())
+        export = Gtk.Button(label=logic.CRASH_EXPORT_SAVED_LABEL)
+        export.connect("clicked", lambda *_: on_export_saved())
+        buttons.append(try_again)
+        buttons.append(export)
+        panel.append(buttons)
+        overlay.add_overlay(panel)
+        self._crash_panel = panel
         self._overlay = overlay
+        _style_crash_panel(self.window.get_display())
         self.window.set_child(overlay)
 
         self._restore_frame()
@@ -227,6 +287,17 @@ class TankWindow:
     def show(self) -> None:
         self.window.present()
         self.page.view.grab_focus()  # bare keys (F, C, L...) reach the page
+
+    def show_crash_panel(self) -> None:
+        self._crash_panel.set_visible(True)
+
+    def hide_crash_panel(self) -> None:
+        self._crash_panel.set_visible(False)
+
+    def add_overlay_child(self, widget: Gtk.Widget) -> None:
+        """Host one more overlay child (the stored-tank probe page,
+        kept invisible by the caller)."""
+        self._overlay.add_overlay(widget)
 
     def apply_window_prefs(
         self, float_above: bool, all_desktops: bool
