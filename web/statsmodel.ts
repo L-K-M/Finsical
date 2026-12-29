@@ -32,6 +32,10 @@ export interface AquariumInput {
   filterDirt?: number; doses?: { id?: number; ml?: number }[];
   speed?: number; days?: number;
   change?: { fraction?: number; temp?: number };
+  /** Ideal temperature band for the tank's species, computed by the
+   * tank page from each living fish's care data. Absent when no care
+   * data is available (old saves, no fish). */
+  tempIdealMin?: number; tempIdealMax?: number;
 }
 export interface StatsInput {
   fish?: StatsFish[];
@@ -53,6 +57,9 @@ export interface WaterStats {
   heaterMax: number; filterDirt: number; speed: number; days: number;
   doses: { name: string; ml: number }[];
   change: { fraction: number; temp: number };
+  /** Ideal temperature band for the tank's species, or null when the
+   * tank page could not compute one (no care data, no living fish). */
+  tempIdealMin: number | null; tempIdealMax: number | null;
 }
 
 export interface TankStats {
@@ -101,6 +108,15 @@ export function deriveWater(a: AquariumInput | undefined): WaterStats | null {
   const n = (v: unknown, d = 0): number =>
     typeof v === "number" && Number.isFinite(v) ? v : d;
   const doses = Array.isArray(a.doses) ? a.doses : [];
+  // The ideal temperature band is optional: absent when the tank page
+  // had no care data to compute it from. Both ends must be present
+  // and finite, and min must not exceed max, or the band is ignored.
+  const tMin = typeof a.tempIdealMin === "number" &&
+    Number.isFinite(a.tempIdealMin) ? a.tempIdealMin : null;
+  const tMax = typeof a.tempIdealMax === "number" &&
+    Number.isFinite(a.tempIdealMax) ? a.tempIdealMax : null;
+  const tempBand = tMin !== null && tMax !== null && tMin <= tMax
+    ? { min: tMin, max: tMax } : null;
   return {
     litres: n(a.litres, 100), temp: n(a.temp), pH: n(a.pH, 7), gH: n(a.gH),
     o2: n(a.o2), oxygenPct: Math.round(n(a.oxygenSat, 1) * 100),
@@ -109,6 +125,8 @@ export function deriveWater(a: AquariumInput | undefined): WaterStats | null {
     heaterMin: n(a.heaterMin, 16), heaterMax: n(a.heaterMax, 36),
     filterDirt: Math.min(100, Math.max(0, n(a.filterDirt))),
     speed: n(a.speed, 1), days: Math.max(0, n(a.days)),
+    tempIdealMin: tempBand?.min ?? null,
+    tempIdealMax: tempBand?.max ?? null,
     doses: doses.flatMap((d) => {
       const m = MEDICINES.find((x) => x.id === d?.id);
       return m ? [{ name: m.name, ml: Math.round(n(d.ml)) }] : [];
@@ -198,6 +216,20 @@ function advice(st: TankStats, water: number): string[] {
   if (w && w.oxygenPct < OXYGEN_WARN_PCT)
     out.push("Oxygen is low: reduce crowding in Tank Overview and " +
              "let the filter aerate the water.");
+  // F3: water outside the species' ideal temperature band. The band
+  // is computed by the tank page from each living fish's care data;
+  // absent on old saves or when no care data is available.
+  if (w && w.tempIdealMin !== null && w.tempIdealMax !== null) {
+    if (w.temp < w.tempIdealMin)
+      out.push(`Water is cold for these fish (${w.temp.toFixed(1)} °C, ` +
+               `they prefer ${w.tempIdealMin.toFixed(0)}–` +
+               `${w.tempIdealMax.toFixed(0)} °C) — raise the heater.`);
+    else if (w.temp > w.tempIdealMax)
+      out.push(`Water is warm for these fish (${w.temp.toFixed(1)} °C, ` +
+               `they prefer ${w.tempIdealMin.toFixed(0)}–` +
+               `${w.tempIdealMax.toFixed(0)} °C) — lower the heater or ` +
+               `change some water.`);
+  }
   for (const f of st.sick.slice(0, 1)) {
     const cures = curesFor(f.disease);
     out.push(`${f.name} has ${diseaseName(f.disease)} — ` +

@@ -125,6 +125,35 @@ describe("deriveStats", () => {
     expect(s.advice.join(" ")).not.toMatch(/healthy/);
   });
 
+  it("F3: warns when water is colder than the species' ideal band", () => {
+    const s = deriveStats({ ...base,
+      aquarium: { temp: 18, tempIdealMin: 22, tempIdealMax: 28 },
+    });
+    expect(s.advice.join(" ")).toMatch(/cold|cool|temperature/i);
+    expect(s.advice.join(" ")).toMatch(/18/);
+  });
+
+  it("F3: warns when water is warmer than the species' ideal band", () => {
+    const s = deriveStats({ ...base,
+      aquarium: { temp: 32, tempIdealMin: 22, tempIdealMax: 28 },
+    });
+    expect(s.advice.join(" ")).toMatch(/warm|temperature/i);
+    expect(s.advice.join(" ")).toMatch(/32/);
+  });
+
+  it("F3: no temperature hint inside the ideal band", () => {
+    const s = deriveStats({ ...base,
+      aquarium: { temp: 25, tempIdealMin: 22, tempIdealMax: 28 },
+    });
+    expect(s.advice.join(" ")).not.toMatch(/cold|warm|temperature/i);
+  });
+
+  it("F3: no temperature hint when ideal band data is absent", () => {
+    // Old saves and tanks without care data push no ideal band.
+    const s = deriveStats({ ...base, aquarium: { temp: 18 } });
+    expect(s.advice.join(" ")).not.toMatch(/cold|warm|temperature/i);
+  });
+
   it("keeps chlorine and oxygen ahead of feeding advice, even when starving", () => {
     const s = deriveStats({ ...base, waterQuality: 0.4,
       fish: [{ hunger: 0.9, state: "drift" }],

@@ -1986,6 +1986,26 @@ const bus = openBus(onBusMessage);
  * as the original's water window showed them. */
 function aquariumState(): Record<string, unknown> {
   const a = sim.aquarium, w = a.water, L = w.litres;
+  // The ideal temperature band for the tank's species: the intersection
+  // of every living fish's ideal range, so a hint fires only when the
+  // water is outside what ALL the fish want. Falls back to DEFAULT_CARE
+  // when no fish are alive or their ranges don't overlap. Absent (null)
+  // when the tank has no fish at all — the stats page skips the hint.
+  let tempIdealMin: number | null = null, tempIdealMax: number | null = null;
+  {
+    let lo = -Infinity, hi = Infinity, any = false;
+    for (const f of sim.fish) {
+      if (f.life?.dead) continue;
+      const t = sim.careOf(f).tolerance.temp;
+      lo = Math.max(lo, t.idealMin); hi = Math.min(hi, t.idealMax);
+      any = true;
+    }
+    if (any) {
+      if (lo > hi) { lo = DEFAULT_CARE.tolerance.temp.idealMin;
+                     hi = DEFAULT_CARE.tolerance.temp.idealMax; }
+      tempIdealMin = lo; tempIdealMax = hi;
+    }
+  }
   return {
     litres: L, temp: w.temp, pH: w.pH, gH: w.gH,
     o2: w.o2 / L, co2: w.co2 / L, nitrate: w.nitrate / L,
@@ -1996,6 +2016,7 @@ function aquariumState(): Record<string, unknown> {
     doses: a.doses.map((d) => ({ id: d.medicine, ml: d.ml })),
     speed: a.speed, days: a.minutes / 1440,
     change: waterChangeCfg,
+    tempIdealMin, tempIdealMax,
   };
 }
 
