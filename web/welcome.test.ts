@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { listNames, listingText, SLOW_LISTING_MS } from "./welcome.js";
+import { SLOW_LISTING_MS, WELCOME_TEXT, listNames, listingText } from "./welcome.js";
 
 describe("listNames", () => {
   it("formats failed starter items without Array.at", () => {
