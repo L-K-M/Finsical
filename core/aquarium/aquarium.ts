@@ -186,8 +186,11 @@ export class Aquarium {
   private stepFilter(m: number, catchUp: boolean): Step {
     if (m < 10 && !catchUp) return "wait";
     const w = this.water, f = this.filter, dirt = f.dirt;
-    const eff = dirt < 10 ? dirt * 0.0005
-      : dirt < 50 ? dirt * 0.00075 : (100 - dirt) * 0.0005;
+    // Efficiency is one tent peaking at dirt 50 (ORIGINAL-SIM: rises with
+    // dirt to a peak just under 50%, falls to 0 when clogged) — the
+    // piecewise port had cliffs at both joins (0.50%→0.75% at 10,
+    // 3.75%→2.50% at 50).
+    const eff = dirt < 50 ? dirt * 0.00075 : (100 - dirt) * 0.00075;
     const nh3 = Math.min(m * f.power / 1440 * eff, w.ammonia);
     const k = m / 1440 * f.power * 8e-5 * (100 - dirt);
     let trapped = 0;

@@ -76,6 +76,30 @@ describe("equipment", () => {
     expect(seasoned.filter.dirt).toBeLessThan(40);
   });
 
+  it("filter efficiency is one tent peaking at dirt 50, without cliffs", () => {
+    // Ammonia removed in one hour (mg) at a dirt level, with the tank at
+    // its ammonia ceiling so the cap doesn't bite: proportional to the
+    // efficiency. ORIGINAL-SIM: efficiency rises with dirt to a peak just
+    // under 50% and falls to 0 when clogged — one rise, one fall.
+    const removed = (dirt: number): number => {
+      const a = new Aquarium(makeRng(1));
+      a.filter.dirt = dirt;
+      a.water.ammonia = 1000; // the 100 L ceiling
+      a.advanceMinutes(60, []);
+      return 1000 - a.water.ammonia;
+    };
+    const k = removed(40) / 40; // mg per hour per point of dirt
+    // The rising limb is one straight line from spotless (0 removes none).
+    expect(removed(0)).toBe(0);
+    expect(removed(5) / 5).toBeCloseTo(k, 3);
+    expect(removed(10) / 10).toBeCloseTo(k, 3);
+    expect(removed(49) / 49).toBeCloseTo(k, 3);
+    // The peak is continuous and the falling limb mirrors the rise.
+    expect(removed(50)).toBeCloseTo(50 * k, 3);
+    expect(removed(75) / 25).toBeCloseTo(k, 3);
+    expect(removed(99)).toBeCloseTo(k, 3);
+  });
+
   it("the heater brings the water to its target at watts ÷ litres °C/h", () => {
     const a = new Aquarium(makeRng(1));
     a.water.temp = 20;
