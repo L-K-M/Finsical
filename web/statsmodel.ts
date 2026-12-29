@@ -178,66 +178,105 @@ function lightLabel(phase: "day" | "night", raw: unknown): string {
 }
 
 function advice(st: TankStats, water: number): string[] {
-  const out: string[] = [];
+  // Three priority tiers. Critical hints (a fish needs help now) are
+  // never crowded out by water-chemistry or routine hints — the two
+  // visible slots always show the most urgent fish-level problems
+  // first (F4). Chemistry hints cover tank-wide acute threats;
+  // routine hints cover feeding and maintenance.
+  const critical: string[] = [];
+  const chemistry: string[] = [];
+  const routine: string[] = [];
+
   if (st.dead) {
-    out.push(`${st.dead > 1 ? `${st.dead} dead fish are` : "A dead fish is"} ` +
+    critical.push(`${st.dead > 1 ? `${st.dead} dead fish are` : "A dead fish is"} ` +
              "fouling the water — remove it in Tank Overview.");
   }
   if (!st.fishCount) {
     if (!st.dead)
-      out.push("No fish yet — choose Import Add-ons… in the Tank menu.");
-    return out;
+      critical.push("No fish yet — choose Import Add-ons… in the Tank menu.");
+    return critical;
   }
-  // Chlorine is what a fresh water change poisons fish with: it goes
-  // ahead of the sick, or two hints could hide it while fish die.
-  const w = st.water;
-  if (w && w.chlorine > 0.1)
-    out.push("There is chlorine in the water — add Chlorine Remover, " +
-             "or let it gas off over a few days.");
-  // Some medicines consume oxygen, so aeration precedes treatment advice.
-  if (w && w.oxygenPct < OXYGEN_WARN_PCT)
-    out.push("Oxygen is low: reduce crowding in Tank Overview and " +
-             "let the filter aerate the water.");
-  for (const f of st.sick.slice(0, 1)) {
-    const cures = curesFor(f.disease);
-    out.push(`${f.name} has ${diseaseName(f.disease)} — ` +
+
+  // F9: one hint naming ALL sick fish, grouped by disease. The old
+  // code showed only the first sick fish (st.sick.slice(0, 1)), so a
+  // second sick fish — possibly with a different disease needing a
+  // different medicine — was invisible.
+  if (st.sick.length > 0) {
+    const byDisease = new Map<number, string[]>();
+    for (const f of st.sick) {
+      const names = byDisease.get(f.disease) ?? [];
+      names.push(f.name);
+      byDisease.set(f.disease, names);
+    }
+    const parts: string[] = [];
+    const allCures = new Set<string>();
+    for (const [disease, names] of byDisease) {
+      const who = names.length === 1 ? names[0]!
+        : names.length === 2 ? `${names[0]} and ${names[1]}`
+        : `${names.slice(0, -1).join(", ")}, and ${names.at(-1)}`;
+      parts.push(`${who} ${names.length === 1 ? "has" : "have"} ` +
+                 diseaseName(disease));
+      for (const c of curesFor(disease)) allCures.add(c);
+    }
+    const cures = [...allCures];
+    critical.push(parts.join("; ") + " — " +
       (cures.length ? `treat the tank with ${cures.join(" or ")}.`
-                    : "no medicine is known to cure it."));
+                    : "no medicine is known to cure them."));
   }
+
+  // Feeding hints keep their if/else-if relationship: a high average
+  // hunger says "fish are hungry" (routine); a single starving fish
+  // beneath a fine average says "X is starving" (critical — never
+  // crowded out by chemistry hints, F4). Both stay gated on canFeed:
+  // the sim refuses food in foul water, so the advice must not invite
+  // a meal the fish will refuse.
+  const canFeed = water > QUALITY_SEEK;
+  if (canFeed) {
+    if (st.avgHunger !== null && st.avgHunger >= HUNGER_FEED) {
+      routine.push("Fish are hungry — press F, or click above the " +
+               "waterline to drop food.");
+    } else if (st.hungriest && st.hungriest.hunger >= HUNGER_STARVING) {
+      critical.push(`${st.hungriest.name} is starving — feed soon.`);
+    }
+  }
+
+  const w = st.water;
+  // Chlorine is what a fresh water change poisons fish with.
+  if (w && w.chlorine > 0.1)
+    chemistry.push("There is chlorine in the water — add Chlorine Remover, " +
+             "or let it gas off over a few days.");
+  // Some medicines consume oxygen, so aeration matters during treatment.
+  if (w && w.oxygenPct < OXYGEN_WARN_PCT)
+    chemistry.push("Oxygen is low: reduce crowding in Tank Overview and " +
+             "let the filter aerate the water.");
   if (w) {
     if (w.ammonia > 1)
-      out.push("Ammonia is building up — change some water. A filter " +
+      chemistry.push("Ammonia is building up — change some water. A filter " +
                "breaks it down once it has some dirt in it.");
     if (w.nitrate > 20)
-      out.push("Nitrate is high — change some water.");
+      chemistry.push("Nitrate is high — change some water.");
     if (w.filterDirt > 80)
-      out.push("The filter is clogging — clean it, a little at a time.");
+      chemistry.push("The filter is clogging — clean it, a little at a time.");
   }
   // The sim refuses food at waterQuality <= QUALITY_SEEK — one shared
-  // gate keeps the boundary from drifting between the three checks,
-  // so the advice can't say "feed" where the fish won't eat.
-  const canFeed = water > QUALITY_SEEK;
+  // gate keeps the boundary from drifting between the checks, so the
+  // advice can't say "feed" where the fish won't eat. (canFeed is
+  // declared above, before the starving-fish hint that reads it.)
   if (!canFeed) {
-    out.push("Water is foul — fish won't eat until it clears. " +
+    chemistry.push("Water is foul — fish won't eat until it clears. " +
              "Stop feeding and change some water, or let the filter " +
              "catch up.");
   }
   // Foul water already says "stop feeding" — the portion-size hint
   // would contradict it, so it only runs once water is recovering.
   if (st.foodSettled > 0 && canFeed && water < 0.7) {
-    out.push("Uneaten food is rotting on the gravel — " +
+    routine.push("Uneaten food is rotting on the gravel — " +
              "feed a little less at a time.");
   }
-  if (canFeed) {
-    if (st.avgHunger !== null && st.avgHunger >= HUNGER_FEED) {
-      out.push("Fish are hungry — press F, or click above the " +
-               "waterline to drop food.");
-    } else if (st.hungriest && st.hungriest.hunger >= HUNGER_STARVING) {
-      out.push(`${st.hungriest.name} is starving — feed soon.`);
-    }
-  }
-  if (!out.length) out.push("The tank is healthy — nothing needed.");
-  return out.slice(0, 2);
+
+  const all = [...critical, ...chemistry, ...routine];
+  if (!all.length) return ["The tank is healthy — nothing needed."];
+  return all.slice(0, 2);
 }
 
 /** A paste-ready one-glance summary — the window's rows, compressed

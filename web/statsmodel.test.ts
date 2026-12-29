@@ -125,9 +125,9 @@ describe("deriveStats", () => {
     expect(s.advice.join(" ")).not.toMatch(/healthy/);
   });
 
-  it("keeps chlorine and oxygen ahead of feeding advice, even when starving", () => {
+  it("keeps chlorine and oxygen ahead of routine feeding advice", () => {
     const s = deriveStats({ ...base, waterQuality: 0.4,
-      fish: [{ hunger: 0.9, state: "drift" }],
+      fish: [{ hunger: 0.6, state: "drift" }],
       aquarium: { oxygenSat: 0.2, chlorine: 0.5, filterDirt: 95 },
     });
     expect(s.advice).toHaveLength(2);
@@ -135,14 +135,89 @@ describe("deriveStats", () => {
     expect(s.advice[1]).toMatch(/Oxygen/);
   });
 
-  it("prioritizes chlorine and oxygen before treatment in a sick tank", () => {
+  it("F4: a starving fish is never hidden by chlorine or oxygen", () => {
+    // One starving fish among well-fed tankmates: avgHunger stays
+    // below HUNGER_FEED, so the specific "X is starving" hint fires
+    // (not the general "fish are hungry" one) — and it must not be
+    // crowded out by chlorine or oxygen.
+    const s = deriveStats({ ...base, waterQuality: 0.4,
+      fish: [
+        { species: "Betta", hunger: 0.95, state: "drift" },
+        { species: "Guppy", hunger: 0.1, state: "drift" },
+        { species: "Tetra", hunger: 0.1, state: "drift" },
+      ],
+      aquarium: { oxygenSat: 0.2, chlorine: 0.5, filterDirt: 95 },
+    });
+    expect(s.advice).toHaveLength(2);
+    // The starving fish is critical — it must appear, not be crowded
+    // out by water-chemistry hints.
+    expect(s.advice[0]).toMatch(/Betta.*starving/);
+    expect(s.advice[1]).toMatch(/chlorine/);
+  });
+
+  it("F4: a sick fish is never hidden by chlorine or oxygen", () => {
     const s = deriveStats({ ...base, waterQuality: 0.2,
-      fish: [{ species: "Guppy", hunger: 0.9, sick: 0 }],
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }],
       aquarium: { oxygenSat: 0.2, chlorine: 0.5 },
     });
     expect(s.advice).toHaveLength(2);
-    expect(s.advice[0]).toMatch(/chlorine/);
-    expect(s.advice[1]).toMatch(/Oxygen/);
+    expect(s.advice[0]).toMatch(/Guppy.*White Spot/);
+    expect(s.advice[1]).toMatch(/chlorine/);
+  });
+
+  it("F4: dead fish still lead, then sick fish", () => {
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 },
+        { species: "Tetra", hunger: 0.3, dead: 12 },
+      ],
+      aquarium: { chlorine: 0.5, oxygenSat: 0.2 },
+    });
+    expect(s.advice[0]).toMatch(/dead/i);
+    expect(s.advice[1]).toMatch(/Guppy.*White Spot/);
+  });
+
+  it("F9: all sick fish are named, not just the first", () => {
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 },
+        { species: "Tetra", hunger: 0.3, sick: 0 },
+        { species: "Molly", hunger: 0.3, sick: 0 },
+      ],
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Guppy/);
+    expect(hint).toMatch(/Tetra/);
+    expect(hint).toMatch(/Molly/);
+    expect(hint).toMatch(/White Spot/);
+  });
+
+  it("F9: sick fish with different diseases are all named", () => {
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 },
+        { species: "Tetra", hunger: 0.3, sick: 1 },
+      ],
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Guppy/);
+    expect(hint).toMatch(/White Spot/);
+    expect(hint).toMatch(/Tetra/);
+    expect(hint).toMatch(/Tailrot/);
+  });
+
+  it("F9: two sick fish with the same disease share one hint", () => {
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 },
+        { species: "Tetra", hunger: 0.3, sick: 0 },
+      ],
+    });
+    // One combined hint, not two separate ones — room for other advice.
+    const sickHints = s.advice.filter((a) => /White Spot/.test(a));
+    expect(sickHints).toHaveLength(1);
+    expect(sickHints[0]).toMatch(/Guppy/);
+    expect(sickHints[0]).toMatch(/Tetra/);
   });
 
   it("does not report low oxygen at half saturation or without fish", () => {
