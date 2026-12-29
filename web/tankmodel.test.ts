@@ -160,8 +160,19 @@ describe("savedFish", () => {
       id: f.id, species: "angel", x: f.x, y: f.y, facing: f.facing,
       heading: f.heading, speed: f.speed, cruise: f.cruise, vy: f.vy,
       bandY: f.bandY, z: f.z, hunger: f.hunger, scale: f.scale,
-      sheetIdx: 4, name: "Robert", life,
+      sheetIdx: 4, name: "Robert", sex: f.sex, life,
     });
+  });
+
+  it("carries sex, pregnancy and parents when the fish has them", () => {
+    const f = fish({ sex: "female",
+                     pregnant: { since: 1440, father: 3 } });
+    const rec = savedFish(f);
+    expect(rec.sex).toBe("female");
+    expect(rec.pregnant).toEqual({ since: 1440, father: 3 });
+    expect("parents" in rec).toBe(false); // omitted, not zeroed
+    const mom = fish({ parents: [4, 3] });
+    expect(savedFish(mom).parents).toEqual([4, 3]);
   });
 });
 
@@ -187,13 +198,25 @@ describe("restoredFish", () => {
     const f = new Sim({ width: 320, height: 200 }, 1)
       .addFish({ x: 40, y: 90, facing: -1, species: "angel", pack: "u",
                  entry: "angels/blackangel.fsh", sheetIdx: 3,
-                 name: "Robert", z: 0.3, scale: 0.9, life });
+                 name: "Robert", z: 0.3, scale: 0.9, life,
+                 sex: "female", pregnant: { since: 2880, father: 7 },
+                 parents: [7, 2] });
     const out = restoredFish(savedFish(f) as Rec);
     for (const k of ["id", "species", "x", "y", "facing", "heading", "speed",
                      "cruise", "vy", "bandY", "z", "hunger", "scale",
-                     "sheetIdx", "pack", "entry", "name"] as const)
+                     "sheetIdx", "pack", "entry", "name", "sex",
+                     "pregnant", "parents"] as const)
       expect(out[k], k).toEqual(f[k]);
     expect(out.life?.health).toBe(f.life?.health);
+  });
+
+  it("drops a corrupt pregnancy or parent list whole", () => {
+    const out = at({ sex: "fish" as never,
+                     pregnant: { since: -5, father: 1.5 } as never,
+                     parents: [3, "x"] as never });
+    expect("sex" in out).toBe(false);
+    expect("pregnant" in out).toBe(false);
+    expect("parents" in out).toBe(false);
   });
 
   it("clamps a corrupt field instead of letting it into the sim", () => {

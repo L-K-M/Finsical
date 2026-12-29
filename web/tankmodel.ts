@@ -92,6 +92,13 @@ export interface SavedFish {
   pack?: string;
   entry?: string;
   name?: string;
+  /** Sex, pregnancy and parents — optional so saves from before F-17
+   * load unchanged (the sim derives a sex from the id then), and older
+   * builds ignore the fields entirely, since restoredFish reads only
+   * the fields it names. */
+  sex?: "male" | "female";
+  pregnant?: { since: number; father: number };
+  parents?: [number, number];
   life?: FishLife;
 }
 
@@ -107,6 +114,9 @@ export function savedFish(f: Fish): SavedFish {
     ...(f.pack !== undefined ? { pack: f.pack } : {}),
     ...(f.entry !== undefined ? { entry: f.entry } : {}),
     ...(f.name ? { name: f.name } : {}),
+    ...(f.sex !== undefined ? { sex: f.sex } : {}),
+    ...(f.pregnant !== undefined ? { pregnant: f.pregnant } : {}),
+    ...(f.parents !== undefined ? { parents: f.parents } : {}),
     ...(f.life ? { life: f.life } : {}),
   };
 }
@@ -162,6 +172,16 @@ export function restoredFish(f: Partial<SavedFish> & {
   if (name) out.name = name;
   if (typeof f.z === "number" && Number.isFinite(f.z))
     out.z = Math.min(1, Math.max(0, f.z));
+  if (f.sex === "male" || f.sex === "female") out.sex = f.sex;
+  // Ids are integers: a corrupt pregnancy or parent list drops whole.
+  const preg = f.pregnant as Record<string, unknown> | undefined;
+  if (preg && typeof preg.since === "number" && Number.isFinite(preg.since) &&
+      preg.since >= 0 && Number.isInteger(preg.father) &&
+      (preg.father as number) >= 0)
+    out.pregnant = { since: preg.since, father: preg.father as number };
+  if (Array.isArray(f.parents) && f.parents.length === 2 &&
+      f.parents.every((p) => Number.isInteger(p) && (p as number) >= 0))
+    out.parents = [f.parents[0] as number, f.parents[1] as number];
   const life = sanitizeLife(f.life);
   if (life) {
     out.life = life;
