@@ -6,35 +6,102 @@
 <title>Finsical</title>
 <!-- The page the shells load when the tank page's web process keeps
      dying. Self-contained (no bundle) so it renders even when the tank
-     page cannot, but styled from the same sheets the alerts use:
-     osmium.css (frame, buttons, default ring, the Osmium Charcoal font
-     variable app.css also uses) and app.css (.alertwin and friends).
-     Same app origin as the tank, so localStorage — the save — is shared. -->
+     page cannot: the frame and layout come from app.css (plain CSS),
+     and everything osmium.css would draw from runtime-registered
+     sprites is drawn here in plain CSS instead — the push buttons
+     (1px black outline, 3px corners, white/grey bevel, the default
+     button's second ring) and the title-bar stripes. The bitmap font
+     is a file (web/assets/osmium-charcoal-12.ttf, built from the same
+     osmium-ui strike data the bundle uses — scripts/make-crash-font.mjs),
+     so no FontFace is registered by script here. Same app origin as the
+     tank, so localStorage — the save — is shared. -->
 <link rel="stylesheet" href="osmium.css">
 <link rel="stylesheet" href="app.css">
 <style>
+  @font-face {
+    font-family: "Osmium Charcoal";
+    src: url("assets/osmium-charcoal-12.ttf") format("truetype");
+    font-weight: 400; font-style: normal; font-display: block;
+  }
   body { margin: 0; min-height: 100vh; background: #dddddd; }
   /* Center the alert in the scrim, as the tank page's alerts are. */
   .alertscrim { display: flex; align-items: center; justify-content: center; }
-  .alertwin { position: relative; width: min(26em, calc(100vw - 32px)); }
+  /* Wide enough that all three buttons sit in one row at desktop
+   * sizes; capped so a phone wraps (and then stacks, see below). */
+  .alertwin { position: relative; width: min(38em, calc(100vw - 32px)); }
   .crashline2 { margin-top: 9px; }
-  #crashnote { grid-column: 2; margin-top: 9px; min-height: 1em;
-               font-size: 11px; }
-  /* The window's title bar; stripes parted around the measured title. */
-  .crashtitlebar { position: relative; height: 20px; margin: -14px -14px 12px;
-                   border-bottom: 1px solid #000; }
-  .crashtitlebar .osm-title { position: static; display: block; text-align: center;
-                              top: auto; }
+  #crashnote { grid-column: 2; margin-top: 9px; min-height: 1em; }
+
+  /* The window's title bar: the grid's first row, spanning the alert's
+   * full width, flush with the black outline like a real window's. The
+   * stripes are plain gradient lines running under the title, whose
+   * face-colored patch parts them — no measuring, so the parting
+   * follows the loaded bitmap font. */
+  .crashtitlebar {
+    grid-row: 1; grid-column: 1 / -1; position: relative; height: 20px;
+    margin: -14px -14px 12px; border-bottom: 1px solid #000;
+  }
+  .crashtitlebar::before {
+    content: ""; position: absolute; left: 8px; right: 8px; top: 4px;
+    height: 12px;
+    background: repeating-linear-gradient(to bottom,
+      #ffffff 0 1px, #777777 1px 2px);
+  }
+  .crashtitle {
+    position: absolute; top: 3px; left: 0; right: 0; text-align: center;
+    font: 12px/16px "Osmium Charcoal", Charcoal, sans-serif;
+    white-space: nowrap;
+  }
+  .crashtitle > span { background: #dddddd; padding: 0 6px; }
+  /* The icon and text start under the title bar. */
+  .alertwin .alerticon { grid-row: 2 / span 2; }
+
+  /* Push buttons drawn without the sprite: 1px black outline, 3px
+   * corners, white face with a white top/left and grey bottom/right
+   * bevel inside. The default button adds its second ring 3px out. */
+  .alertwin .osm-button {
+    box-sizing: border-box; height: 20px; min-width: 59px;
+    margin: 0; padding: 2px 9px 0;
+    border: 1px solid #000; border-radius: 3px; border-image: none;
+    background: #fff;
+    box-shadow: inset 1px 1px 0 #fff, inset -1px -1px 0 #bbb,
+                inset -2px -2px 0 #ddd;
+    text-align: center; white-space: nowrap;
+  }
+  .alertwin .osm-button:active {
+    background: #000; color: #fff; box-shadow: none;
+  }
+  .alertwin .osm-button:disabled {
+    border-color: #888; color: #888; background: #fff; box-shadow: none;
+  }
+  .alertwin .osm-button.osm-default {
+    height: 20px; min-width: 65px; padding: 2px 9px 0;
+    box-shadow: inset 1px 1px 0 #fff, inset -1px -1px 0 #bbb,
+                inset -2px -2px 0 #ddd,
+                0 0 0 2px #dddddd, 0 0 0 3px #000;
+  }
+  .alertwin .osm-button.osm-default:active {
+    background: #000; color: #fff;
+    box-shadow: 0 0 0 2px #dddddd, 0 0 0 3px #000;
+  }
+  .alertwin .osm-button.osm-default:disabled {
+    border-color: #888; color: #888;
+    box-shadow: 0 0 0 2px #dddddd, 0 0 0 3px #888;
+  }
+
+  /* Narrow windows (phones, small floating windows): the buttons stack,
+   * each on its own full-width row. */
+  @media (max-width: 480px) {
+    .alertbuttons { flex-direction: column; align-items: stretch; }
+  }
 </style>
 </head>
 <body>
-<div class="alertscrim" style="position:fixed">
+<div class="alertscrim">
   <div class="alertwin osm-system" role="alertdialog" aria-modal="true"
        aria-label="Finsical" tabindex="-1">
     <div class="crashtitlebar">
-      <div class="osm-stripes osm-stripes-l"></div>
-      <div class="osm-title" id="crashtitle">Finsical</div>
-      <div class="osm-stripes osm-stripes-r"></div>
+      <div class="crashtitle"><span>Finsical</span></div>
     </div>
     <div class="alerticon" aria-hidden="true">
       <svg width="32" height="32" viewBox="0 0 32 32">
@@ -76,12 +143,14 @@
   var emptyBtn = document.getElementById("empty");
   if (failures >= 2 && saved) emptyBtn.hidden = false;
 
-  // Part the title stripes around the measured title, as window.ts does.
-  var title = document.getElementById("crashtitle");
-  var bar = title.parentElement;
-  var w = title.offsetWidth;
-  bar.style.setProperty("--osm-title-x", Math.max(24, (bar.clientWidth - w) / 2) + "px");
-  bar.style.setProperty("--osm-title-w", w + "px");
+  // The focus ring rules in osmium.css need .osm-kbd on the root, which
+  // installOsmium() would set; this page has no bundle, so track it here.
+  document.addEventListener("keydown", function (e) {
+    if (!e.metaKey && !e.ctrlKey) document.documentElement.classList.add("osm-kbd");
+  }, true);
+  document.addEventListener("pointerdown", function () {
+    document.documentElement.classList.remove("osm-kbd");
+  }, true);
 
   var again = document.getElementById("again");
   again.addEventListener("click", function () {

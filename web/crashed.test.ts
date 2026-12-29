@@ -28,3 +28,37 @@ describe("crashed.html wording", () => {
     expect(html).not.toContain("nothing is lost");
   });
 });
+
+describe("crashed.html draws itself without the bundle", () => {
+  // osmium.css draws buttons and the title-bar stripes from sprites that
+  // installOsmium() registers at runtime; this page loads no bundle, so
+  // it must draw them in plain CSS and carry the bitmap font as a file.
+  it("carries the Osmium Charcoal bitmap font as a file", () => {
+    expect(html).toContain("@font-face");
+    expect(html).toContain("assets/osmium-charcoal-12.ttf");
+  });
+
+  it("draws the buttons with a plain CSS frame and default ring", () => {
+    // 1px black outline, 3px corners, white/grey bevel inside…
+    expect(html).toContain("border: 1px solid #000; border-radius: 3px;");
+    expect(html).toContain("border-image: none;");
+    expect(html).toMatch(/box-shadow:[^;]*inset 1px 1px 0 #fff/);
+    expect(html).toMatch(/box-shadow:[^;]*inset -1px -1px 0 #bbb/);
+    // …and the default button's second ring 3px outside.
+    expect(html).toMatch(
+      /\.osm-default\s*{[^}]*0 0 0 3px #000/s);
+  });
+
+  it("spans the title bar over the whole window, not the icon column", () => {
+    expect(html).toMatch(/\.crashtitlebar\s*{[^}]*grid-column: 1 \/ -1/s);
+    // Stripes as gradient lines, not sprite images.
+    expect(html).toContain("repeating-linear-gradient");
+    expect(html).not.toContain("osm-stripes");
+  });
+
+  it("keeps one button row on wide windows and stacks them on narrow", () => {
+    expect(html).toMatch(/@media \(max-width: 480px\)/);
+    expect(html).toMatch(
+      /@media \(max-width: 480px\)\s*{[^@]*flex-direction: column/s);
+  });
+});
