@@ -18,6 +18,16 @@ describe("entryStem", () => {
   });
 });
 
+describe("entryKey", () => {
+  it("keeps URL and entry boundaries unambiguous", () => {
+    // Entry names are untrusted: a newline in one must not make two
+    // URL/entry pairs collapse onto the same binding key.
+    const a = entryKey("https://example.test/a", "b\nc");
+    const b = entryKey("https://example.test/ab", "\nc");
+    expect(a).not.toBe(b);
+  });
+});
+
 describe("partName", () => {
   it("keeps the listing name for a single-pack add-on", () => {
     expect(partName("banggai", "banggai.fsh", 1)).toBe("banggai");
