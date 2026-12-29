@@ -352,6 +352,20 @@ describe("TankAudio options", () => {
     expect(ac.sources[1]!.loop).toBe(true);
   });
 
+  it("ambient off fades the loop out instead of cutting it", async () => {
+    const { audio, ac } = await tank({ [LOOP]: 30 });
+    audio.startAmbient();
+    const loop = ac.sources[0]!;
+    audio.setOptions({ ambient: false });
+    // A hard stop() mid-waveform clicks: the loop's own gain glides to
+    // zero and the stop is scheduled past the glide's tail, not cut on
+    // the spot.
+    expect(loop.stops).toHaveLength(1);
+    expect(loop.stops[0]).toBeGreaterThan(ac.currentTime);
+    const g = loop.out[0] as FakeGain;
+    expect(g.gain.targets.at(-1)?.[0]).toBe(0);
+  });
+
   it("ambient off aborts a loop waiting on a locked context", async () => {
     const { audio, ac } = await tank({ [LOOP]: 30 });
     ac.state = "suspended";
@@ -374,6 +388,22 @@ describe("TankAudio install feedback", () => {
     expect(second!.starts).toBe(1);
     expect(second!.stops).toHaveLength(0); // short clips play out
     expect(sinkOf(second!)).toBe(master);
+  });
+
+  it("a superseded cue fades out instead of cutting", async () => {
+    // A long record already carries its own 4 s fade and stop; a newer
+    // cue must replace both with a short fade, not cut mid-waveform.
+    const { audio, ac } = await tank({ a: 205, b: 2 });
+    audio.playImported("a");
+    audio.playImported("b");
+    const first = ac.sources[0]!;
+    expect(first.stops.length).toBeGreaterThanOrEqual(1);
+    const stop = first.stops.at(-1);
+    expect(stop).toBeGreaterThan(ac.currentTime);
+    expect(stop).toBeLessThan(ac.currentTime + FEEDBACK_MAX_S);
+    const g = first.out[0] as FakeGain;
+    expect(g.gain.targets.at(-1)?.[0]).toBe(0);
+    expect(g.gain.targets.at(-1)?.[1]).toBe(ac.currentTime);
   });
 
   it("an ended clip is not stopped again", async () => {

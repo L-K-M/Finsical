@@ -85,6 +85,12 @@ export const FEEDBACK_MAX_S = 4;
 const FEEDBACK_FADE_S = 0.6;
 /** Time constant of a master level change (about 3 tau to settle). */
 const LEVEL_GLIDE_S = 0.01;
+/** Stopping a sound that is still sounding: its own gain glides out
+ * with this time constant and the source is stopped STOP_AFTER_S
+ * later — five tau on, about 0.7% of full level left at the cut, far
+ * below hearing. A hard stop() mid-waveform clicks. */
+const STOP_FADE_S = 0.02;
+const STOP_AFTER_S = 0.1;
 /** How long after silence (mute/volume 0) the device suspends: six
  * time constants of the level glide, by when the fade's tail is
  * inaudible — suspending sooner could clip it into a click. */
@@ -219,13 +225,18 @@ export class TankAudio {
   private oneShots = new Set<AudioScheduledSourceNode>();
   private oneShotGen = 0;
   // The one install-feedback source still playing, so a newer install
-  // (or Add Again) replaces it instead of stacking copies.
+  // (or Add Again) replaces it instead of stacking copies. Its gain is
+  // kept beside it so the replace can fade the old cue out.
   private feedbackSrc: AudioBufferSourceNode | null = null;
+  private feedbackGain: GainNode | null = null;
   private buffers = new Map<string, AudioBuffer>();
   // Dropped/imported 'snd ' sets persist across pack loads — load()
   // only swaps manifest sounds, never user-supplied ones.
   private imported = new Map<string, AudioBuffer>();
   private ambientSrc: AudioBufferSourceNode | null = null;
+  // The loop's own gain, kept so a stop fades it out (play() records
+  // it for the loop — the only looping sound is the ambient bubbling).
+  private ambientGain: GainNode | null = null;
   // Name:duration of the buffer the ambient loop plays — content
   // identity, so re-decoding the same file doesn't restart it (each
   // decode mints a fresh AudioBuffer object for identical bytes).
@@ -326,16 +337,31 @@ export class TankAudio {
 
   private stopAmbientSource(): void {
     if (!this.ambientSrc) return;
-    try { this.ambientSrc.stop(); } catch { /* already ended */ }
+    this.fadeStop(this.ambientSrc, this.ambientGain);
     this.ambientSrc = null;
+    this.ambientGain = null;
   }
 
-  /** Cut off the install feedback still playing, if any. Callers bump
-   * feedbackGen first, so a cue still waiting on resume() dies too. */
+  /** Fade a sounding source out and stop it past the fade's tail. A
+   * hard stop() mid-waveform steps the output to zero between samples
+   * and clicks; the glide leaves about 0.7% of full level at the cut.
+   * The gain may be null for a source whose node was not kept — the
+   * stop is still scheduled rather than immediate. */
+  private fadeStop(src: AudioScheduledSourceNode,
+                   gain: GainNode | null): void {
+    const t = this.ctx!.currentTime;
+    gain?.gain.setTargetAtTime(0, t, STOP_FADE_S);
+    try { src.stop(t + STOP_AFTER_S); } catch { /* already ended */ }
+  }
+
+  /** Cut off the install feedback still playing, if any — faded out,
+   * not cut. Callers bump feedbackGen first, so a cue still waiting on
+   * resume() dies too. */
   private stopFeedbackSource(): void {
     if (!this.feedbackSrc) return;
-    try { this.feedbackSrc.stop(); } catch { /* already ended */ }
+    this.fadeStop(this.feedbackSrc, this.feedbackGain);
     this.feedbackSrc = null;
+    this.feedbackGain = null;
   }
 
   private context(): AudioContext {
@@ -377,6 +403,7 @@ export class TankAudio {
     }
     this.oneShots.clear();
     this.feedbackSrc = null;
+    this.feedbackGain = null;
   }
 
   /** Suspend the device once the level is zero and stays zero, and
@@ -631,9 +658,13 @@ export class TankAudio {
       src.stop(t + FEEDBACK_MAX_S);
     }
     src.onended = () => {
-      if (this.feedbackSrc === src) this.feedbackSrc = null;
+      if (this.feedbackSrc === src) {
+        this.feedbackSrc = null;
+        this.feedbackGain = null;
+      }
     };
     this.feedbackSrc = src;
+    this.feedbackGain = g;
     this.trackOneShot(src);
   }
 
@@ -722,6 +753,10 @@ export class TankAudio {
     if (fx?.rate && fx.rate !== 1) src.playbackRate.value = fx.rate;
     const g = this.ctx.createGain();
     g.gain.value = gain;
+    // The loop is only ever the ambient bubbling (startAmbient): keep
+    // its gain so stopAmbientSource can fade it out instead of cutting
+    // it.
+    if (loop) this.ambientGain = g;
     if (fx?.fadeSec) {
       // Fade before the buffer's end — in played seconds, so a
       // non-unit rate can't push it past the last sample.
