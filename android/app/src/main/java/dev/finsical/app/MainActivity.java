@@ -26,7 +26,9 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
 import android.webkit.RenderProcessGoneDetail;
@@ -313,9 +315,10 @@ public final class MainActivity extends Activity {
 
     /**
      * The tank page's way back to the shell, as window.FinsicalAndroid
-     * (BlobDownload.INTERFACE_NAME); only the reader script calls it.
-     * WebView calls these methods on its JavaBridge thread while the page
-     * waits for them to return, so they only hand over to the UI thread.
+     * (BlobDownload.INTERFACE_NAME); the download reader script and the
+     * keep-screen-on switch call it. WebView calls these methods on its
+     * JavaBridge thread while the page waits for them to return, so they
+     * only hand over to the UI thread.
      */
     private final class PageBridge {
         @JavascriptInterface
@@ -334,6 +337,27 @@ public final class MainActivity extends Activity {
                 if (kind.isPresent()) {
                     Log.e(LOG_TAG, "The tank page could not read a download: " + reason);
                     toast(failedMessage(kind.get()));
+                }
+            });
+        }
+
+        /**
+         * The Preferences "Keep screen on" switch (web/keepscreen.ts):
+         * hold FLAG_KEEP_SCREEN_ON while on, so the tank runs all day
+         * without the screen sleeping. The page re-applies the saved
+         * flag at every launch, so a recreated Activity comes back too.
+         */
+        @JavascriptInterface
+        public void keepScreenOn(boolean on) {
+            mainHandler.post(() -> {
+                Window window = getWindow();
+                if (window == null) {
+                    return;
+                }
+                if (on) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 }
             });
         }
