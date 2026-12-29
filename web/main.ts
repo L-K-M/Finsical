@@ -20,7 +20,7 @@ import { decorFrame, decorPhase, decorPhaseFrac, keyToZero }
   from "../core/data/decor.js";
 import { decorDepth, drawOrder } from "../core/depth.js";
 import type { Cover } from "../core/depth.js";
-import { bodySize, pickDrawableSheet }
+import { bodySize, paintedHalfExtents, pickDrawableSheet }
   from "../core/data/swimsheet.js";
 import { fishScale } from "./artscale.js";
 import { loadSoundConfig, panFor, sanitizeSoundConfig, TankAudio,
@@ -3964,11 +3964,20 @@ function sheetScale(sheet: SpriteSheet): number {
 
 /** Report a fish's half-extents at full growth to the sim, which
  * scales them by the fish's growth and keeps big bodies inside the
- * glass by them. Cells hold the fish on its side, so cellH is its
- * drawn width. Called wherever the fish's sheet can
- * change (spawn, a pack landing resolving waiting fish, restore
- * remaps) rather than while drawing, so no tick runs on stale extents
- * and a newly bound big fish doesn't snap inward on its next tick. */
+ * glass by them. The extents follow the painted body (paintedHalf-
+ * Extents), not the padded cell, so a fish with wide empty margins
+ * turns at the glass and the pointer hits what is drawn; the farthest
+ * painted edge wins, so off-centre art still cannot clip. Called
+ * wherever the fish's sheet can change (spawn, a pack landing
+ * resolving waiting fish, restore remaps) rather than while drawing,
+ * so no tick runs on stale extents and a newly bound big fish doesn't
+ * snap inward on its next tick. */
+const paintedBoxes = new WeakMap<SpriteSheet, { halfW: number; halfH: number }>();
+function paintedBox(sheet: SpriteSheet): { halfW: number; halfH: number } {
+  let b = paintedBoxes.get(sheet);
+  if (!b) { b = paintedHalfExtents(sheet); paintedBoxes.set(sheet, b); }
+  return b;
+}
 function bindExtents(f: Fish): void {
   const sheet = sheetOf(f);
   if (!sheet) {
@@ -3976,8 +3985,9 @@ function bindExtents(f: Fish): void {
     return;
   }
   const s = sheetScale(sheet);
-  f.halfW = sheet.meta.cellH * s / 2;
-  f.halfH = sheet.meta.cellW * s / 2;
+  const box = paintedBox(sheet);
+  f.halfW = box.halfW * s;
+  f.halfH = box.halfH * s;
 }
 
 /** The scale a fish draws at: its sheet's art scale times its growth.
