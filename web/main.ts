@@ -21,6 +21,7 @@ import { isPict } from "../core/data/pict.js";
 import { azpackDropMessage, BACKDROP_MIN, decodeDroppedPack,
          isRefusedPicture } from "./drop.js";
 import { EMPTY_HINT_TEXT, emptyHintVisible, isRealFish } from "./emptyhint.js";
+import { makeRng } from "../core/rng.js";
 import { decorFrame, decorPhase, decorPhaseFrac, keyToZero }
   from "../core/data/decor.js";
 import { decorDepth, drawOrder } from "../core/depth.js";
