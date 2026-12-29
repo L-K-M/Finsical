@@ -19,8 +19,11 @@ import { isPack } from "../core/data/fsh.js";
 import { isBmp } from "../core/data/bmp.js";
 import { hasMacPictures } from "../core/data/macpics.js";
 import { isPict } from "../core/data/pict.js";
+import { isHfsImageHead } from "../core/data/hfs.js";
+import { ownBytes } from "../core/data/bytes.js";
 import { azpackDropMessage, BACKDROP_MIN, dropTooBigMessage,
-         isRefusedPicture, MAX_DROP_BYTES } from "./drop.js";
+         hfsUnreadableNote, isRefusedPicture, MAX_DROP_BYTES,
+         unpackHfsImage } from "./drop.js";
 import { decodePackOffThread, PackDecodeCancelled } from "./packworker.js";
 import type { PackDecodeJob } from "./packworker.js";
 import { EMPTY_HINT_TEXT, emptyHintVisible, isRealFish } from "./emptyhint.js";
@@ -4491,6 +4494,28 @@ async function importDroppedFiles(entries: FileSystemEntry[],
       console.warn("drop: nothing readable in the drop");
       return;
     }
+    // A dropped disc image with an HFS partition (the AquaZone CD's
+    // image, say) is unpacked through Blob.slice — the image never
+    // loads whole — into the files the decoders can draw, keyed under
+    // the image's name like a dropped folder's contents.
+    const imageNotes: string[] = [];
+    for (const [name, f] of [...files]) {
+      const sniff = new Uint8Array(await f.slice(0, 65536).arrayBuffer());
+      if (!isHfsImageHead(sniff)) continue;
+      const r = await unpackHfsImage(f);
+      if (!r) continue; // damaged: stays, the pass below can't use it
+      files.delete(name);
+      for (const file of r.files)
+        files.set(`${name}/${file.name}`,
+                  new File([ownBytes(file.data)],
+                           file.name.split("/").at(-1)!));
+      if (r.unreadable.length)
+        imageNotes.push(hfsUnreadableNote(name, r.unreadable));
+      console.info(`drop: ${name}: HFS volume “${r.volume}” — ` +
+        `${r.files.length} files taken, ${r.unreadable.length} not ` +
+        `readable, ${r.bytesRead} bytes read` +
+        `${r.truncated ? " (capped)" : ""}`);
+    }
     // Strip a shared top-level folder so manifest.json sits at the root.
     const first = [...files.keys()][0] ?? "";
     let flat = new Map(files);
@@ -4738,6 +4763,8 @@ async function importDroppedFiles(entries: FileSystemEntry[],
       notes.push(`Finsical can't use ${badPictures > 1 ? "those pictures"
         : "that picture"}. Drop a PICT or a 256-color BMP of at ` +
         `least ${BACKDROP_MIN.w} by ${BACKDROP_MIN.h} pixels.`);
+    // What a dropped disc image held but couldn't be read.
+    if (imageNotes.length) notes.push(imageNotes.join(" "));
     if (notes.length) dropSay(notes.join(" "));
     // Sounds push a note on either outcome, so nothing said yet means
     // the drop had nothing usable at all.
