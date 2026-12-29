@@ -300,7 +300,12 @@ body.crt #screen:has(#tank:focus-visible)::before {
      Osmium draws its windows. */
   background: #ddd; border: 1px solid #000;
   box-shadow: 1px 1px 0 #000;
-  font: var(--osm-font-small); line-height: 12px;
+  font: var(--osm-font-small);
+  /* 12px at the 10px strike, but never less than 1.2em: a browser
+     minimum font size raises the text without raising a px line-height,
+     and fixed 12px rows then overprint each other. max() keeps the
+     default rendering pixel-identical (1.2em = 12px at 10px). */
+  line-height: max(12px, 1.2em);
   /* The tank page is color-scheme: dark, whose default text is white. */
   color: #000;
   /* A window, not a web page: the arrow, no text selection, and the
@@ -309,7 +314,7 @@ body.crt #screen:has(#tank:focus-visible)::before {
   -webkit-font-smoothing: none; font-synthesis: none;
 }
 .fintitle {
-  position: relative; height: 13px;
+  position: relative; height: max(13px, 1.3em);
   border-bottom: 1px solid #000;
   background: #ddd;
 }
@@ -337,20 +342,21 @@ body.crt #screen:has(#tank:focus-visible)::before {
      title bar's face so the stripes part around it. */
   position: relative;
   display: block; width: max-content; max-width: calc(100% - 32px);
-  height: 13px; box-sizing: border-box;
+  height: max(13px, 1.3em); box-sizing: border-box;
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   padding: 0 3px;
   /* A button (the rename) that reads as the window's title. */
   margin: 0 auto; border: 0; background: #ddd; color: #000;
-  font: inherit; line-height: 12px; cursor: default;
+  font: inherit; line-height: max(12px, 1.2em); cursor: default;
 }
 /* The rename field sits on the title bar between the close box and the
    right edge, a plain Mac text field like .ifilter. */
 .finedit {
-  position: absolute; left: 14px; right: 3px; top: 0; height: 13px;
+  position: absolute; left: 14px; right: 3px; top: 0;
+  height: max(13px, 1.3em);
   box-sizing: border-box; padding: 0 2px; border-radius: 0;
   border: 1px solid #000; background: #fff; color: #000;
-  font: var(--osm-font-small); line-height: 11px; appearance: none;
+  font: var(--osm-font-small); line-height: max(11px, 1.1em); appearance: none;
 }
 .finedit:focus {
   /* Ringed like the add-on filter and alert fields: a keyboard user
@@ -525,14 +531,29 @@ body.crt #screen:has(#tank:focus-visible)::before {
    1..14 of its 17px field row, centered on the text's cap height. */
 .smeter { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
 .smeter .osm-progress { flex: 1; min-width: 16px; margin-top: 1px; }
-.spct { flex: none; width: 31px; text-align: right; }
-.strend { flex: none; width: 9px; text-align: center; }
+.spct { flex: none; width: max(31px, 3.1em); text-align: right; }
+.strend { flex: none; width: max(9px, 0.9em); text-align: center; }
 /* No CSS size — the canvas renders at its intrinsic 44x14 backing
    store, so a border-box reset can't squeeze the 1-bit columns. */
 .sspark { flex: none; margin-top: 1px; border: 1px solid #000; image-rendering: pixelated; }
 /* A history with nothing in it yet keeps the sparkline's column. */
 .sspark-none { box-sizing: content-box; width: 44px; height: 14px; visibility: hidden; }
-.sval { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* Values wrap rather than ellipsize: at a browser minimum font size
+   the max-content label column grows and a nowrap value would be cut
+   off. Rows grow with it (the .osm-fields rule below), so nothing is
+   hidden. At the default 10px strike nothing wraps that did not
+   already fit. */
+.sval { overflow-wrap: break-word; }
+/* Osmium's .osm-fields pins rows to 17px and the line-height to 17px;
+   a browser minimum font size raises the 10px text without raising
+   either, so rows overprint each other. minmax() lets a row grow past
+   17px and max() scales the line-height (1.7em = 17px at 10px, so the
+   default rendering is pixel-identical). Overrides osmium.css, which
+   loads first; .osm-fields is used only by this window. */
+.osm-fields {
+  grid-auto-rows: minmax(17px, auto);
+  line-height: max(17px, 1.7em);
+}
 #srows { margin-bottom: 6px; }
 #scare { margin-top: 3px; }
 .skrow { display: flex; align-items: center; gap: 4px; margin: 3px 0; }
@@ -542,8 +563,17 @@ body.crt #screen:has(#tank:focus-visible)::before {
 /* One font down the column: Heater: and Filter: as the pop-ups'
    titles below them are, not bold Geneva. */
 .skrow > .osm-label { font: var(--osm-font-system); }
+/* The system font's 16px line-height at its 12px strike, scaled with
+   the text (4em/3 = 16px at 12px): a browser minimum font size would
+   otherwise leave 18px text on 16px lines, overprinting the next row. */
+.skrow > .osm-label, .skrow > .osm-popup-title {
+  line-height: max(16px, calc(4em / 3));
+}
 .skright { justify-content: flex-end; }
-.skval { min-width: 48px; text-align: center; }
+/* 13px lines at the 10px body strike, scaled with the text (1.3em),
+   so a value that wraps to two lines at a large minimum font size
+   wraps cleanly instead of overprinting the row below. */
+.skval { min-width: 48px; text-align: center; line-height: max(13px, 1.3em); }
 .skat { margin: 0 2px; }
 .osm-button.sstep { min-width: 0; }
 .scarehead { line-height: 17px; }
