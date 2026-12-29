@@ -7,7 +7,7 @@
  * Sprites, tiles and gradients are built once on first use; the per-frame
  * draw calls allocate nothing beyond a few path points.
  */
-import { DEMO_NIGHT_LIGHT, moonbeamNight, moonIllumination,
+import { DEMO_NIGHT_LIGHT, moonIllumination, timerNightAt,
          twilightTint } from "../core/light.js";
 import type { Lighting } from "../core/light.js";
 import { BOTTOM_PAD, BUBBLE_RISE, FOOD_ROT_TICKS, MAX_UNEATEN, SURFACE }
@@ -1088,9 +1088,9 @@ export function drawNight(ctx: CanvasRenderingContext2D,
   }
   // Timer nights get a faint slanted moonbeam that waxes and wanes
   // with the real moon, so an evening tank has something to glow.
-  // moonbeamNight owns the mode and lamp gates: a lamp-off tank sits
-  // at the demo floor in every mode and is not a timer night.
-  const night = moonbeamNight(n.lighting, n.light);
+  // The beam follows the timer schedule even while the lamp is off:
+  // the lamp darkens the tank, not the sky.
+  const night = timerNightAt(n.minutes, n.lighting);
   const beam = MOONBEAM_ALPHA * night * moonIllumination(n.moonMs);
   if (beam > 0.002) {
     const x0 = w * 0.62, slant = 70, half = 20;

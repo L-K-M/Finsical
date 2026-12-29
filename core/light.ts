@@ -94,15 +94,10 @@ export function nightFloor(s: Lighting): number {
   return s.lamp && s.mode === "timer" ? CLOCK_NIGHT_LIGHT : DEMO_NIGHT_LIGHT;
 }
 
-/** The timer night's moonbeam strength, 0..1, for a tank lit at
- * `light`. Timer nights only — and never while the lamp is off:
- * lightAt() holds a lamp-off tank at the demo floor in every mode, so
- * a lamp-off tank is not a timer night. Without the lamp gate the
- * demo floor (0.3) normalized against the clock night floor (0.45)
- * reads as a full moonbeam, even at noon. */
-export function moonbeamNight(s: Lighting, light: number): number {
-  if (s.mode !== "timer" || !s.lamp) return 0;
-  return Math.min(1, (1 - light) / (1 - CLOCK_NIGHT_LIGHT));
+/** The timer's own light, before the lamp switch is applied. */
+function clockLightAt(minutes: number, s: Lighting): number {
+  const { level } = phaseAt(minutes, s.on * 60, s.off * 60, CLOCK_RAMP_MIN);
+  return CLOCK_NIGHT_LIGHT + (1 - CLOCK_NIGHT_LIGHT) * level;
 }
 
 /** Clock-driven light, 0.45 night .. 1 day, at `minutes` past local
@@ -111,8 +106,17 @@ export function lightAt(minutes: number, s: Lighting): number | null {
   if (!s.lamp) return DEMO_NIGHT_LIGHT;
   if (s.mode === "demo") return null;
   if (s.mode === "always") return 1;
-  const { level } = phaseAt(minutes, s.on * 60, s.off * 60, CLOCK_RAMP_MIN);
-  return CLOCK_NIGHT_LIGHT + (1 - CLOCK_NIGHT_LIGHT) * level;
+  return clockLightAt(minutes, s);
+}
+
+/** Timer-night strength, 0 in schedule daylight .. 1 at the night
+ * floor. Effects that belong to the sky rather than the lamp, such as
+ * the moonbeam, follow the schedule even while the lamp is switched
+ * off: the lamp darkens the tank, but it does not move the moon. */
+export function timerNightAt(minutes: number, s: Lighting): number {
+  if (s.mode !== "timer") return 0;
+  return Math.min(1, (1 - clockLightAt(minutes, s)) /
+    (1 - CLOCK_NIGHT_LIGHT));
 }
 
 export interface Tint { r: number; g: number; b: number; a: number }

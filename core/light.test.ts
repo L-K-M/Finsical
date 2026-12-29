@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { CLOCK_NIGHT_LIGHT, clockLabel, DEMO_NIGHT_LIGHT, demoLight,
          hourLabel,
          LIGHTING_DEFAULTS,
-         lightAt, moonbeamNight, moonIllumination, moonPhase, msToNextSecond,
-         nightFloor, sanitizeLighting, twilightTint } from "./light.js";
+         lightAt, moonIllumination, moonPhase, msToNextSecond, nightFloor,
+         sanitizeLighting, timerNightAt, twilightTint } from "./light.js";
 import type { Lighting } from "./light.js";
 
 const timer: Lighting = { mode: "timer", on: 8, off: 22, lamp: true };
@@ -62,6 +62,22 @@ describe("lamp", () => {
     expect(twilightTint({ ...timer, lamp: false }, at(8, 15), 0)).toBeNull();
     expect(sanitizeLighting({ lamp: false }).lamp).toBe(false);
     expect(sanitizeLighting({ lamp: "off" }).lamp).toBe(true);
+  });
+});
+
+describe("timerNightAt", () => {
+  it("follows the timer schedule rather than the lamp switch", () => {
+    const off: Lighting = { ...timer, lamp: false };
+    expect(timerNightAt(at(12), off)).toBe(0);
+    expect(timerNightAt(at(3), off)).toBe(1);
+    expect(timerNightAt(at(8, 15), off)).toBeCloseTo(0.5);
+    expect(timerNightAt(at(12), timer)).toBe(0);
+    expect(timerNightAt(at(3), timer)).toBe(1);
+  });
+
+  it("has no timer night outside timer mode", () => {
+    for (const mode of ["demo", "always"] as const)
+      expect(timerNightAt(at(3), { ...timer, mode, lamp: false })).toBe(0);
   });
 });
 
@@ -146,30 +162,6 @@ describe("sanitizeLighting", () => {
     expect(clockLabel(NaN, 0, "de-DE")).toBe("0:00");
     expect(clockLabel(25, 0, "de-DE")).toBe("23:00");
     expect(clockLabel(-3, 0, "de-DE")).toBe("0:00");
-  });
-});
-
-describe("moonbeamNight", () => {
-  it("shines on a timer night and fades out by day", () => {
-    expect(moonbeamNight(timer, CLOCK_NIGHT_LIGHT)).toBe(1);
-    expect(moonbeamNight(timer, mid)).toBeCloseTo(0.5);
-    expect(moonbeamNight(timer, 1)).toBe(0);
-  });
-
-  it("never shines in demo or always mode", () => {
-    expect(moonbeamNight({ ...timer, mode: "demo" }, DEMO_NIGHT_LIGHT)).toBe(0);
-    expect(moonbeamNight({ ...timer, mode: "always" }, 1)).toBe(0);
-  });
-
-  it("goes out with the lamp, even at noon", () => {
-    // lightAt() holds a lamp-off tank at the demo floor in every mode.
-    // Normalized against the clock night floor, that floor read as a
-    // full moonbeam at noon before the lamp gate existed.
-    const lampOff: Lighting = { ...timer, lamp: false };
-    const noon = lightAt(at(12), lampOff)!;
-    expect(noon).toBe(DEMO_NIGHT_LIGHT);
-    expect(moonbeamNight(lampOff, noon)).toBe(0);
-    expect(moonbeamNight(lampOff, lightAt(at(3), lampOff)!)).toBe(0);
   });
 });
 

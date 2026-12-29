@@ -330,6 +330,53 @@ try {
     await waitFor("__probe.focusId() === null", sessionId);
   });
 
+  await test("lamp-off daytime keeps the moonbeam out", async () => {
+    const result = await evalJs(`(() => {
+      const canvas = document.getElementById('tank');
+      const cx = canvas.getContext('2d');
+      const day = new Date(2027, 0, 22, 12);   // a full-moon afternoon
+      const night = new Date(2027, 0, 22, 3);  // the same moon at night
+      const pixels = (date) => {
+        __probe.render(date);
+        return cx.getImageData(0, 0, canvas.width, canvas.height).data;
+      };
+      // The lamp-off scene has the same darkness by day and by night;
+      // only the moonbeam may differ. Compare the slanted beam's center
+      // with a same-sized control patch away from it.
+      const meanDiff = (a, b, xAt) => {
+        let total = 0, count = 0;
+        for (let y = 30; y < 170; y += 2) {
+          const xc = xAt(y);
+          for (let x = xc - 4; x <= xc + 4; x++) {
+            for (let c = 0; c < 3; c++) {
+              const i = (y * canvas.width + x) * 4 + c;
+              total += Math.abs(a[i] - b[i]); count++;
+            }
+          }
+        }
+        return total / count;
+      };
+      __probe.setPaused(false);
+      __probe.applyLighting({ mode: 'timer', on: 8, off: 22, lamp: false });
+      try {
+        const dayPixels = pixels(day);
+        const nightPixels = pixels(night);
+        const beamX = y => Math.round(320 * 0.62 - (70 / 200) * y);
+        return {
+          beam: meanDiff(dayPixels, nightPixels, beamX),
+          outside: meanDiff(dayPixels, nightPixels, () => 60),
+        };
+      } finally {
+        __probe.applyLighting({ mode: 'always', lamp: true });
+        __probe.setPaused(true);
+      }
+    })()`, sessionId);
+    assert.ok(result.beam > 3,
+      `beam difference ${result.beam} should be visible at timer night`);
+    assert.ok(result.beam > result.outside * 4 + 1,
+      `beam ${result.beam} should dominate control ${result.outside}`);
+  });
+
   await test("saved fish and runtime-only glass marks keep distinct lifetimes",
     async () => {
       const snapshot = await evalJs(`(() => {
@@ -644,7 +691,7 @@ try {
 
   assert.deepEqual(errors, [], "page errors");
   assert.deepEqual(failures, [], failures.join("\n"));
-  assert.equal(passed.length, 12, "Missing checks");
+  assert.equal(passed.length, 13, "Missing checks");
   console.log(`${passed.length} live integration scenarios passed`);
 } finally {
   await chrome?.close();
