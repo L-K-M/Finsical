@@ -258,10 +258,11 @@ function advice(st: TankStats, water: number): string[] {
 
   // A dead fish fouls the water: a water problem, after chlorine and
   // oxygen.
-  if (st.dead)
-    waterProblems.push({ urgency: 2, hint:
-      `${st.dead > 1 ? `${st.dead} dead fish are` : "A dead fish is"} ` +
-      "fouling the water — remove it in Tank Overview." });
+  const deadHint = st.dead
+    ? `${st.dead > 1 ? `${st.dead} dead fish are` : "A dead fish is"} ` +
+      "fouling the water — remove it in Tank Overview."
+    : null;
+  if (deadHint) waterProblems.push({ urgency: 2, hint: deadHint });
 
   if (!canFeed)
     waterProblems.push({ urgency: 3, hint:
@@ -324,6 +325,11 @@ function advice(st: TankStats, water: number): string[] {
 
   const worstWater = waterProblems[0]!;
   const worstFish = fishProblems[0]!;
+  // The dead fish goes ahead of the fish's place: one click removes it
+  // and its hint. Chlorine, low oxygen and a fish under treatment stay
+  // for days and could fill both places while the body rots unseen.
+  if (deadHint && worstWater.hint !== deadHint)
+    return [worstWater.hint, deadHint];
   // Lower urgency wins; ties go to water — chemistry affects the
   // whole tank at once, and chlorine/oxygen kill within hours.
   if (worstWater.urgency <= worstFish.urgency)

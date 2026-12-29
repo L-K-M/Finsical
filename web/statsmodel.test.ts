@@ -243,13 +243,36 @@ describe("deriveStats", () => {
       ],
       aquarium: { chlorine: 0.5, oxygenSat: 0.2 },
     });
-    // Water: [chlorine+oxygen(1), dead(2)]. Fish: [sick(2)].
-    // Slot 1 = chlorine+oxygen (water, 1), slot 2 = sick (fish, 2).
-    // Dead fish (water[1]) is hidden — chlorine+oxygen is more urgent.
+    // Slot 1 = chlorine+oxygen. Slot 2 = the dead fish: one click takes
+    // it out, and then the sick fish has the place.
     expect(s.advice).toHaveLength(2);
     expect(s.advice[0]).toMatch(/[Cc]hlorine/);
     expect(s.advice[0]).toMatch(/oxygen/i);
-    expect(s.advice[1]).toMatch(/Guppy.*White Spot/);
+    expect(s.advice[1]).toMatch(/dead fish/);
+  });
+
+  it("a dead fish is never hidden behind hints that stay for days", () => {
+    const body = { species: "Tetra", hunger: 0.3, dead: 12 };
+    const cases: Parameters<typeof deriveStats>[0][] = [
+      // Chlorine gasses off slowly, and a hungry fish is hungry again
+      // tomorrow.
+      { fish: [body, { species: "Guppy", hunger: 0.95, state: "drift" }],
+        aquarium: { chlorine: 0.5 } },
+      // Low oxygen, and a fish whose medicine is still dissolving.
+      { fish: [body, { species: "Guppy", hunger: 0.3, sick: 0 }],
+        aquarium: { oxygenSat: 0.2, doses: [{ id: 1100, ml: 150 }] } },
+      // One starving fish among fed ones.
+      { fish: [body, { species: "Betta", hunger: 0.95, state: "drift" },
+               { species: "Guppy", hunger: 0.1, state: "drift" },
+               { species: "Molly", hunger: 0.1, state: "drift" }],
+        aquarium: { chlorine: 0.5 } },
+    ];
+    for (const c of cases) {
+      const { advice } = deriveStats({ ...base, ...c });
+      expect(advice).toHaveLength(2);
+      expect(advice[0]).toMatch(/[Cc]hlorine|[Oo]xygen/);
+      expect(advice[1]).toMatch(/A dead fish is fouling the water/);
+    }
   });
 
   it("F9: all sick fish are named, not just the first", () => {
