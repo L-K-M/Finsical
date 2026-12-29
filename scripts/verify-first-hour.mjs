@@ -411,7 +411,7 @@ try {
     await page.evalJs(`(() => {
       for (const b of document.querySelectorAll('button'))
         if (b.textContent === 'OK' || b.textContent === 'Not Now') b.click();
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     })()`);
     await new Promise((r) => setTimeout(r, 300));
 
