@@ -344,6 +344,10 @@ export class TankAudio {
     this.master = ac.createGain();
     this.master.connect(ac.destination);
     this.ctx = ac;
+    // The device can drop the context under us (Bluetooth disconnect,
+    // dock, sleep/wake on some WebKit builds): when it lands suspended
+    // while the tank should sound, try to take it back.
+    ac.onstatechange = () => this.recoverDevice();
     // Nothing plays yet, so the first level can be set outright.
     this.master.gain.value = this.level();
     // Nothing has started, so a tank that can't sound anyway (hidden,
@@ -351,6 +355,22 @@ export class TankAudio {
     if (!this.shouldRun())
       void ac.suspend().catch(() => { /* closed context */ });
     return ac;
+  }
+
+  /** Resume a context the device left suspended (or interrupted) while
+   * the tank is visible and audible. Deliberate suspends — hidden, or
+   * muted/volume 0 — fail the shouldRun check and are left alone. Without
+   * a user gesture the resume rejects under the autoplay policy and the
+   * tank waits for the next press, as before; in the app shell it
+   * succeeds and the ambience returns on its own. */
+  private recoverDevice(): void {
+    const ac = this.ctx;
+    if (!ac || (ac.state !== "suspended" && ac.state !== "interrupted") ||
+        !this.shouldRun())
+      return;
+    void ac.resume()
+      .then(() => this.wake())
+      .catch(() => { /* resume blocked until a user gesture */ });
   }
 
   /** Whether the device should be awake: a hidden or silent

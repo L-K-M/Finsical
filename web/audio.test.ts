@@ -56,6 +56,7 @@ class FakeOsc extends FakeSource {
 class FakeContext {
   static last: FakeContext | null = null;
   state = "running";
+  onstatechange: (() => void) | null = null;
   currentTime = 10;
   destination = new FakeNode();
   gains: FakeGain[] = [];
@@ -1769,5 +1770,57 @@ describe("sanitizeSoundConfig", () => {
     const c = sanitizeSoundConfig(SOUND_DEFAULTS);
     expect(c).toEqual(SOUND_DEFAULTS);
     expect(c).not.toBe(SOUND_DEFAULTS);
+  });
+});
+
+describe("TankAudio device recovery", () => {
+  // The device dropped the context (Bluetooth disconnect, dock, wake):
+  // it lands suspended while the tank is visible and audible.
+  const deviceDrop = (ac: FakeContext): void => {
+    ac.state = "suspended";
+    ac.onstatechange?.();
+  };
+
+  it("resumes a context the device left suspended while the tank should sound",
+     async () => {
+    const { audio, ac } = await tank({ [LOOP]: 30, bubble: 1 });
+    audio.startAmbient();
+    expect(ac.loops()).toBe(1);
+
+    deviceDrop(ac);
+    await flush();
+    expect(ac.state).toBe("running");
+    expect(ac.loops()).toBe(1); // the same loop, not a second
+  });
+
+  it("leaves a deliberate suspend alone (hidden or muted)", async () => {
+    const { audio, ac } = await tank({ [LOOP]: 30, bubble: 1 });
+    audio.setHidden(true);
+    await flush();
+    deviceDrop(ac); // a statechange firing on the intentional suspend
+    await flush();
+    expect(ac.state).toBe("suspended");
+
+    audio.setHidden(false);
+    await flush();
+    expect(ac.state).toBe("running");
+    audio.setMuted(true);
+    // The silent sleep lands SLEEP_AFTER_MS after the mute, not at once.
+    await new Promise((r) => setTimeout(r, SLEEP_AFTER_MS + 40));
+    expect(ac.state).toBe("suspended");
+    deviceDrop(ac);
+    await flush();
+    expect(ac.state).toBe("suspended");
+  });
+
+  it("stays quiet when the resume is rejected (no gesture)", async () => {
+    const { audio, ac } = await tank({ [LOOP]: 30, bubble: 1 });
+    audio.startAmbient();
+    ac.resume = () => Promise.reject(
+      new DOMException("no gesture", "NotAllowedError"));
+    deviceDrop(ac);
+    await flush();
+    expect(ac.state).toBe("suspended");
+    expect(ac.loops()).toBe(1); // started before the drop, not restarted
   });
 });
