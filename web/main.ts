@@ -833,7 +833,7 @@ if (!claim.owned) {
 // save, say that the newer tank is still kept aside.
 if (saveIsNewer) alertNewerSave();
 else if (newerKeptAside) alertReplacedNewerSave();
-else if (tankOwner && sidecarOffer !== null) offerNewerTank(sidecarOffer);
+else if (claim.owned && sidecarOffer !== null) offerNewerTank(sidecarOffer);
 
 /** `rec` as saved: a decor record carries where each of its copies
  * stands, in tank order. A record with no copies in the tank (its pack
