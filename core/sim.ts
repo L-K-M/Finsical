@@ -204,10 +204,12 @@ export const PELLET_UNITS = 3;
 const DEFAULT_WEIGHT = 20;
 /** Dissolved organics (mg/L) at which the water reads fully fouled:
  * uneaten food clouds it until the filter traps it. Measured reachable
- * range: a kept tank sits near 0–0.25 mg/L, a day of heavy overfeeding
- * reaches ~1–3 mg/L — so 1.2 puts "full murk" at sustained overfeeding
- * while a kept tank stays clear (C25-10; see Finsical-checks/living-water.txt). */
-const MURK_ORGANICS = 1.2;
+ * range (90-day runs, see Finsical-checks/living-water.txt): a kept tank
+ * sits at 0–0.05 mg/L, sustained overfeeding reaches 3.6–33 mg/L — so 2.5
+ * puts "full murk" inside the overfeeding range (the 24-fish auto-feeder
+ * tank fouls to 4.8 mg/L within 90 days) while a kept tank stays clear
+ * (C25-10). */
+const MURK_ORGANICS = 2.5;
 /** Corpse drift, px/tick: rising belly-up, then sinking. */
 const CORPSE_RISE = 0.25;
 const CORPSE_SINK = 0.5;

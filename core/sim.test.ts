@@ -514,9 +514,9 @@ describe("Sim", () => {
     sim.aquarium.water.protein = 400;         // 4 mg/L of organics
     sim.changeWater(0.5, 26);
     expect(sim.aquarium.water.protein).toBeCloseTo(200);
-    // 2 mg/L organics left after the change: fully fouled at the
-    // rescaled MURK_ORGANICS (1.2 mg/L), where it read 0.6 at 5.
-    expect(sim.waterQuality).toBeCloseTo(0, 5);
+    // 2 mg/L organics left after the change: quality 1 − 2/2.5 = 0.2 at
+    // the rescaled MURK_ORGANICS (2.5 mg/L), where it read 0.6 at 5.
+    expect(sim.waterQuality).toBeCloseTo(0.2, 5);
     expect(sim.food.length).toBe(0);          // siphoned
   });
 
@@ -2040,20 +2040,28 @@ describe("rest prints", () => {
 });
 
 describe("murk scaling (C25-10)", () => {
-  it("overfeeding clouds the water within a day; a kept tank stays clear", () => {
+  it("sustained overfeeding fouls the water; a kept tank stays clear", () => {
+    // 2.5 mg/L dissolved organics — sustained overfeeding (a 24-fish
+    // auto-feeder tank reaches 3.6 mg/L within 90 days on main; see
+    // Finsical-checks/living-water.txt).
     const foul = new Sim({ width: 320, height: 200 }, 1);
     foul.fish.length = 0;
-    // 1.2 mg/L dissolved organics — about a day of heavy overfeeding.
-    foul.aquarium.water.protein = 120;
+    foul.aquarium.water.protein = 250;
     foul.advanceLife(60);
     // The murk render starts at quality 0.7 and food refusal at 0.3:
     // both must be reachable from sustained overfeeding.
     expect(foul.waterQuality).toBeLessThanOrEqual(0.3);
+    // Half-fouled at half the constant.
+    const half = new Sim({ width: 320, height: 200 }, 1);
+    half.fish.length = 0;
+    half.aquarium.water.protein = 125; // 1.25 mg/L
+    half.advanceLife(60);
+    expect(half.waterQuality).toBeCloseTo(0.5, 1);
     // A well-kept tank's organics (0.25 mg/L) must stay clear.
     const kept = new Sim({ width: 320, height: 200 }, 1);
     kept.fish.length = 0;
     kept.aquarium.water.protein = 25;
     kept.advanceLife(60);
-    expect(kept.waterQuality).toBeGreaterThan(0.7);
+    expect(kept.waterQuality).toBeGreaterThan(0.85);
   });
 });
