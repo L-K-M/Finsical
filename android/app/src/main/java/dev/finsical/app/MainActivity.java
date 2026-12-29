@@ -669,14 +669,43 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
-        saveTankNow();
+        applyLifecycle(LifecycleOrder.Event.PAUSE);
     }
 
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         if (TankSave.onTrimMemory(level)) {
-            saveTankNow();
+            applyLifecycle(LifecycleOrder.Event.TRIM_LOW);
+        }
+    }
+
+    // The one order of lifecycle effects, pinned by LifecycleOrderTest
+    // and shared with #567's panel pause: SAVE before any pause on the
+    // way out, RESUME_ALL before any panel pause on the way in.
+    private final LifecycleOrder lifecycle = new LifecycleOrder();
+
+    private void applyLifecycle(LifecycleOrder.Event event) {
+        for (LifecycleOrder.Effect effect : lifecycle.handle(event)) {
+            switch (effect) {
+                case SAVE:
+                    saveTankNow();
+                    break;
+                case PAUSE_ALL:
+                    for (WebView view : webViews()) {
+                        view.onPause();
+                    }
+                    break;
+                case RESUME_ALL:
+                    for (WebView view : webViews()) {
+                        view.onResume();
+                    }
+                    break;
+                default:
+                    // PAUSE_TANK / RESUME_TANK / CLEAR_PANEL_PAUSE are
+                    // #567's panel coverage pause, sent as PANELS_* events.
+                    break;
+            }
         }
     }
 
@@ -691,17 +720,12 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
-        for (WebView view : webViews()) {
-            view.onResume();
-        }
+        applyLifecycle(LifecycleOrder.Event.START);
     }
 
     @Override
     protected void onStop() {
-        saveTankNow();
-        for (WebView view : webViews()) {
-            view.onPause();
-        }
+        applyLifecycle(LifecycleOrder.Event.STOP);
         super.onStop();
     }
 

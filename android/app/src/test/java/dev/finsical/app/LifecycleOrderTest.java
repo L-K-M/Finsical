@@ -29,7 +29,9 @@ public class LifecycleOrderTest {
     @Test
     public void screenOffIsTheSameAsHome() {
         LifecycleOrder m = new LifecycleOrder();
-        assertEquals(Arrays.asList(Effect.SAVE, Effect.PAUSE_ALL,
+        // PAUSE -> [SAVE], STOP -> [SAVE, PAUSE_ALL, CLEAR_PANEL_PAUSE]:
+        // the same order as the home button.
+        assertEquals(Arrays.asList(Effect.SAVE, Effect.SAVE, Effect.PAUSE_ALL,
                                    Effect.CLEAR_PANEL_PAUSE),
                      run(m, Event.PAUSE, Event.STOP));
     }
@@ -61,11 +63,11 @@ public class LifecycleOrderTest {
     public void swipedAwayEndsWithTheSaveBeforeAnyPause() {
         LifecycleOrder m = new LifecycleOrder();
         List<Effect> all = run(m, Event.START, Event.PAUSE, Event.STOP);
-        int save = all.indexOf(Effect.SAVE);
-        int pauseAll = all.indexOf(Effect.PAUSE_ALL);
-        assertEquals(0, save); // first effect of onPause
-        assertEquals(2, pauseAll); // after the onStop SAVE
-        assertEquals(Effect.SAVE, all.get(1)); // onStop's save precedes the pause
+        // START -> [RESUME_ALL], PAUSE -> [SAVE], STOP -> [SAVE,
+        // PAUSE_ALL, CLEAR]: every SAVE precedes every pause.
+        assertEquals(Arrays.asList(Effect.RESUME_ALL, Effect.SAVE,
+                                   Effect.SAVE, Effect.PAUSE_ALL,
+                                   Effect.CLEAR_PANEL_PAUSE), all);
     }
 
     @Test
@@ -98,13 +100,14 @@ public class LifecycleOrderTest {
     }
 
     @Test
-    public void coverageWhileStoppedDoesNotHoldAPause() {
+    public void coverageWhileStoppedIsNotHeldButReappliesOnStart() {
         LifecycleOrder m = new LifecycleOrder();
         run(m, Event.START, Event.STOP);
         // Panels open while stopped: onStop's PAUSE_ALL already covered
-        // the tank; no panel pause may be held across the stop.
+        // the tank, so no immediate effect and no held flag across the
+        // stop — but the coverage itself still applies at the next START.
         assertEquals(List.of(), m.handle(Event.PANELS_COVERED));
-        assertEquals(List.of(Effect.RESUME_ALL),
-                     m.handle(Event.START)); // not RESUME_ALL + PAUSE_TANK
+        assertEquals(Arrays.asList(Effect.RESUME_ALL, Effect.PAUSE_TANK),
+                     m.handle(Event.START));
     }
 }
