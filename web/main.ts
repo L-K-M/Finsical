@@ -1,7 +1,7 @@
 import { BOTTOM_PAD, DAY_TICKS, FOOD_ENTRY_Y, Sim,
          SURFACE, WAKE_LIGHT } from "../core/sim.js";
-import { CLOCK_NIGHT_LIGHT, DEMO_NIGHT_LIGHT, lightAt, moonIllumination,
-         nightFloor, sanitizeLighting, twilightTint } from "../core/light.js";
+import { DEMO_NIGHT_LIGHT, lightAt, moonIllumination, nightFloor,
+         sanitizeLighting, timerNightAt, twilightTint } from "../core/light.js";
 import { fishPose, pitch, restPose } from "../core/pose.js";
 import { FISH_CAP, HUNGER_SEEK, TANK_SIZE }
   from "../core/tuning.js";
@@ -4467,8 +4467,7 @@ function drawNight(now: Date): void {
   }
   // Timer nights get a faint slanted moonbeam that waxes and wanes
   // with the real moon, so an evening tank has something to glow.
-  const night = lighting.mode === "timer"
-    ? Math.min(1, (1 - sim.light) / (1 - CLOCK_NIGHT_LIGHT)) : 0;
+  const night = timerNightAt(minutesOfDay(now), lighting);
   const beam = MOONBEAM_ALPHA * night * moonIllumination(now.getTime());
   if (beam > 0.002) {
     const x0 = W * 0.62, slant = 70, half = 20;

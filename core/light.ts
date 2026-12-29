@@ -94,14 +94,29 @@ export function nightFloor(s: Lighting): number {
   return s.lamp && s.mode === "timer" ? CLOCK_NIGHT_LIGHT : DEMO_NIGHT_LIGHT;
 }
 
+/** The timer's own light, before the lamp switch is applied. */
+function clockLightAt(minutes: number, s: Lighting): number {
+  const { level } = phaseAt(minutes, s.on * 60, s.off * 60, CLOCK_RAMP_MIN);
+  return CLOCK_NIGHT_LIGHT + (1 - CLOCK_NIGHT_LIGHT) * level;
+}
+
 /** Clock-driven light, 0.45 night .. 1 day, at `minutes` past local
  * midnight. Null in demo mode, which the sim's tick cycle drives. */
 export function lightAt(minutes: number, s: Lighting): number | null {
   if (!s.lamp) return DEMO_NIGHT_LIGHT;
   if (s.mode === "demo") return null;
   if (s.mode === "always") return 1;
-  const { level } = phaseAt(minutes, s.on * 60, s.off * 60, CLOCK_RAMP_MIN);
-  return CLOCK_NIGHT_LIGHT + (1 - CLOCK_NIGHT_LIGHT) * level;
+  return clockLightAt(minutes, s);
+}
+
+/** Timer-night strength, 0 in schedule daylight .. 1 at the night
+ * floor. Effects that belong to the sky rather than the lamp, such as
+ * the moonbeam, follow the schedule even while the lamp is switched
+ * off: the lamp darkens the tank, but it does not move the moon. */
+export function timerNightAt(minutes: number, s: Lighting): number {
+  if (s.mode !== "timer") return 0;
+  return Math.min(1, (1 - clockLightAt(minutes, s)) /
+    (1 - CLOCK_NIGHT_LIGHT));
 }
 
 export interface Tint { r: number; g: number; b: number; a: number }

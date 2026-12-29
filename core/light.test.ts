@@ -3,7 +3,7 @@ import { CLOCK_NIGHT_LIGHT, clockLabel, DEMO_NIGHT_LIGHT, demoLight,
          hourLabel,
          LIGHTING_DEFAULTS,
          lightAt, moonIllumination, moonPhase, nightFloor, sanitizeLighting,
-         twilightTint } from "./light.js";
+         timerNightAt, twilightTint } from "./light.js";
 import type { Lighting } from "./light.js";
 
 const timer: Lighting = { mode: "timer", on: 8, off: 22, lamp: true };
@@ -62,6 +62,22 @@ describe("lamp", () => {
     expect(twilightTint({ ...timer, lamp: false }, at(8, 15), 0)).toBeNull();
     expect(sanitizeLighting({ lamp: false }).lamp).toBe(false);
     expect(sanitizeLighting({ lamp: "off" }).lamp).toBe(true);
+  });
+});
+
+describe("timerNightAt", () => {
+  it("follows the timer schedule rather than the lamp switch", () => {
+    const off: Lighting = { ...timer, lamp: false };
+    expect(timerNightAt(at(12), off)).toBe(0);
+    expect(timerNightAt(at(3), off)).toBe(1);
+    expect(timerNightAt(at(8, 15), off)).toBeCloseTo(0.5);
+    expect(timerNightAt(at(12), timer)).toBe(0);
+    expect(timerNightAt(at(3), timer)).toBe(1);
+  });
+
+  it("has no timer night outside timer mode", () => {
+    for (const mode of ["demo", "always"] as const)
+      expect(timerNightAt(at(3), { ...timer, mode, lamp: false })).toBe(0);
   });
 });
 
