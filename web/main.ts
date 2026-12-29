@@ -18,8 +18,9 @@ import { isPack } from "../core/data/fsh.js";
 import { isBmp } from "../core/data/bmp.js";
 import { hasMacPictures } from "../core/data/macpics.js";
 import { isPict } from "../core/data/pict.js";
-import { azpackDropMessage, BACKDROP_MIN, decodeDroppedPack,
-         isRefusedPicture } from "./drop.js";
+import { azpackDropMessage, BACKDROP_MIN, isRefusedPicture } from "./drop.js";
+import { decodePackOffThread, PackDecodeCancelled } from "./packworker.js";
+import type { PackDecodeJob } from "./packworker.js";
 import { EMPTY_HINT_TEXT, emptyHintVisible, isRealFish } from "./emptyhint.js";
 import { makeRng } from "../core/rng.js";
 import { decorFrame, decorPhase, decorPhaseFrac, keyToZero }
@@ -2963,6 +2964,8 @@ function emptyTank(): void {
   tankEpoch++;
   // Empty Tank is the biggest throw-away there is: autosave first.
   autosave(JSON.stringify(tankSnapshot()), true);
+  dropDecode?.cancel(); // a decode still running works on a dead tank
+  dropDecode = null;
   // Nothing is left to reconcile: the empty roster is final (saves as
   // v=2), so a relaunch keeps the tank empty.
   rosterComplete = true;
@@ -4303,6 +4306,11 @@ function dropSay(text: string, edge: ChipEdge = "bottom"): void {
     dropMsg.textContent = ""; // invisible, so stale text leaves the tree
   }, 4000);
 }
+/** The pack decode a drop is running right now, so a new drop or an
+ *  Empty Tank can cancel it instead of letting it finish into a tank
+ *  that no longer wants it (web/packworker.ts). */
+let dropDecode: PackDecodeJob | null = null;
+
 /** The tank's drop path, shared with the Import panel's "Choose
  * files…" button: folder entries plus the flat file list. Picked files
  * have no entries, so they take the flat-list fallback below.
@@ -4432,7 +4440,16 @@ async function importDroppedFiles(entries: FileSystemEntry[],
         console.warn(`drop: skipping unreadable ${name}:`, e);
         continue;
       }
-      const p = decodeDroppedPack(name, data);
+      // Decode off the tank's thread when the shell allows a worker,
+      // sliced on it otherwise — a big pack must not freeze the fish.
+      const job = decodePackOffThread(name, data);
+      dropDecode = job;
+      let p;
+      try { p = await job.promise; }
+      catch (err) {
+        if (err instanceof PackDecodeCancelled) continue;
+        throw err;
+      } finally { if (dropDecode === job) dropDecode = null; }
       if (!p && isRefusedPicture(data)) {
         console.warn(`drop: ${name}: not a picture the tank can use ` +
           `(a PICT or 256-color BMP of at least ` +
@@ -4568,6 +4585,8 @@ window.addEventListener("drop", (e) => {
   // once the drop event finishes dispatching, so reading .files after
   // an await sees nothing.
   const droppedFiles = Array.from(e.dataTransfer?.files ?? []);
+  // A second drop supersedes the first's decode still in flight.
+  dropDecode?.cancel();
   void importDroppedFiles(entries, droppedFiles, e.timeStamp).catch((e) => {
     console.warn("drop failed:", e);
     dropSay("Couldn't finish the drop — the file may be damaged or unsupported.");

@@ -5,7 +5,7 @@ import type { SpriteSheet, IndexedImage } from "../core/data/azpack.js";
 import type { Palette } from "osmium-ui";
 import { ICON_PALETTE, SOUND_ICON } from "./icons.js";
 import type { PackResult } from "./import.js";
-import { keyToZero, pickDecorFrames, tankArtKey }
+import { isGravelImage, keyToZero, pickDecorFrames, tankArtKey }
   from "../core/data/decor.js";
 import { ART_SCALE, resizeSprite, shrinkSprite } from "./artscale.js";
 import type { Rgba } from "./artscale.js";
@@ -124,16 +124,10 @@ export function coverCrop(srcW: number, srcH: number,
   return { sx: (srcW - sw) / 2, sy: (srcH - sh) / 2, sw, sh };
 }
 
-/** The gravel-strip rule: at least 4:1 wide and at least half the
- * tank's width (AquaZone .grv beds are ~6:1; 4:1 keeps margin below
- * that so panoramic backdrops around 3:1 are not misfiled as gravel).
- * Anything squarer is backdrop or decor art, anything smaller an
- * icon. Shared so install validation applies the same rule the tank
- * renders with. */
-export function isGravelImage(img: { w: number; h: number },
-                              tankW: number): boolean {
-  return img.w >= img.h * 4 && img.w >= tankW / 2;
-}
+// isGravelImage lives in core/data/decor.ts so the pack decoder's Worker
+// bundle gets the same rule without importing this DOM-heavy module;
+// re-exported here for the existing import sites.
+export { isGravelImage };
 
 /** The palette index a gravel strip keys out: its white, the sky
  * above the stones, wherever its palette puts it. Most strips put
