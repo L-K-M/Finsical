@@ -1317,15 +1317,36 @@ STORED_TANK_PAGE = "__stored_tank__"
 STORED_TANK_URL = APP_URL + STORED_TANK_PAGE
 STORED_TANK_OP = "storedTank"
 
+# The old save a "Start with an Empty Tank" keeps, under a second key
+# like the .unreadable sidecar loadTank writes — never deleted.
+TANK_STORE_SIDECAR_KEY = TANK_STORE_KEY + ".unreadable"
+
 # What the window shows after the last automatic reload of a page that
-# keeps dying. The macOS and Android shells use the same words (agreed
-# through the review report files).
-CRASH_EXHAUSTED_SENTENCE = (
-    "The tank's page keeps crashing, so Finsical stopped reloading it."
+# keeps dying. The coordinator fixed these words for all three shells
+# (macOS, Android, Linux); each shell pins them in one test.
+CRASH_PANEL_TITLE = "Finsical"
+CRASH_PANEL_TEXT = (
+    "The tank keeps stopping, so Finsical no longer restarts it by itself."
 )
+# The second line is set only after the store has been read.
+CRASH_SAVED_FOUND = "The last saved tank is still here."
+CRASH_SAVED_NONE = "No saved tank was found."
 CRASH_TRY_AGAIN_LABEL = "Try Again"
-CRASH_EXPORT_SAVED_LABEL = "Export the Last Saved Tank\u2026"
+CRASH_EXPORT_SAVED_LABEL = "Export Saved Tank\u2026"
+CRASH_START_EMPTY_LABEL = "Start with an Empty Tank"
+CRASH_START_EMPTY_AFTER = 2
+CRASH_EMPTY_KEPT_DETAIL = (
+    "The old saved tank is kept under " + TANK_STORE_SIDECAR_KEY +
+    " — nothing was deleted."
+)
 CRASH_NO_SAVE_DETAIL = "There is no saved tank yet."
+
+
+def start_empty_offered(streak: int) -> bool:
+    """Whether the crash panel offers Start with an Empty Tank: only
+    after the second failure in a row, when Try Again would lead back to
+    the same crash (the saved tank itself may be the crasher)."""
+    return streak >= CRASH_START_EMPTY_AFTER
 
 
 def stored_tank_script() -> str:
@@ -1363,6 +1384,52 @@ def parse_stored_tank(msg: Any) -> tuple[bool, Optional[str]]:
     if text is None:
         return (False, None)
     return (True, text)
+
+
+# A second reserved path: the start-empty helper, which moves the saved
+# tank under the sidecar key and clears the store, so the next load
+# starts with an empty tank instead of the same crash.
+START_EMPTY_PAGE = "__start_empty__"
+START_EMPTY_URL = APP_URL + START_EMPTY_PAGE
+START_EMPTY_OP = "startedEmpty"
+
+
+def start_empty_script() -> str:
+    """The script the start-empty helper page runs: keep the saved tank
+    under the sidecar key (when there is one), clear the store, and post
+    what happened. Nothing is ever deleted."""
+    return (
+        "try{var k=" + json.dumps(TANK_STORE_KEY)
+        + ";var v=localStorage.getItem(k);"
+        + "if(v!==null){localStorage.setItem("
+        + json.dumps(TANK_STORE_SIDECAR_KEY) + ",v);}"
+        + "localStorage.removeItem(k);"
+        + "window.webkit.messageHandlers.finsical.postMessage("
+        + "JSON.stringify({op:" + json.dumps(START_EMPTY_OP)
+        + ",kept:v!==null,key:" + json.dumps(TANK_STORE_SIDECAR_KEY)
+        + "}))}catch(e){}"
+    )
+
+
+def start_empty_page() -> bytes:
+    """The start-empty helper page, served for START_EMPTY_URL."""
+    return (
+        '<!doctype html><meta charset="utf-8"><title>Finsical</title>'
+        "<body><script>" + start_empty_script() + "</script>"
+    ).encode("utf-8")
+
+
+def parse_started_empty(msg: Any) -> tuple[bool, bool, str]:
+    """(ok, kept, key) for a startedEmpty post from the helper page;
+    (False, False, "") for anything else. kept says whether an old save
+    was moved under the sidecar key."""
+    if not isinstance(msg, dict) or msg.get("op") != START_EMPTY_OP:
+        return (False, False, "")
+    kept = msg.get("kept")
+    key = msg.get("key")
+    if not isinstance(kept, bool) or not isinstance(key, str):
+        return (False, False, "")
+    return (True, kept, key)
 
 
 # ---------------------------------------------------------------------------

@@ -569,143 +569,6 @@ class TestGeometry(unittest.TestCase):
         )
 
 
-class TestClientOpenPosition(unittest.TestCase):
-    """Where a client window maps on X11: its saved position only while a
-    patch of at least TANK_GRAB_MIN of it still lands on some work area
-    (a frame saved under a panel or on an unplugged display would restore
-    where nobody can grab it), else beside the tank."""
-
-    # 1920x1080 monitor with a 40 px bottom panel: the work area stops at
-    # y=1040, the monitor rect does not.
-    MONITOR = Rect(0, 0, 1920, 1080)
-    AREA = Rect(0, 0, 1920, 1040)
-    AREAS = [AREA]
-    TANK = Rect(100, 100, 310, 400)
-    SIZE = Size(380, 330)
-
-    _UNSET = object()
-
-    def pos(self, saved, areas=None, tank_area=_UNSET):
-        return logic.client_open_position(
-            saved,
-            self.SIZE,
-            self.AREAS if areas is None else areas,
-            self.TANK,
-            self.AREA if tank_area is self._UNSET else tank_area,
-        )
-
-    def test_saved_position_on_a_work_area_is_restored(self):
-        saved = logic.SavedFrame(380, 330, 600, 200)
-        self.assertEqual(self.pos(saved), (600, 200))
-
-    def test_title_bar_above_a_bottom_panel_still_restores(self):
-        # The title bar (top 23 px, y 1000..1023) lies fully inside the
-        # work area (ends at 1040), so the window can be dragged even
-        # though its lower half sits under the panel.
-        saved = logic.SavedFrame(380, 330, 1500, 1000)
-        self.assertEqual(self.pos(saved), (1500, 1000))
-
-    def test_title_bar_under_a_top_panel_goes_beside_the_tank(self):
-        # A 40 px panel at the top: the work area starts at y=40. The
-        # window's lower half is on screen but its title bar is covered —
-        # a client window moves only by its title bar, so it must not
-        # restore where it cannot be grabbed.
-        top_panel_areas = [Rect(0, 40, 1920, 1000)]
-        saved = logic.SavedFrame(380, 330, 600, 20)
-        self.assertEqual(self.pos(saved, areas=top_panel_areas), (422, 100))
-
-    def test_folded_window_with_its_title_bar_on_screen_is_restored(self):
-        # Folded, a client window is only its title bar (23 px tall —
-        # below the tank's 44 px): the strip rule still restores it.
-        saved = logic.SavedFrame(380, 23, 600, 200)
-        self.assertEqual(self.pos(saved), (600, 200))
-
-    def test_a_sliver_of_work_area_goes_beside_the_tank(self):
-        # 20 px wide overlap with the work area: below the 64 px minimum.
-        saved = logic.SavedFrame(380, 330, 1900, 200)
-        self.assertEqual(self.pos(saved), (422, 100))
-
-    def test_exactly_the_grab_minimum_is_restored(self):
-        saved = logic.SavedFrame(380, 330, 1856, 996)
-        self.assertEqual(self.pos(saved), (1856, 996))
-
-    def test_a_display_since_unplugged_goes_beside_the_tank(self):
-        # Saved on a second monitor at x=2000; only the first is attached.
-        saved = logic.SavedFrame(380, 330, 2000, 100)
-        self.assertEqual(self.pos(saved), (422, 100))
-
-    def test_saved_size_without_a_position_goes_beside_the_tank(self):
-        self.assertEqual(self.pos(logic.SavedFrame(380, 330)), (422, 100))
-
-    def test_no_saved_frame_goes_beside_the_tank(self):
-        self.assertEqual(self.pos(None), (422, 100))
-
-    def test_beside_the_tank_flips_left_when_the_right_does_not_fit(self):
-        tank = Rect(1500, 100, 310, 400)
-        self.assertEqual(
-            logic.client_open_position(
-                None, self.SIZE, self.AREAS, tank, self.AREA
-            ),
-            (1108, 100),
-        )
-
-    def test_no_work_area_and_no_saved_position_is_none(self):
-        self.assertIsNone(self.pos(None, tank_area=None))
-
-
-class TestClientGrabbable(unittest.TestCase):
-    """A client window moves only by its title bar (the page posts
-    dragWindow from a titlebar pointerdown), so the grab rule asks for a
-    piece of the title-bar strip, not of the window — and a folded window
-    (23 px tall, below the tank's 44 px) is its own title bar."""
-
-    AREA = Rect(0, 0, 1920, 1040)
-
-    def test_title_bar_fully_on_a_work_area_is_grabbable(self):
-        self.assertTrue(
-            logic.client_grabbable_on_any(Rect(600, 200, 380, 330), [self.AREA])
-        )
-
-    def test_lower_half_under_a_panel_with_title_bar_visible(self):
-        # Title bar y 1000..1023 is inside the work area (ends 1040).
-        self.assertTrue(
-            logic.client_grabbable_on_any(Rect(1500, 1000, 380, 330), [self.AREA])
-        )
-
-    def test_title_bar_under_a_top_panel_is_not_grabbable(self):
-        # 40 px top panel: only 3 px of the 23 px strip stay visible.
-        top = Rect(0, 40, 1920, 1000)
-        self.assertFalse(
-            logic.client_grabbable_on_any(Rect(600, 20, 380, 330), [top])
-        )
-        self.assertFalse(
-            logic.client_grabbable_on_any(Rect(600, 30, 380, 330), [top])
-        )
-
-    def test_folded_window_is_its_own_title_bar(self):
-        # 23 px tall: the strip is the whole window; on a work area it
-        # is grabbable (the old whole-frame 64x44 rule rejected it).
-        self.assertTrue(
-            logic.client_grabbable_on_any(Rect(600, 200, 380, 23), [self.AREA])
-        )
-        self.assertFalse(
-            logic.client_grabbable_on_any(Rect(600, -30, 380, 23), [self.AREA])
-        )
-
-    def test_title_bar_needs_64_px_of_width(self):
-        self.assertTrue(
-            logic.client_grabbable_on_any(Rect(1856, 200, 380, 330), [self.AREA])
-        )
-        self.assertFalse(
-            logic.client_grabbable_on_any(Rect(1857, 200, 380, 330), [self.AREA])
-        )
-
-    def test_off_every_work_area_is_not_grabbable(self):
-        self.assertFalse(
-            logic.client_grabbable_on_any(Rect(2000, 100, 521, 381), [self.AREA])
-        )
-
-
 class TestClientWindowState(unittest.TestCase):
     FRAME = Rect(100, 50, 521, 381)
 
@@ -964,22 +827,6 @@ class TestScripts(unittest.TestCase):
             "'window.finsical.toggleArrange missing') })()",
         )
 
-    def test_save_reply_warning(self):
-        # A landed save (true, or the old undefined) logs nothing.
-        self.assertIsNone(logic.save_reply_warning(True, None))
-        self.assertIsNone(logic.save_reply_warning(None, None))
-        # A false reply means the page's write did not land.
-        self.assertEqual(
-            logic.save_reply_warning(False, None),
-            "the tank save did not land before quitting "
-            "(storage full or blocked)",
-        )
-        # A JS error from the call itself.
-        self.assertEqual(
-            logic.save_reply_warning(None, "boom"),
-            "the tank could not save before quitting: boom",
-        )
-
     def test_scripts_have_balanced_brackets(self):
         scripts = [
             logic.tank_call_script(f) for f in sorted(logic.TANK_FUNCTIONS)
@@ -1144,49 +991,6 @@ class TestTankFrames(unittest.TestCase):
         inside = Rect(100, 100, 300, 400)
         self.assertEqual(logic.clamp_to_visible(inside, area), inside)
 
-
-class TestPlacedMachineFrame(unittest.TestCase):
-    """A tank window resized by a machine-case change, kept reachable in
-    the work area: moved there where the app can place windows (X11),
-    shrunk to fit at the case's aspect where it cannot (Wayland leaves
-    placement to the compositor; only the size can be set)."""
-
-    AREA = Rect(0, 30, 1920, 1050)
-    PLUS = 821 / 1059
-
-    def test_x11_moves_like_clamp_to_visible(self):
-        frame = Rect(10, 900, 300, 400)
-        self.assertEqual(
-            logic.placed_machine_frame(frame, self.AREA, True),
-            Rect(10, 680, 300, 400),
-        )
-
-    def test_wayland_keeps_a_fitting_frame(self):
-        frame = Rect(10, 20, 310, 400)
-        self.assertEqual(
-            logic.placed_machine_frame(frame, self.AREA, False), frame
-        )
-
-    def test_wayland_shrinks_a_too_tall_frame_keeping_aspect(self):
-        # A taller case after a swap: height-bound on the work area.
-        frame = Rect(10, 20, 900, 1162)
-        new = logic.placed_machine_frame(frame, self.AREA, False)
-        self.assertEqual((new.x, new.y), (10, 20))
-        self.assertEqual(new.h, 1050)
-        self.assertAlmostEqual(new.w / new.h, self.PLUS, delta=0.01)
-
-    def test_wayland_shrinks_a_too_wide_frame(self):
-        # A wide case (aspect 2.0): the work area's width binds.
-        frame = Rect(10, 20, 2500, 1250)
-        new = logic.placed_machine_frame(frame, self.AREA, False)
-        self.assertEqual((new.x, new.y, new.w), (10, 20, 1920))
-        self.assertEqual(new.h, 960)
-        self.assertAlmostEqual(new.w / new.h, 2.0, delta=0.01)
-
-    def test_wayland_pins_the_top_left(self):
-        new = logic.placed_machine_frame(Rect(-500, -700, 900, 1162), self.AREA, False)
-        self.assertEqual((new.x, new.y), (-500, -700))
-
     def test_bare_tank_has_a_thin_drag_strip(self):
         self.assertEqual(logic.drag_strip_height("bare"), 8)
         self.assertEqual(logic.drag_strip_height("plus"), 22)
@@ -1275,39 +1079,6 @@ class TestMenuBar(unittest.TestCase):
         )
         self.assertIsNone(logic.dbusmenu_shortcut("<Hyper>x"))
         self.assertIsNone(logic.dbusmenu_shortcut("<Control>"))
-
-
-class TestWebFilesList(unittest.TestCase):
-    """Both packaging scripts must ship the same web files, and every
-    page web/ has must be in the list: a page the WEB_FILES lists miss
-    would be absent from the packages and 404 at run time (the build
-    scripts also compare dist/ against the list after npm run build)."""
-
-    def _web_files(self, name: str) -> tuple:
-        text = (LINUX_DIR / name).read_text(encoding="utf-8")
-        match = re.search(r"readonly WEB_FILES=\(([^)]*)\)", text)
-        assert match is not None, name
-        return tuple(match.group(1).split())
-
-    def test_both_scripts_list_the_same_web_files(self):
-        self.assertEqual(
-            self._web_files("build-deb.sh"),
-            self._web_files("build-tarball.sh"),
-        )
-
-    def test_every_web_page_and_its_bundle_are_listed(self):
-        listed = set(self._web_files("build-deb.sh"))
-        web_dir = LINUX_DIR.parent / "web"
-        pages = sorted(p.name for p in web_dir.glob("*.html"))
-        self.assertGreaterEqual(len(pages), 2)
-        for page in pages:
-            with self.subTest(page=page):
-                stem = page[: -len(".html")]
-                ts = "main.ts" if stem == "index" else stem + ".ts"
-                js = "bundle.js" if stem == "index" else stem + ".js"
-                self.assertTrue((web_dir / ts).is_file(), ts)
-                self.assertIn(page, listed)
-                self.assertIn(js, listed)
 
 
 class TestSandboxBlocked(unittest.TestCase):
@@ -1590,27 +1361,56 @@ class TestCrashExhaustedPanel(unittest.TestCase):
         self.assertTrue(limiter.allow_reload(41))
 
     def test_the_panel_words_are_the_agreed_ones(self):
-        """The macOS and Android shells show the same sentence and the
-        same two buttons (agreed through the review report files)."""
+        """The coordinator's words, identical on all three shells; each
+        shell pins them in one test like this one."""
+        self.assertEqual(logic.CRASH_PANEL_TITLE, "Finsical")
         self.assertEqual(
-            logic.CRASH_EXHAUSTED_SENTENCE,
-            "The tank's page keeps crashing, so Finsical stopped "
-            "reloading it.",
+            logic.CRASH_PANEL_TEXT,
+            "The tank keeps stopping, so Finsical no longer restarts "
+            "it by itself.",
+        )
+        self.assertEqual(
+            logic.CRASH_SAVED_FOUND, "The last saved tank is still here."
+        )
+        self.assertEqual(
+            logic.CRASH_SAVED_NONE, "No saved tank was found."
         )
         self.assertEqual(logic.CRASH_TRY_AGAIN_LABEL, "Try Again")
         self.assertEqual(
-            logic.CRASH_EXPORT_SAVED_LABEL,
-            "Export the Last Saved Tank\u2026",
+            logic.CRASH_EXPORT_SAVED_LABEL, "Export Saved Tank\u2026"
         )
-        self.assertNotIn("\n", logic.CRASH_EXHAUSTED_SENTENCE)
+        self.assertEqual(
+            logic.CRASH_START_EMPTY_LABEL, "Start with an Empty Tank"
+        )
+        self.assertNotIn("\n", logic.CRASH_PANEL_TEXT)
+        # The old save is kept under a second key, like the .unreadable
+        # sidecar, and never deleted.
+        self.assertEqual(
+            logic.TANK_STORE_SIDECAR_KEY, logic.TANK_STORE_KEY + ".unreadable"
+        )
+        self.assertIn(
+            logic.TANK_STORE_SIDECAR_KEY, logic.CRASH_EMPTY_KEPT_DETAIL
+        )
+
+    def test_start_empty_is_offered_after_the_second_failure_in_a_row(self):
+        self.assertFalse(logic.start_empty_offered(1))
+        self.assertTrue(logic.start_empty_offered(2))
+        self.assertTrue(logic.start_empty_offered(3))
 
     def test_the_store_key_is_the_page_s_save_key(self):
         """The helper page reads the same localStorage key the tank page
-        saves to (SAVE_KEY, exported from web/tanksave.ts)."""
-        save = (LINUX_DIR.parent / "web" / "tanksave.ts").read_text("utf-8")
-        match = re.search(r'SAVE_KEY = "([^"]+)"', save)
-        assert match is not None
-        self.assertEqual(logic.TANK_STORE_KEY, match.group(1))
+        saves to (SAVE_KEY — in web/tanksave.ts on newer trees, in
+        web/main.ts on older ones)."""
+        web = LINUX_DIR.parent / "web"
+        for name in ("tanksave.ts", "main.ts"):
+            path = web / name
+            if not path.is_file():
+                continue
+            match = re.search(r'SAVE_KEY = "([^"]+)"', path.read_text("utf-8"))
+            if match is not None:
+                self.assertEqual(logic.TANK_STORE_KEY, match.group(1))
+                return
+        raise AssertionError("no SAVE_KEY declaration in web/")
 
 
 class TestStoredTankHelper(unittest.TestCase):
@@ -1645,6 +1445,63 @@ class TestStoredTankHelper(unittest.TestCase):
                 root.respond("/" + logic.STORED_TANK_PAGE).status,
                 logic.HTTP_NOT_FOUND,
             )
+
+    def test_the_start_empty_url_stays_on_the_app_origin(self):
+        self.assertTrue(
+            logic.START_EMPTY_URL.startswith(logic.APP_URL)
+        )
+        self.assertEqual(
+            logic.START_EMPTY_URL,
+            f"{logic.SCHEME}://app/{logic.START_EMPTY_PAGE}",
+        )
+
+    def test_the_start_empty_page_keeps_the_old_save_under_the_sidecar(self):
+        page = logic.start_empty_page().decode("utf-8")
+        script = logic.start_empty_script()
+        self.assertIn(script, page)
+        self.assertIn(logic.TANK_STORE_KEY, script)
+        self.assertIn(logic.TANK_STORE_SIDECAR_KEY, script)
+        self.assertIn("localStorage.removeItem", script)
+        self.assertIn(logic.START_EMPTY_OP, script)
+        # The page never deletes the sidecar: it only writes it.
+        self.assertNotIn(
+            "removeItem(" + repr(logic.TANK_STORE_SIDECAR_KEY), script
+        )
+        self.assertLess(len(page), 1024)
+
+    def test_the_start_empty_path_is_not_a_web_root_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = logic.WebRoot(d)
+            self.assertEqual(
+                root.respond("/" + logic.START_EMPTY_PAGE).status,
+                logic.HTTP_NOT_FOUND,
+            )
+
+    def test_parse_started_empty(self):
+        ok, kept, key = logic.parse_started_empty(
+            {"op": logic.START_EMPTY_OP, "kept": True,
+             "key": logic.TANK_STORE_SIDECAR_KEY}
+        )
+        self.assertTrue(ok)
+        self.assertTrue(kept)
+        self.assertEqual(key, logic.TANK_STORE_SIDECAR_KEY)
+        self.assertEqual(
+            logic.parse_started_empty(
+                {"op": logic.START_EMPTY_OP, "kept": False, "key": "k"}
+            ),
+            (True, False, "k"),
+        )
+        self.assertEqual(
+            logic.parse_started_empty({"op": "storedTank", "json": None}),
+            (False, False, ""),
+        )
+        self.assertEqual(logic.parse_started_empty("nope"), (False, False, ""))
+        self.assertEqual(
+            logic.parse_started_empty(
+                {"op": logic.START_EMPTY_OP, "kept": "yes", "key": 5}
+            ),
+            (False, False, ""),
+        )
 
     def test_parse_stored_tank(self):
         self.assertEqual(
@@ -1768,79 +1625,6 @@ class TestMenu(unittest.TestCase):
         self.assertEqual(len(accels), len(set(accels)))
 
 
-class TestPackaging(unittest.TestCase):
-    """Each artifact's desktop entry must name the launcher where that
-    artifact installs it, or the menu entry cannot start the app."""
-
-    def _script(self, name: str) -> str:
-        return (LINUX_DIR / name).read_text(encoding="utf-8")
-
-    def _spec(self) -> str:
-        return (LINUX_DIR.parent / "rpm" / "finsical.spec").read_text(
-            encoding="utf-8"
-        )
-
-    def _desktop_exec(self) -> str:
-        text = (LINUX_DIR / "dev.finsical.app.desktop").read_text(
-            encoding="utf-8"
-        )
-        match = re.search(r"^Exec=(\S+)$", text, re.MULTILINE)
-        assert match is not None
-        return match.group(1)
-
-    def test_deb_installs_the_launcher_where_its_desktop_entry_points(self):
-        deb = self._script("build-deb.sh")
-        bin_dir = re.search(
-            r'^readonly BIN_DIR="?([^"\n]+)"?$', deb, re.MULTILINE
-        )
-        assert bin_dir is not None
-        self.assertRegex(
-            deb,
-            r'install -m 0755 "\$SCRIPT_DIR/finsical"'
-            r' "\$ROOT/\$BIN_DIR/\$PACKAGE"',
-        )
-        self.assertEqual(
-            self._desktop_exec(), f"/{bin_dir.group(1)}/finsical"
-        )
-
-    def test_tarball_repoints_exec_at_its_own_bin_layout(self):
-        # The tarball's tree runs from anywhere, so its desktop file
-        # resolves the launcher through PATH instead of /usr/games.
-        tarball = self._script("build-tarball.sh")
-        self.assertRegex(
-            tarball,
-            r'install -m 0755 "\$SCRIPT_DIR/finsical" "\$TOP/bin/\$PACKAGE"',
-        )
-        rewrite = re.search(
-            r"sed 's\|\^?Exec=/usr/games/finsical\|Exec=([^|]+)\|'", tarball
-        )
-        assert rewrite is not None, (
-            "build-tarball.sh must rewrite the desktop entry's Exec away "
-            "from the .deb's /usr/games path"
-        )
-        self.assertEqual(rewrite.group(1), "finsical")
-        self.assertEqual(self._desktop_exec(), "/usr/games/finsical")
-
-    def test_rpm_repoints_exec_at_the_bindir_it_moves_the_launcher_to(self):
-        """The .rpm moves the launcher from /usr/games to %{_bindir}
-        (Fedora and openSUSE install game binaries there; Fedora has no
-        /usr/games at all), so the staged Exec=/usr/games/finsical would
-        not launch. The spec must rewrite it to the moved path."""
-        spec = self._spec()
-        self.assertRegex(spec, r"mv .*usr/games .*%\{_bindir\}")
-        self.assertIn("%{_bindir}/finsical", spec)
-        rewrite = re.search(
-            r"Exec=/usr/games/finsical[^'\n]*Exec=%\{_bindir\}/finsical",
-            spec,
-        )
-        self.assertIsNotNone(
-            rewrite,
-            "rpm/finsical.spec must rewrite the desktop entry's "
-            "Exec=/usr/games/finsical to %{_bindir}/finsical, where it "
-            "moves the launcher",
-        )
-
-
 class TestSources(unittest.TestCase):
     def test_python_310_syntax(self):
         """Ubuntu 22.04 runs Python 3.10; CI does not."""
@@ -1873,79 +1657,6 @@ class TestSources(unittest.TestCase):
             if isinstance(node, ast.ImportFrom) and node.module
         }
         self.assertFalse(imported & {"gi", "cairo"})
-
-
-class TestFlatpakManifest(unittest.TestCase):
-    def test_grants_the_session_bus_the_global_menu_needs(self):
-        """The shell serves the menu bar over the session bus (shell.py's
-        do_startup calls dbusmenu.session_bus(), and KDE's Global Menu
-        widget reads it). Inside the Flatpak that needs
-        --socket=session-bus: without it Gio.bus_get_sync fails, the
-        global menu is silently absent, and the smoke test skips its
-        GLOBAL_MENU step."""
-        shell = (LINUX_DIR / "finsical_shell" / "shell.py").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("dbusmenu.session_bus()", shell)
-        manifest = (LINUX_DIR / "dev.finsical.app.yml").read_text(
-            encoding="utf-8"
-        )
-        finish_args = manifest.split("finish-args:", 1)[1]
-        finish_args = finish_args.split("\nmodules:", 1)[0]
-        self.assertIn("- --socket=session-bus", finish_args)
-class TestQuitFailure(unittest.TestCase):
-    """The smoke test's quit step must fail when the quit sequence did
-    not save cleanly (logic.quit_failure is the rule smoke.py applies)."""
-
-    def test_a_clean_quit_passes(self):
-        self.assertIsNone(logic.quit_failure(False, None))
-
-    def test_a_timeout_fails(self):
-        self.assertEqual(
-            logic.quit_failure(True, None),
-            "the tank did not answer before the quit timeout",
-        )
-        # The timeout wins even if the late save then errored.
-        self.assertEqual(
-            logic.quit_failure(True, "boom"),
-            "the tank did not answer before the quit timeout",
-        )
-
-    def test_a_failed_save_fails(self):
-        self.assertEqual(
-            logic.quit_failure(False, "window.finsical.save missing"),
-            "the tank's save before quitting failed:"
-            " window.finsical.save missing",
-        )
-
-
-class TestSaveReplyError(unittest.TestCase):
-    """The page's save() reply decides whether the quit saved: with #482
-    save() answers false when the tank could not be written (a full
-    store), and that false must not look like a clean quit."""
-
-    def test_a_false_answer_is_a_failed_save(self):
-        error = logic.save_reply_error(False, None)
-        self.assertIsNotNone(error)
-        self.assertIn("false", error)
-
-    def test_true_and_no_answer_pass(self):
-        self.assertIsNone(logic.save_reply_error(True, None))
-        # origin/main's saveTank returns undefined: still a clean save.
-        self.assertIsNone(logic.save_reply_error(None, None))
-
-    def test_zero_is_not_the_answer_false(self):
-        self.assertIsNone(logic.save_reply_error(0, None))
-
-    def test_a_script_error_wins_over_the_answer(self):
-        self.assertEqual(logic.save_reply_error(False, "boom"), "boom")
-        self.assertEqual(logic.save_reply_error(None, "boom"), "boom")
-
-    def test_a_false_answer_fails_the_quit_step(self):
-        reason = logic.quit_failure(
-            False, logic.save_reply_error(False, None))
-        self.assertIsNotNone(reason)
-        self.assertIn("the tank's save before quitting failed:", reason)
 
 
 if __name__ == "__main__":

@@ -217,6 +217,12 @@ class WebHost:
             response = logic.WebResponse(
                 logic.HTTP_OK, "text/html", logic.stored_tank_page()
             )
+        elif request.get_path() == "/" + logic.START_EMPTY_PAGE:
+            # The start-empty helper page: same, for the crash panel's
+            # third button.
+            response = logic.WebResponse(
+                logic.HTTP_OK, "text/html", logic.start_empty_page()
+            )
         else:
             try:
                 response = self._root.respond(request.get_path())
@@ -347,6 +353,15 @@ class PageView:
     def reload_page(self) -> None:
         """Reload the page (the crash panel's Try Again)."""
         _reload_view(self.view)
+
+    def watch_load_finished(self, on_loaded: Callable[[], None]) -> None:
+        """Call on_loaded when a load finishes: a page that loaded is
+        back, so the crash panel hides and the failure streak resets."""
+        def on_load(_view: WebKit.WebView, event: WebKit.LoadEvent) -> None:
+            if event == WebKit.LoadEvent.FINISHED:
+                on_loaded()
+
+        self.view.connect("load-changed", on_load)
 
     def evaluate(self, script: str, done: Optional[ScriptDone] = None) -> None:
         def finished(view: WebKit.WebView, result: Gio.AsyncResult) -> None:

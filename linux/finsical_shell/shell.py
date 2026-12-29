@@ -122,9 +122,11 @@ class FinsicalApp(Gtk.Application):
         # it) and the invisible probe page that reads the saved tank
         # without the tank page.
         self._crash_limiter: Optional[logic.CrashLimiter] = None
+        self._crash_streak = 0
         self._probe: Optional[PageView] = None
         self._probe_source = 0
         self._probe_answered = False
+        self._probe_mode = ""
         # The global menu (KDE's Global Menu widget), where there is a
         # session bus.
         self._menu: Optional[dbusmenu.MenuExporter] = None
@@ -175,6 +177,7 @@ class FinsicalApp(Gtk.Application):
             self.quit_gracefully,
             self._crash_try_again,
             self._export_stored_tank,
+            self._start_empty,
         )
         self._install_shortcuts(self.tank.window)
         self.clients = ClientHost(
@@ -193,24 +196,37 @@ class FinsicalApp(Gtk.Application):
             self._observer.tank_hung,
             self._on_hang_exhausted,
         )
+        page.watch_load_finished(self._on_page_loaded)
         page.load(logic.APP_URL + logic.TANK_PAGE)
         self.tank.show()
         self._observer.started(self)
+
+    def _on_page_loaded(self) -> None:
+        """A load that finished means the page is back: hide the crash
+        panel and reset the failure streak."""
+        self._crash_streak = 0
+        if self.tank is not None:
+            self.tank.hide_crash_panel()
 
     def _on_crash_exhausted(
         self, view: Any, limiter: logic.CrashLimiter
     ) -> None:
         """The tank's web process died past the reload cap: show the
-        crash panel instead of leaving a blank window."""
+        crash panel instead of leaving a blank window, and read the
+        store before saying anything about it."""
         if self.tank is not None and view is self.tank.page.view:
             self._crash_limiter = limiter
-            self.tank.show_crash_panel()
+            self._crash_streak += 1
+            self.tank.show_crash_panel(self._crash_streak)
+            self._read_saved_tank()
 
     def _on_hang_exhausted(self, limiter: logic.CrashLimiter) -> None:
         """The page stopped answering past the restart cap: same panel."""
         if self.tank is not None:
             self._crash_limiter = limiter
-            self.tank.show_crash_panel()
+            self._crash_streak += 1
+            self.tank.show_crash_panel(self._crash_streak)
+            self._read_saved_tank()
 
     def _crash_try_again(self) -> None:
         """Try Again on the crash panel: a fresh set of reloads and one
@@ -223,11 +239,26 @@ class FinsicalApp(Gtk.Application):
         self.tank.hide_crash_panel()
         self.tank.page.reload_page()
 
+    def _read_saved_tank(self) -> None:
+        """Read the saved tank out of the web store (the panel's second
+        line is set from this, never guessed)."""
+        self._probe_run("read", logic.STORED_TANK_URL)
+
     def _export_stored_tank(self) -> None:
-        """Export the Last Saved Tank (the crash panel's second button):
-        read the saved tank out of the web store with a minimal helper
-        page — the tank page may be dead — and offer it in a save
-        dialog."""
+        """Export Saved Tank (the crash panel's second button). The
+        panel stays up when the export fails."""
+        self._probe_run("export", logic.STORED_TANK_URL)
+
+    def _start_empty(self) -> None:
+        """Start with an Empty Tank (the panel's third button, from the
+        second failure in a row): move the old save under the sidecar
+        key, never delete it, say where it is, then reload into an
+        empty tank."""
+        self._probe_run("start-empty", logic.START_EMPTY_URL)
+
+    def _probe_run(self, mode: str, url: str) -> None:
+        """Run the invisible helper page at `url`; _on_probe_bus answers
+        according to `mode`."""
         if self.tank is None:
             return
         if self._probe is None:
@@ -245,20 +276,50 @@ class FinsicalApp(Gtk.Application):
             GLib.source_remove(self._probe_source)
             self._probe_source = 0
         self._probe_answered = False
+        self._probe_mode = mode
 
         def timeout() -> bool:
             self._probe_source = 0
             if not self._probe_answered:
-                self._alert(
-                    logic.CRASH_EXPORT_SAVED_LABEL.rstrip("\u2026"),
-                    "The saved tank could not be read.",
-                )
+                if mode == "read":
+                    # Without a read the panel says nothing about the
+                    # store — it does not guess.
+                    log.warning(
+                        "the saved tank could not be read; the crash "
+                        "panel says nothing about it"
+                    )
+                else:
+                    self._alert(
+                        logic.CRASH_PANEL_TITLE,
+                        "The saved tank could not be read.",
+                    )
             return GLib.SOURCE_REMOVE
 
         self._probe_source = GLib.timeout_add(5000, timeout)
-        self._probe.load(logic.STORED_TANK_URL)
+        self._probe.load(url)
 
     def _on_probe_bus(self, _text: str, msg: Any) -> None:
+        mode = self._probe_mode
+        if mode == "start-empty":
+            ok, kept, _key = logic.parse_started_empty(msg)
+            if not ok:
+                return
+            self._probe_answered = True
+            if self._probe_source:
+                GLib.source_remove(self._probe_source)
+                self._probe_source = 0
+            if kept:
+                self._alert(
+                    logic.CRASH_START_EMPTY_LABEL, logic.CRASH_EMPTY_KEPT_DETAIL
+                )
+            # Reload into the now-empty store: the crash loop is broken.
+            if self._crash_limiter is not None:
+                self._crash_limiter.reset()
+                self._crash_limiter = None
+            if self.tank is not None:
+                self.tank.hide_crash_panel()
+                self.tank.page.reload_page()
+            return
         ok, saved = logic.parse_stored_tank(msg)
         if not ok:
             return
@@ -266,10 +327,18 @@ class FinsicalApp(Gtk.Application):
         if self._probe_source:
             GLib.source_remove(self._probe_source)
             self._probe_source = 0
+        if mode == "read":
+            if self.tank is not None:
+                self.tank.set_crash_saved_line(
+                    logic.CRASH_SAVED_FOUND
+                    if saved is not None
+                    else logic.CRASH_SAVED_NONE
+                )
+            return
+        # mode == "export"
         if saved is None:
             self._alert(
-                logic.CRASH_EXPORT_SAVED_LABEL.rstrip("\u2026"),
-                logic.CRASH_NO_SAVE_DETAIL,
+                logic.CRASH_PANEL_TITLE, logic.CRASH_NO_SAVE_DETAIL
             )
             return
         self._offer_tank_export(logic.DEFAULT_TANK_NAME, saved)

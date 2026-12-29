@@ -195,6 +195,7 @@ class TankWindow:
         on_close: Callable[[], None],
         on_try_again: Callable[[], None],
         on_export_saved: Callable[[], None],
+        on_start_empty: Callable[[], None],
     ) -> None:
         self.page = page
         self._root = root
@@ -236,38 +237,61 @@ class TankWindow:
         overlay.add_overlay(strip)
         self._strip = strip
         # The crash panel, hidden until the page keeps dying past the
-        # reload cap: a plain sentence, Try Again, and the saved tank
-        # without the page. The same words the other shells show.
+        # reload cap. The coordinator's words, identical on all three
+        # shells: title, one sentence, a second line set only after the
+        # store has been read, then Try Again (the default), Export
+        # Saved Tank…, and after the second failure in a row Start with
+        # an Empty Tank.
         panel = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
-            spacing=10,
+            spacing=8,
             halign=Gtk.Align.CENTER,
             valign=Gtk.Align.CENTER,
             visible=False,
         )
         panel.add_css_class(_CRASH_PANEL_CLASS)
+        title = Gtk.Label(halign=Gtk.Align.CENTER)
+        title.set_markup("<b>" + logic.CRASH_PANEL_TITLE + "</b>")
+        panel.append(title)
         panel.append(
             Gtk.Label(
-                label=logic.CRASH_EXHAUSTED_SENTENCE,
+                label=logic.CRASH_PANEL_TEXT,
                 wrap=True,
                 max_width_chars=38,
                 justify=Gtk.Justification.CENTER,
             )
         )
+        saved_line = Gtk.Label(
+            label="",
+            wrap=True,
+            max_width_chars=38,
+            justify=Gtk.Justification.CENTER,
+        )
+        panel.append(saved_line)
+        self._crash_saved_line = saved_line
         buttons = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL,
             spacing=8,
             halign=Gtk.Align.CENTER,
         )
         try_again = Gtk.Button(label=logic.CRASH_TRY_AGAIN_LABEL)
+        # Try Again is the default button (the ring on Enter).
+        if hasattr(try_again, "set_can_default"):
+            try_again.set_can_default(True)
         try_again.connect("clicked", lambda *_: on_try_again())
         export = Gtk.Button(label=logic.CRASH_EXPORT_SAVED_LABEL)
         export.connect("clicked", lambda *_: on_export_saved())
+        start_empty = Gtk.Button(label=logic.CRASH_START_EMPTY_LABEL)
+        start_empty.connect("clicked", lambda *_: on_start_empty())
+        start_empty.set_visible(False)
         buttons.append(try_again)
         buttons.append(export)
+        buttons.append(start_empty)
         panel.append(buttons)
+        self._crash_start_empty = start_empty
         overlay.add_overlay(panel)
         self._crash_panel = panel
+        self._crash_default = try_again
         self._overlay = overlay
         _style_crash_panel(self.window.get_display())
         self.window.set_child(overlay)
@@ -288,11 +312,25 @@ class TankWindow:
         self.window.present()
         self.page.view.grab_focus()  # bare keys (F, C, L...) reach the page
 
-    def show_crash_panel(self) -> None:
+    def show_crash_panel(self, streak: int) -> None:
+        """Show the panel; Start with an Empty Tank appears from the
+        second failure in a row."""
+        self._crash_start_empty.set_visible(
+            logic.start_empty_offered(streak)
+        )
         self._crash_panel.set_visible(True)
+        # The default button is armed while the panel is up.
+        if hasattr(self.window, "set_default_widget"):
+            self.window.set_default_widget(self._crash_default)
+
+    def set_crash_saved_line(self, text: str) -> None:
+        """The panel's second line, set only once the store was read."""
+        self._crash_saved_line.set_label(text)
 
     def hide_crash_panel(self) -> None:
         self._crash_panel.set_visible(False)
+        if hasattr(self.window, "set_default_widget"):
+            self.window.set_default_widget(None)
 
     def add_overlay_child(self, widget: Gtk.Widget) -> None:
         """Host one more overlay child (the stored-tank probe page,
