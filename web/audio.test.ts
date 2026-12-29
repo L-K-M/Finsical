@@ -370,11 +370,16 @@ describe("TankAudio options", () => {
   it("ambient off aborts a loop waiting on a locked context", async () => {
     const { audio, ac } = await tank({ [LOOP]: 30 });
     ac.state = "suspended";
+    let finishResume!: () => void;
+    ac.resume = () => new Promise<void>((resolve) => {
+      finishResume = () => { ac.state = "running"; resolve(); };
+    });
     audio.startAmbient(); // queues a resume() retry
     audio.setOptions({ ambient: false });
-    ac.state = "running";
-    await Promise.resolve();
-    await Promise.resolve();
+    finishResume();
+    // Drain the resume and its continuation without coupling the test
+    // to the number of promise turns in TankAudio.
+    await flush();
     expect(ac.sources).toHaveLength(0);
   });
 });
