@@ -7,40 +7,35 @@ import org.junit.Test;
 
 public class TankPausePolicyTest {
     @Test
-    public void noPanelsNeverPauses() {
-        assertEquals(Action.NONE, TankPausePolicy.next(0, true, false));
-        assertEquals(Action.NONE, TankPausePolicy.next(0, false, false));
+    public void panelsCoveringTheWholeTankWhileStartedPauseIt() {
+        assertEquals(Action.PAUSE, TankPausePolicy.next(true, true, false));
     }
 
     @Test
-    public void panelOpeningWhileStartedPausesTheTank() {
-        assertEquals(Action.PAUSE, TankPausePolicy.next(1, true, false));
-        assertEquals(Action.PAUSE, TankPausePolicy.next(3, true, false));
+    public void aTankVisibleBesideThePanelNeverPauses() {
+        // Tablet, foldable, landscape: the centred panel leaves tank
+        // visible, and the tank must keep swimming and sounding.
+        assertEquals(Action.NONE, TankPausePolicy.next(false, true, false));
     }
 
     @Test
-    public void anotherPanelWhilePausedChangesNothing() {
-        assertEquals(Action.NONE, TankPausePolicy.next(2, true, true));
+    public void alreadyPausedStaysPausedWithoutARepeat() {
+        assertEquals(Action.NONE, TankPausePolicy.next(true, true, true));
     }
 
     @Test
-    public void lastPanelClosingWhileStartedResumesTheTank() {
-        assertEquals(Action.RESUME, TankPausePolicy.next(0, true, true));
-    }
-
-    @Test
-    public void alreadyResumedStaysResumed() {
-        assertEquals(Action.NONE, TankPausePolicy.next(0, true, false));
+    public void uncoveredAgainResumes() {
+        assertEquals(Action.RESUME, TankPausePolicy.next(false, true, true));
     }
 
     @Test
     public void aStoppedActivityNeverHoldsThePause() {
-        // onStop pauses every WebView itself, so a panel open at that
-        // moment must not count as the panel's pause.
-        assertEquals(Action.NONE, TankPausePolicy.next(2, false, false));
-        // And a pause held when the activity stops is released by the
-        // stop, not by the policy: started=false with paused=true asks
-        // for the matching onResume.
-        assertEquals(Action.RESUME, TankPausePolicy.next(2, false, true));
+        // onStop pauses every WebView itself, so coverage at that moment
+        // must not double-count.
+        assertEquals(Action.NONE, TankPausePolicy.next(true, false, false));
+        // A pause held when the activity stops is released by the stop,
+        // not by the policy: started=false with paused=true asks for the
+        // matching onResume.
+        assertEquals(Action.RESUME, TankPausePolicy.next(true, false, true));
     }
 }
