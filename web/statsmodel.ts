@@ -27,7 +27,7 @@ export interface StatsFish {
 export interface AquariumInput {
   litres?: number; temp?: number; pH?: number; gH?: number;
   o2?: number; co2?: number; nitrate?: number; ammonia?: number;
-  chlorine?: number; oxygenSat?: number;
+  chlorine?: number; organics?: number; oxygenSat?: number;
   heaterTarget?: number; heaterMin?: number; heaterMax?: number;
   filterDirt?: number; doses?: { id?: number; ml?: number }[];
   speed?: number; days?: number;
@@ -49,7 +49,7 @@ export interface StatsInput {
 export interface WaterStats {
   litres: number; temp: number; pH: number; gH: number; o2: number;
   oxygenPct: number; co2: number; nitrate: number; ammonia: number;
-  chlorine: number; heaterTarget: number; heaterMin: number;
+  chlorine: number; organics: number; heaterTarget: number; heaterMin: number;
   heaterMax: number; filterDirt: number; speed: number; days: number;
   doses: { name: string; ml: number }[];
   change: { fraction: number; temp: number };
@@ -105,7 +105,8 @@ export function deriveWater(a: AquariumInput | undefined): WaterStats | null {
     litres: n(a.litres, 100), temp: n(a.temp), pH: n(a.pH, 7), gH: n(a.gH),
     o2: n(a.o2), oxygenPct: Math.round(n(a.oxygenSat, 1) * 100),
     co2: n(a.co2), nitrate: n(a.nitrate), ammonia: n(a.ammonia),
-    chlorine: n(a.chlorine), heaterTarget: n(a.heaterTarget, 26.5),
+    chlorine: n(a.chlorine), organics: n(a.organics),
+    heaterTarget: n(a.heaterTarget, 26.5),
     heaterMin: n(a.heaterMin, 16), heaterMax: n(a.heaterMax, 36),
     filterDirt: Math.min(100, Math.max(0, n(a.filterDirt))),
     speed: n(a.speed, 1), days: Math.max(0, n(a.days)),
