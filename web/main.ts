@@ -83,7 +83,7 @@ import { bootActive, bootPhase, drawBoot, fadeProgress, paradeIcon }
   from "./boot.js";
 import { acceptsTankIntent, fishThumbKey, inNativeShell, openBus }
   from "./bus.js";
-import { claimTank } from "./tankclaim.js";
+import { claimTank, LEASE_TTL_MS } from "./tankclaim.js";
 import { autosaveLabel, autosaveSummary, clearUnreadable, installSave,
          localStore, pushAutosave, readAutosaves, readRaw, SAVE_KEY,
          stashUnreadable, writeSave }
@@ -491,12 +491,20 @@ function readJsonPreference(key: string): unknown {
 if (!tankOwner) {
   setInterval(() => { if (claim.ownerGone()) location.reload(); },
               1_500);
-  showAlert({
-    icon: "note",
-    text: "Finsical is already open in another window. This copy is " +
-          "view only — it won't save.",
-    buttons: [{ title: "OK", default: true, cancel: true }],
-  });
+  // A crashed owner's lease still reads fresh for up to LEASE_TTL_MS,
+  // and this tab takes over as soon as it lapses (the poll above
+  // reloads into the claim) — so only an owner still missing after
+  // that gets the notice. A web-process crash mustn't flash "already
+  // open" on its own reloaded window.
+  setTimeout(() => {
+    if (!tankOwner && !claim.ownerGone())
+      showAlert({
+        icon: "note",
+        text: "Finsical is already open in another window. This copy is " +
+              "view only — it won't save.",
+        buttons: [{ title: "OK", default: true, cancel: true }],
+      });
+  }, LEASE_TTL_MS + 500);
 }
 
 /** `rec` as saved: a decor record carries where each of its copies
@@ -617,7 +625,18 @@ document.body.appendChild(tankFile);
 tankFile.addEventListener("change", () => {
   const f = tankFile.files?.[0];
   tankFile.value = ""; // picking the same file twice must re-fire
-  if (!f || !tankOwner) return;
+  if (!f) return;
+  // A view-only copy can't take an import — say so instead of dropping
+  // the picked file on the floor.
+  if (!tankOwner) {
+    showAlert({
+      icon: "note",
+      text: "Finsical is already open in another window. This copy is " +
+            "view only — it can't import a tank.",
+      buttons: [{ title: "OK", default: true, cancel: true }],
+    });
+    return;
+  }
   // A saved tank is a few KB of JSON; anything bigger isn't one, and
   // a huge file would freeze the tab in JSON.parse before parseTank
   // ever saw it.
