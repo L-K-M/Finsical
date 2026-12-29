@@ -18,6 +18,7 @@
     "verify:thermo-reading": "node scripts/verify-thermo-reading.mjs",
     "verify:announce": "node scripts/verify-announce.mjs",
     "verify:tank-focus": "node scripts/verify-tank-focus.mjs",
+    "verify:nametags-sleep": "node scripts/verify-nametags-sleep.mjs",
     "verify:tank-layouts": "node scripts/verify-tank-layouts.mjs",
     "verify:mac-scenery": "node scripts/verify-mac-scenery.mjs",
     "verify:crt-mapping": "node scripts/verify-crt-mapping.mjs",

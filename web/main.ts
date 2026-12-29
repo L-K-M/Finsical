@@ -3549,6 +3549,12 @@ function syncNameTags(): void {
   const { s, ox, oy } = tankMap(r, TANK);
   for (const f of sim.fish) {
     if (f === carded) continue;
+    // A sleeping fish isn't marked: at night the tags would float over
+    // motionless fish, reading as if they were awake. The Get Info
+    // card still reads a sleeping fish fine, and the tag comes back
+    // the moment the fish wakes (sync drops tags whose fish left the
+    // list). Dead fish keep their tag — a corpse is still somebody.
+    if (f.state === "sleep") continue;
     const hh = (f.halfH ?? PLACEHOLDER_HALF_H) * f.scale;
     // The tag pins just above the fish's back and may ride down to
     // its belly (nametags.ts clamps by the two y values).
