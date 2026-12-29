@@ -6,7 +6,8 @@ import { buildRsrc, wrapAppledouble, wrapBinhex, wrapMacbinary }
   from "../core/data/resfork.fixture.js";
 const NO_FORK = new Uint8Array(0);
 import { azpackDropMessage, decodeDroppedPack, dropSection,
-         isRefusedPicture, sortClientDrop } from "./drop.js";
+         dropTooBigMessage, isRefusedPicture, MAX_DROP_BYTES,
+         sortClientDrop } from "./drop.js";
 import type { DroppedPack } from "./drop.js";
 import { buildBmp8, buildChunkPack, cat, PAL, u16le, u32le }
   from "../core/data/fsh.fixture.js";
@@ -388,5 +389,27 @@ describe("azpackDropMessage", () => {
     expect(azpackDropMessage({ idx: -1, spawned: false, tag: "Reef",
       hasImages: true, full: null }))
       .toBe("Added Reef's scenery. The pack has no usable fish art.");
+  });
+});
+
+describe("dropTooBigMessage", () => {
+  it("accepts a drop within the limit, exactly at it included", () => {
+    expect(dropTooBigMessage(0)).toBeNull();
+    expect(dropTooBigMessage(1)).toBeNull();
+    expect(dropTooBigMessage(MAX_DROP_BYTES)).toBeNull();
+  });
+
+  it("refuses over the limit and names both sizes", () => {
+    const msg = dropTooBigMessage(MAX_DROP_BYTES + 10 * 1024 * 1024);
+    expect(msg).not.toBeNull();
+    expect(msg).toContain("42.0 MB"); // how much was dropped
+    expect(msg).toContain("32.0 MB"); // the limit
+  });
+
+  it("has one limit for every platform and formats a custom one too", () => {
+    expect(MAX_DROP_BYTES).toBe(32 * 1024 * 1024);
+    const msg = dropTooBigMessage(MAX_DROP_BYTES + 1, 1024);
+    expect(msg).toContain("32.0 MB"); // actual size
+    expect(msg).toContain("1.0 KB");  // the limit given
   });
 });

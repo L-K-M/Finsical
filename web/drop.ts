@@ -20,6 +20,25 @@ import type { DroppedPack } from "./packdecode.js";
 export { BACKDROP_MIN, decodeDroppedPack, dropSection }
   from "./packdecode.js";
 export type { DroppedPack } from "./packdecode.js";
+/** Most bytes one drop may carry, the same on every platform: the drop
+ *  handler reads the files whole before anything is decoded or stored,
+ *  so an unbounded drop would fill the renderer's memory (and, on
+ *  Android, race the app's ~25 MB storage quota) before any later
+ *  limit could apply. */
+export const MAX_DROP_BYTES = 32 * 1024 * 1024;
+
+/** The one message for an oversized drop, or null when `totalBytes`
+ *  fits: it names both how much was dropped and the limit. */
+export function dropTooBigMessage(totalBytes: number,
+                                  max = MAX_DROP_BYTES): string | null {
+  if (totalBytes <= max) return null;
+  const mb = (b: number): string =>
+    b >= 1024 * 1024
+      ? `${(b / (1024 * 1024)).toFixed(1)} MB`
+      : `${(b / 1024).toFixed(1)} KB`;
+  return `That drop is ${mb(totalBytes)} — Finsical reads at most ` +
+         `${mb(max)} from one drop.`;
+}
 
 /** Whether a file decodeDroppedPack turned down is a picture the tank
  * can't use, which the drop explains: a BMP, a PICT file (bare or

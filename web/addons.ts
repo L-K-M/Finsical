@@ -3,7 +3,8 @@ import { openBus, TANK_QUIET_MS } from "./bus.js";
 import { qualifySoundNames } from "../core/data/snd.js";
 import { showAlert } from "./alert.js";
 import { swallowContextMenu } from "./contextmenu.js";
-import { BACKDROP_MIN, sortClientDrop } from "./drop.js";
+import { BACKDROP_MIN, dropTooBigMessage, MAX_DROP_BYTES, sortClientDrop }
+  from "./drop.js";
 import { capSoundDrop, DROP_SOUNDS_MAX } from "./dropcap.js";
 import { mountImportPanel } from "./import.js";
 import { previewOf } from "./render.js";
@@ -78,12 +79,29 @@ const showNote = (text: string, icon: "note" | "caution" = "caution") =>
 // to the shared IndexedDB store, then the tank page is asked to take
 // them in, since it owns the sim and the audio context: sounds through
 // the store's sound records, a picture under its own local: key, as a
+// Files dropped on the window or picked with its "Choose files…"
+// button — one path, so a picked file gets the same limits and
+// messages as a dropped one: sounds and pictures. Their bytes persist
+// to the shared IndexedDB store, then the tank page is asked to take
+// them in, since it owns the sim and the audio context: sounds through
+// the store's sound records, a picture under its own local: key, as a
 // drop on the tank keeps one. Pack files stay out; the tank's own
 // drop takes them (drop.ts).
 async function takeInFiles(dropped: Iterable<File>): Promise<void> {
+    // Refuse an oversized drop before a single byte is read: File.size
+    // is free, arrayBuffer() is not — one limit and one message on every
+    // platform, the tank's drop included (web/main.ts).
+    let dropBytes = 0;
+    for (const file of Array.from(dropped)) dropBytes += file.size;
+    const tooBig = dropTooBigMessage(dropBytes);
+    if (tooBig) {
+      console.warn(`drop: ${dropBytes} bytes over the ${MAX_DROP_BYTES} limit`);
+      showNote(tooBig, "caution");
+      return;
+    }
     const files: { name: string; data: Uint8Array }[] = [];
     for (const file of Array.from(dropped)) {
-      if (file.size > 32 * 1024 * 1024) { // same cap as the tank
+      if (file.size > MAX_DROP_BYTES) { // a single file past the cap
         console.warn("drop skip (too large):", file.name);
         continue;
       }
