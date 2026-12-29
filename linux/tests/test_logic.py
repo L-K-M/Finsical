@@ -1300,11 +1300,71 @@ class TestTankExport(unittest.TestCase):
             self.assertNotIn("restored", msg)
             self.assertFalse(os.path.exists(path))
 
+    def test_a_refused_open_does_not_touch_the_old_file(self):
+        # Opening for writing can be refused (EMFILE, permission). That
+        # must happen before the old file is truncated or changed, so the
+        # old tank stays intact and the error is the open's own.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "tank.fins")
+            old = b'{"v":2,"fish":["Ann","Bob"]}'
+            real_open = builtins.open
+
+            def fake_open(p, mode="r", *a, **k):
+                if p == path and mode == "r+b":
+                    raise OSError(24, "Too many open files")
+                return real_open(p, mode, *a, **k)
+
+            for new in (b"short", b"x" * (len(old) + 50)):
+                with self.subTest(new_len=len(new)):
+                    with open(path, "wb") as f:
+                        f.write(old)
+                    with mock.patch("builtins.open", fake_open):
+                        with self.assertRaises(OSError) as cm:
+                            logic._write_file_direct(path, new, 0o644)
+                    self.assertIn("Too many open files", str(cm.exception))
+                    with real_open(path, "rb") as f:
+                        self.assertEqual(f.read(), old)
+
+    def test_a_failed_new_file_that_cannot_be_removed_is_reported(self):
+        # No old file, the write fails, and removing the new file is also
+        # refused: the message must not claim it was removed.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "tank.fins")
+            real_open = builtins.open
+
+            class FailWrite:
+                def __init__(self, f):
+                    self._f = f
+
+                def write(self, b):
+                    raise OSError(28, "No space left on device")
+
+                def __getattr__(self, name):
+                    return getattr(self._f, name)
+
+            def fake_open(p, mode="r", *a, **k):
+                f = real_open(p, mode, *a, **k)
+                if mode == "wb":
+                    return FailWrite(f)
+                return f
+
+            with mock.patch("builtins.open", fake_open), mock.patch.object(
+                logic.os, "unlink",
+                side_effect=OSError(13, "Permission denied"),
+            ):
+                with self.assertRaises(OSError) as cm:
+                    logic._write_file_direct(path, b"new tank", 0o644)
+            msg = str(cm.exception)
+            self.assertIn("no previous file", msg)
+            self.assertIn("could not be removed", msg)
+            self.assertNotIn("was removed", msg)
+            self.assertTrue(os.path.exists(path))
+
     def test_direct_write_truncates_before_the_first_byte(self):
         # A shorter export written in place and a process death before the
         # truncate must not leave new data with the tail of the old file.
-        # Truncating to the new length BEFORE writing makes that
-        # impossible: right after open, the file is already len(data) long.
+        # The file is opened first (so a refused open leaves it intact),
+        # then truncated to the new length BEFORE the first write.
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "tank.fins")
             with open(path, "wb") as f:
@@ -1312,12 +1372,16 @@ class TestTankExport(unittest.TestCase):
             os.chmod(path, 0o666)
             os.chmod(d, 0o555)  # the atomic temp file is refused
             real_open = builtins.open
-            sizes_after_open = []
+            sizes_at_write = []
 
             class Spy:
                 def __init__(self, f):
                     self._f = f
-                    sizes_after_open.append(os.fstat(f.fileno()).st_size)
+
+                def write(self, data):
+                    sizes_at_write.append(
+                        os.fstat(self._f.fileno()).st_size)
+                    return self._f.write(data)
 
                 def __getattr__(self, name):
                     return getattr(self._f, name)
@@ -1331,8 +1395,8 @@ class TestTankExport(unittest.TestCase):
             try:
                 with mock.patch("builtins.open", fake_open):
                     logic.write_file_atomic_or_direct(path, b"new", 0o644)
-                # After open, before any write: already the new length.
-                self.assertEqual(sizes_after_open, [3])
+                # At the first write: already the new length.
+                self.assertEqual(sizes_at_write, [3])
                 with real_open(path, "rb") as f:
                     self.assertEqual(f.read(), b"new")
             finally:

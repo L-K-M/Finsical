@@ -732,24 +732,28 @@ def _write_file_direct(path: str, data: bytes, mode: int) -> None:
     (the Flatpak's document portal grants the chosen file itself, not its
     directory). Only FileNotFoundError while reading counts as "no old
     file"; any other read error raises before the file is opened for
-    writing, so an old file that cannot be read is never emptied. When
-    an old file exists it is truncated to the new length before it is
-    opened, so the file is never longer than the new data while the new
-    data is written: a process killed mid-write leaves at most a short
-    file of old or new bytes, never new data with the tail of the old.
-    A write that fails and is caught puts the old content back (verified
-    by length before "restored" is said) or, when there was no old file,
-    removes the new one and says so. Raises OSError when the write fails
-    or the restore fails; the message says which of the two happened."""
+    writing, so an old file that cannot be read is never emptied. The
+    file is opened before anything is changed, and an old file is
+    truncated to the new length inside the protected block before the
+    first byte is written: a refused open leaves the old file untouched,
+    and a process killed mid-write leaves at most a short file of old or
+    new bytes, never new data with the tail of the old. A write that
+    fails and is caught puts the old content back (verified by length
+    before "restored" is said) or, when there was no old file, tries to
+    remove the new one and says whether that worked. Raises OSError when
+    the write fails or the restore fails; the message says which
+    happened."""
     try:
         with open(path, "rb") as f:
             old: Optional[bytes] = f.read()
     except FileNotFoundError:
         old = None  # no old file: nothing to preserve
-    if old is not None:
-        os.truncate(path, len(data))
+    # Open first: a refused open (EMFILE, permission, ...) must not
+    # truncate or otherwise touch an old file.
     f = open(path, "r+b" if old is not None else "wb")
     try:
+        if old is not None:
+            f.truncate(len(data))
         f.write(data)
         f.flush()
         os.fsync(f.fileno())
@@ -759,13 +763,18 @@ def _write_file_direct(path: str, data: bytes, mode: int) -> None:
     except BaseException as e:
         if old is None:
             f.close()
+            removed = False
             try:
                 os.unlink(path)
+                removed = True
+            except FileNotFoundError:
+                removed = True
             except OSError:
                 pass
             raise OSError(
                 f"could not write {path} ({e}); there was no previous file"
-                " and the new one was removed"
+                + (" and the new one was removed" if removed
+                   else " and the new one could not be removed")
             ) from e
         restored = False
         try:
