@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { Cause, newLife, rescaleStomach, sanitizeLife, stepAge,
-         shock, stomachSize, susceptibleTo } from "./life.js";
+import { Cause, cure, newLife, rescaleStomach, sanitizeLife, startSickness,
+         stepAge, shock, stomachSize, susceptibleTo, vitalityAt } from "./life.js";
+import { WHITE_SPOT } from "./disease.js";
 import { makeRng } from "../rng.js";
 import { DEFAULT_CARE } from "../data/species.js";
 import type { SpeciesCare } from "../data/species.js";
@@ -125,5 +126,37 @@ describe("shock", () => {
     expect(step).toBe("applied");       // the shock lands either way
     expect(life.sick).toBeNull();       // as damage, not as sickness
     expect(life.health).toBeLessThan(100);
+  });
+});
+
+describe("sickness and vitality", () => {
+  const ctxFor = (rand: () => number, care: SpeciesCare) => ({
+    rand, care, weight: 20,
+    events: { died: () => {}, sick: () => {}, recovered: () => {} },
+  });
+
+  it("keeps the disease's vitality knockdown until the fish recovers", () => {
+    const rand = makeRng(8);
+    const care = DEFAULT_CARE;
+    const life = newLife(rand, care, 1000);
+    const ctx = ctxFor(rand, care);
+    // Put vitality on the age curve, where the age step leaves it.
+    life.vitalityBase = 50;
+    life.vitality = vitalityAt(50, life.age, care);
+    const healthy = life.vitality;
+    startSickness(life, WHITE_SPOT, ctx);
+    const knocked = life.vitality;
+    expect(life.sick).not.toBeNull();
+    expect(knocked).toBeLessThan(healthy);
+    // Age steps run every 11 minutes while the disease runs for weeks:
+    // they must not wipe the knockdown back to the curve.
+    for (let i = 0; i < 200; i++) stepAge(life, 11, false, ctx);
+    expect(life.vitality).toBe(knocked);
+    // Recovery returns vitality to the plain age curve.
+    cure(life, ctx);
+    expect(life.sick).toBeNull();
+    expect(life.vitality).toBe(vitalityAt(life.vitalityBase, life.age, care));
+    stepAge(life, 11, false, ctx);
+    expect(life.vitality).toBe(vitalityAt(life.vitalityBase, life.age, care));
   });
 });

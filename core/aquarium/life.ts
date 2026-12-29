@@ -166,19 +166,32 @@ export function susceptibleTo(care: SpeciesCare, idx: number): boolean {
   return !!d && diseaseIdsOf(care).includes(d.id);
 }
 
+/** Vitality with the active disease's severity knocked off the age curve
+ * (Start_New_Fish_Sick's knockdown, kept while the fish is sick). Computed
+ * from the curve rather than subtracted from the current value, so it
+ * neither compounds visit over visit nor gets wiped by the next age step,
+ * and it returns to the plain curve the moment the fish recovers. */
+function vitalitySick(l: FishLife, care: SpeciesCare): number {
+  const v = vitalityAt(l.vitalityBase, l.age, care);
+  if (!l.sick) return v;
+  const d = DISEASES[l.sick.disease]!;
+  return Math.max(1, v - trunc(v * d.severity / 100));
+}
+
 /** Start_New_Fish_Sick: the disease knocks the fish's vitality and
  * resilience down by its severity %, and starts at that much sickness. */
 export function startSickness(l: FishLife, idx: number, ctx: LifeCtx): void {
   const d = DISEASES[idx];
   if (!d || l.sick || l.dead) return;
-  l.vitality -= trunc(l.vitality * d.severity / 100);
+  l.sick = { disease: idx, amount: d.severity };
+  l.vitality = vitalitySick(l, ctx.care);
   l.resilience = Math.max(1, l.resilience -
     trunc(l.resilience * d.severity / 100));
-  l.sick = { disease: idx, amount: d.severity };
   ctx.events.sick(idx);
 }
 
-/** Cure_Sick_Fish: part of the lost resilience comes back. */
+/** Cure_Sick_Fish: the lost resilience comes back, and so does the
+ * vitality the disease had knocked down. */
 export function cure(l: FishLife, ctx: LifeCtx): void {
   if (!l.sick) return;
   const d = DISEASES[l.sick.disease]!;
@@ -186,6 +199,7 @@ export function cure(l: FishLife, ctx: LifeCtx): void {
     trunc(l.resilience * d.severity / 100));
   const idx = l.sick.disease;
   l.sick = null;
+  if (!l.dead) l.vitality = vitalityAt(l.vitalityBase, l.age, ctx.care);
   ctx.events.recovered(idx);
 }
 
@@ -329,7 +343,10 @@ export function stepAge(l: FishLife, minutes: number, catchUp: boolean,
     if (s === "died") return s;
     l.clock.old = s === "applied" ? 0 : old;
   }
-  if (!l.dead) l.vitality = vitalityAt(l.vitalityBase, l.age, ctx.care);
+  // Recompute from the curve, then re-apply the active disease's
+  // knockdown: without the second step the age routine would erase
+  // Start_New_Fish_Sick's vitality hit within one grow step.
+  if (!l.dead) l.vitality = vitalitySick(l, ctx.care);
   rescaleStomach(l, ctx.weight);
   return "applied";
 }
