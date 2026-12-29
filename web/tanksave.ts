@@ -16,7 +16,10 @@ export const BACKUP_KEY = SAVE_KEY + ".bak";
 
 /** The newest save version this build writes — main.ts's parseTank
  * accepts v 1 and SAVE_VERSION. A save with a higher numeric v was
- * written by a newer Finsical. */
+ * written by a newer Finsical. Bump this whenever a new persisted
+ * field is added to SavedTank: an older build drops fields it does not
+ * know at its first save, so the version must go up with every
+ * persisted field to let older builds recognize the save as newer. */
 export const SAVE_VERSION = 2;
 
 /** True when `raw` parses as JSON with a numeric v above SAVE_VERSION:

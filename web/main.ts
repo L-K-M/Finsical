@@ -221,6 +221,11 @@ function parseTank(raw: unknown): SavedTank | null {
  * tank instead and lets nothing write over that save — not pagehide,
  * not Revert, not Import. */
 let saveIsNewer = false;
+/** True when SAVE_KEY reloads clean but the sidecar still holds a save
+ * from a newer Finsical — an older build replaced the live save
+ * after the newer one was kept aside. The copy stays until a build
+ * that can read it saves over SAVE_KEY. */
+let newerKeptAside = false;
 /** The words for that situation, at launch and again at Import. */
 const NEWER_SAVE_TEXT =
   "This tank was saved by a newer Finsical. This version can't read " +
@@ -229,6 +234,18 @@ function alertNewerSave(): void {
   showAlert({
     icon: "caution",
     text: NEWER_SAVE_TEXT,
+    buttons: [{ title: "OK", default: true, cancel: true }],
+  });
+}
+/** The words when an older Finsical replaced the live save and the
+ * newer tank is still kept aside. */
+const REPLACED_NEWER_SAVE_TEXT =
+  "An older Finsical replaced this tank. The tank a newer Finsical " +
+  "saved is kept aside. Update Finsical to get it back.";
+function alertReplacedNewerSave(): void {
+  showAlert({
+    icon: "caution",
+    text: REPLACED_NEWER_SAVE_TEXT,
     buttons: [{ title: "OK", default: true, cancel: true }],
   });
 }
@@ -251,10 +268,16 @@ function loadTank(): SavedTank | null {
   try {
     const obj = JSON.parse(raw) as { addons?: unknown[] } | null;
     s = parseTank(obj);
-    // Whole and intact: nothing to keep aside — and a sidecar left by
-    // an earlier partly-unreadable save is stale now, so drop it.
+    // Whole and intact: nothing to keep aside — except a newer
+    // Finsical's copy still kept aside after an older build replaced
+    // SAVE_KEY. Keep it on every start until a build that can read it
+    // saves over SAVE_KEY; a stale sidecar from an earlier
+    // partly-unreadable save is dropped as before.
     if (s && s.addons.length === obj?.addons?.length) {
-      clearUnreadable(saveStore);
+      if (isNewerSave(readRaw(saveStore, UNREADABLE_KEY)))
+        newerKeptAside = true;
+      else
+        clearUnreadable(saveStore);
       return s;
     }
   } catch { /* unreadable: handled below */ }
@@ -515,8 +538,10 @@ if (!tankOwner) {
   });
 }
 // A save from a newer Finsical is unreadable here: say so at launch,
-// before anything can change.
+// before anything can change. If an older build replaced the live
+// save, say that the newer tank is still kept aside.
 if (saveIsNewer) alertNewerSave();
+else if (newerKeptAside) alertReplacedNewerSave();
 
 /** `rec` as saved: a decor record carries where each of its copies
  * stands, in tank order. A record with no copies in the tank (its pack
