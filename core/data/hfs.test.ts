@@ -1,29 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { isHfsImageHead, openHfs } from "./hfs.js";
-import type { ByteSource } from "./hfs.js";
-import { buildHfsImage, toBytes } from "./hfs.fixture.js";
+import { HfsBudgetError, HFS_READ_CAP, isHfsImageHead, isHfsPlusImageHead,
+         openHfs } from "./hfs.js";
+import { buildHfsImage, SparseSource, toBytes } from "./hfs.fixture.js";
 import type { FixtureFile, HfsImage } from "./hfs.fixture.js";
-
-/** A ByteSource over pieces; everything else reads as zero, and every
- *  read is recorded so tests can prove nothing read past the image. */
-class SparseSource implements ByteSource {
-  maxReadEnd = 0;
-  reads = 0;
-  constructor(readonly img: HfsImage) {}
-  get size(): number { return this.img.size; }
-  slice(start = 0, end = this.img.size): Blob {
-    const s = Math.max(0, Math.min(start, this.img.size));
-    const e = Math.max(s, Math.min(end, this.img.size));
-    this.reads++;
-    this.maxReadEnd = Math.max(this.maxReadEnd, e);
-    const out = new Uint8Array(e - s);
-    for (const [off, b] of this.img.chunks) {
-      const a = Math.max(off, s), z = Math.min(off + b.length, e);
-      if (a < z) out.set(b.subarray(a - off, z - off), a - s);
-    }
-    return new Blob([out]);
-  }
-}
 
 const text = (s: string): Uint8Array => new TextEncoder().encode(s);
 const pattern = (n: number, seed = 1): Uint8Array =>
@@ -59,6 +38,69 @@ describe("openHfs", () => {
     expect(isHfsImageHead(img.subarray(0, 4096))).toBe(true);
     expect(isHfsImageHead(img.subarray(0, 512))).toBe(false); // map is block 1
     expect(isHfsImageHead(pattern(8192))).toBe(false);
+  });
+
+  it("opens a raw volume with its MDB at byte 1024, no partition map", async () => {
+    const img = buildHfsImage(standardFiles(), { name: "Floppy", raw: true });
+    const head = toBytes(img).subarray(0, 65536);
+    expect(isHfsImageHead(head)).toBe(true);       // "BD" at 1024
+    expect(isHfsPlusImageHead(head)).toBe(false);
+    const src = new SparseSource(img);
+    const vol = await openHfs(src);
+    expect(vol).not.toBeNull();
+    expect(vol!.name).toBe("Floppy");
+    const entries = await vol!.list();
+    expect(entries.map((e) => e.name)).toContain("Étoile.pct");
+    const guppy = entries.find((e) => e.name === "Guppy.fsh")!;
+    expect([...await vol!.readFork(guppy, "data")])
+      .toEqual([...pattern(900, 5)]);
+    expect(src.maxReadEnd).toBeLessThanOrEqual(img.size);
+  });
+
+  it("refuses HFS+ in words' worth of signatures: raw and partitioned", async () => {
+    // raw "H+" at byte 1024
+    const raw = toBytes(buildHfsImage(standardFiles(), { raw: true }));
+    raw[1024] = 0x48; raw[1025] = 0x2b; // "H+"
+    const rawHead = raw.subarray(0, 65536);
+    expect(isHfsImageHead(rawHead)).toBe(false);
+    expect(isHfsPlusImageHead(rawHead)).toBe(true);
+    expect(await openHfs(new SparseSource({ size: raw.length,
+      chunks: [[0, raw]] }))).toBeNull();
+    // partitioned: Apple_HFS map, "H+" volume header inside the partition
+    const part = toBytes(standardImage());
+    const at = 4 * 512 + 1024; // partition starts at block 4, header +1024
+    part[at] = 0x48; part[at + 1] = 0x2b;
+    const partHead = part.subarray(0, 65536);
+    expect(isHfsImageHead(partHead)).toBe(true); // the map still matches
+    expect(isHfsPlusImageHead(partHead)).toBe(true);
+    expect(await openHfs(new SparseSource({ size: part.length,
+      chunks: [[0, part]] }))).toBeNull();
+  });
+
+  it("throws HfsBudgetError when reads pass the one byte limit", async () => {
+    // Five sparse 32 MB forks: the fifth read would pass HFS_READ_CAP.
+    const files: FixtureFile[] = [];
+    for (let i = 0; i < 5; i++)
+      files.push({ path: `big/f${i}.bmp`, data: pattern(600, i),
+                   dataLen: 32 * 1024 * 1024, atBlock: 2000 + i * 3000 });
+    const img = buildHfsImage(files, { name: "Big", allocBlk: 16 * 1024,
+      volumeBlocks: 20000, imageSize: 400 * 1024 * 1024 });
+    const src = new SparseSource(img);
+    const vol = await openHfs(src);
+    expect(vol).not.toBeNull();
+    const entries = await vol!.list();
+    let budgetHits = 0;
+    for (const e of entries) {
+      if (e.deleted || e.isDir) continue;
+      try { await vol!.readFork(e, "data"); }
+      catch (err) {
+        expect(err).toBeInstanceOf(HfsBudgetError);
+        budgetHits++;
+      }
+    }
+    expect(budgetHits).toBe(1); // the fifth fork, and only it
+    expect(vol!.bytesRead).toBeLessThanOrEqual(HFS_READ_CAP);
+    expect(src.maxReadEnd).toBeLessThanOrEqual(img.size);
   });
 
   it("opens the volume and lists every entry, Mac Roman names included", async () => {
@@ -153,11 +195,12 @@ describe("openHfs", () => {
   });
 });
 
-/** 200 deterministic damaged variants of the standard image: byte
- *  flips, truncations, zeroed ranges, signature damage. Each must
- *  finish (no endless loop), never read past the image, and stay
- *  within the reader's budgets. */
-describe("200 damaged images", () => {
+/** 200 deterministic damaged variants of each volume shape — the
+ *  partitioned image and the raw volume (MDB at byte 1024): byte flips,
+ *  truncations, zeroed ranges, signature damage. Each must finish (no
+ *  endless loop), never read past the image, and stay within the
+ *  reader's budgets. */
+describe("400 damaged images (partitioned and raw)", () => {
   function mulberry32(seed: number): () => number {
     let a = seed >>> 0;
     return () => {
@@ -168,49 +211,54 @@ describe("200 damaged images", () => {
     };
   }
 
-  it("all 200 stay bounded: no hang, no out-of-image read, caps hold", async () => {
-    const good = toBytes(standardImage());
-    const rnd = mulberry32(20261229);
-    let opened = 0, refused = 0, readErrors = 0;
-    for (let i = 0; i < 200; i++) {
-      let d = good.slice();
-      const kind = i % 4;
-      if (kind === 0) { // flip 1-8 bytes at random offsets
-        const n = 1 + Math.floor(rnd() * 8);
-        for (let k = 0; k < n; k++)
-          d[Math.floor(rnd() * d.length)] = Math.floor(rnd() * 256);
-      } else if (kind === 1) { // truncate
-        d = d.slice(0, Math.max(512, Math.floor(rnd() * d.length)));
-      } else if (kind === 2) { // zero a random range
-        const a = Math.floor(rnd() * d.length);
-        const b = Math.min(d.length, a + Math.floor(rnd() * 4096));
-        d.fill(0, a, b);
-      } else { // damage a signature area (driver desc, map, MDB, nodes)
-        const spots = [0, 512, 3072, 3072 + 512, 4096];
-        const a = rnd() < 0.5 ? spots[i % spots.length]!
-          : Math.floor(rnd() * d.length);
-        for (let k = 0; k < 16 && a + k < d.length; k++)
-          d[a + k] = Math.floor(rnd() * 256);
+  it("all 400 stay bounded: no hang, no out-of-image read, caps hold", async () => {
+    const goods = [
+      toBytes(standardImage()),
+      toBytes(buildHfsImage(standardFiles(), { raw: true })),
+    ];
+    let opened = 0, refused = 0, readErrors = 0, n = 0;
+    for (const good of goods) {
+      const rnd = mulberry32(20261229);
+      for (let i = 0; i < 200; i++) {
+        n++;
+        let d = good.slice();
+        const kind = i % 4;
+        if (kind === 0) { // flip 1-8 bytes at random offsets
+          const k = 1 + Math.floor(rnd() * 8);
+          for (let j = 0; j < k; j++)
+            d[Math.floor(rnd() * d.length)] = Math.floor(rnd() * 256);
+        } else if (kind === 1) { // truncate
+          d = d.slice(0, Math.max(512, Math.floor(rnd() * d.length)));
+        } else if (kind === 2) { // zero a random range
+          const a = Math.floor(rnd() * d.length);
+          const b = Math.min(d.length, a + Math.floor(rnd() * 4096));
+          d.fill(0, a, b);
+        } else { // damage a signature area (driver desc, map, MDB, nodes)
+          const spots = [0, 512, 1024, 3072, 3072 + 512, 4096];
+          const a = rnd() < 0.5 ? spots[i % spots.length]!
+            : Math.floor(rnd() * d.length);
+          for (let k = 0; k < 16 && a + k < d.length; k++)
+            d[a + k] = Math.floor(rnd() * 256);
+        }
+        const src = new SparseSource({ size: d.length,
+          chunks: [[0, d]] });
+        const vol = await openHfs(src);
+        if (!vol) { refused++; continue; }
+        opened++;
+        const entries = await vol.list();
+        expect(entries.length).toBeLessThanOrEqual(10000);
+        for (const e of entries.slice(0, 8)) {
+          if (e.deleted || e.isDir) continue;
+          try { await vol.readFork(e, "data", 1 << 20); }
+          catch { readErrors++; } // bounded refusal is fine
+        }
+        // Never read past the image, never blew the one read budget.
+        expect(src.maxReadEnd).toBeLessThanOrEqual(d.length);
+        expect(vol.bytesRead).toBeLessThanOrEqual(HFS_READ_CAP);
       }
-      const src = new SparseSource({ size: d.length,
-        chunks: [[0, d]] });
-      const vol = await openHfs(src);
-      if (!vol) { refused++; continue; }
-      opened++;
-      const entries = await vol.list();
-      expect(entries.length).toBeLessThanOrEqual(10000);
-      for (const e of entries.slice(0, 8)) {
-        if (e.deleted || e.isDir) continue;
-        try { await vol.readFork(e, "data", 1 << 20); }
-        catch { readErrors++; } // bounded refusal is fine
-      }
-      // Never read past the image, never blew the read budget.
-      expect(src.maxReadEnd).toBeLessThanOrEqual(d.length);
-      expect(vol.bytesRead).toBeLessThanOrEqual(32 * 1024 * 1024 +
-        64 * 1024 * 1024);
     }
-    console.log(`damaged variants: 200 total, ${opened} opened, ` +
+    console.log(`damaged variants: ${n} total, ${opened} opened, ` +
       `${refused} refused at open, ${readErrors} fork reads refused`);
-    expect(opened + refused).toBe(200);
-  }, 20000);
+    expect(opened + refused).toBe(n);
+  }, 30000);
 });

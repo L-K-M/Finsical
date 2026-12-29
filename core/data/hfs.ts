@@ -29,18 +29,34 @@ const BLOCK = 512;
 const SIG_DRIVER = 0x4552;      // "ER" — block 0, driver descriptor
 const SIG_PART = 0x504d;        // "PM" — partition map entry
 const SIG_MDB = 0x4244;         // "BD" — master directory block
+const SIG_HFSPLUS = 0x482b;     // "H+" — HFS+ volume header
 const PART_TYPE_HFS = "Apple_HFS";
 
-// Bounds for untrusted images. The metadata budget (32 MB) covers a
-// huge catalog walked node by node; the node cache holds 256 nodes.
+/** The one byte limit a dropped image is held to: everything the reader
+ *  pulls through Blob.slice (metadata and forks alike), and — in
+ *  web/drop.ts — the file bytes extracted from it. One number, so the
+ *  reader's budget and the drop's cap can never disagree. */
+export const HFS_READ_CAP = 160 * 1024 * 1024;
+
+// Bounds for untrusted images. The node cache holds 256 nodes.
 const MAX_MAP_BLOCKS = 64;
 const MAX_NODES = 4096;
 const MAX_NODE_CACHE = 256;
 const MAX_ENTRIES = 10000;
 const MAX_TREE_DEPTH = 16;
 const MAX_FORK_BYTES = 64 << 20;
-const MAX_META_BYTES = 32 << 20;
 const MAX_EXTENTS = 3 + 3 * 512;
+
+/** Thrown when a read would push the image past HFS_READ_CAP; the drop
+ *  layer tells these apart from other read failures, because a limit
+ *  that stopped the extraction is a different sentence than a file the
+ *  decoders can't draw. */
+export class HfsBudgetError extends Error {
+  constructor() {
+    super("hfs: read budget exceeded");
+    this.name = "HfsBudgetError";
+  }
+}
 
 const u16be = (d: Uint8Array, o: number): number =>
   ((d[o] ?? 0) << 8) | (d[o + 1] ?? 0);
@@ -98,8 +114,8 @@ class ImageReader {
     if (off < 0 || len <= 0) return new Uint8Array(0);
     const end = Math.min(off + len, this.src.size);
     if (off >= end) return new Uint8Array(0);
-    if (this.bytesRead + (end - off) > MAX_META_BYTES + MAX_FORK_BYTES)
-      throw new Error("hfs: read budget exceeded");
+    if (this.bytesRead + (end - off) > HFS_READ_CAP)
+      throw new HfsBudgetError();
     this.bytesRead += end - off;
     return new Uint8Array(await this.src.slice(off, end).arrayBuffer());
   }
@@ -218,15 +234,44 @@ async function findHfsPartition(rd: ImageReader):
   return null;
 }
 
-/** Sniff a prefix of an image: is there an Apple_HFS partition map? */
-export function isHfsImageHead(head: Uint8Array): boolean {
+/** Partition map entries inside a head slice: [start block, type]. */
+function scanPartitions(head: Uint8Array): { start: number; type: string }[] {
+  const out: { start: number; type: string }[] = [];
   const blocks = Math.min(Math.floor(head.length / BLOCK), MAX_MAP_BLOCKS + 1);
   for (let b = 0; b < blocks; b++) {
     const blk = head.subarray(b * BLOCK, (b + 1) * BLOCK);
     if (u16be(blk, 0) !== SIG_PART) continue;
-    if (pascal(blk, 48, 32) === PART_TYPE_HFS) return true;
+    const type = pascal(blk, 48, 32);
+    if (type) out.push({ start: u32be(blk, 8), type });
   }
-  return false;
+  return out;
+}
+
+/** Sniff a prefix of an image: is there an HFS volume in it — an
+ *  Apple_HFS partition, or a raw volume (floppy images and many old
+ *  .img/.toast files) whose master directory block sits at byte 1024? */
+export function isHfsImageHead(head: Uint8Array): boolean {
+  if (head.length >= 2 * BLOCK + 2 && u16be(head, 2 * BLOCK) === SIG_MDB)
+    return true;
+  return scanPartitions(head).some((p) => p.type === PART_TYPE_HFS);
+}
+
+/** Sniff for an HFS+ (Mac OS Extended) volume, which stays refused: a
+ *  raw "H+" header at byte 1024, or one inside an Apple_HFS partition
+ *  whose volume header still lies within the head. */
+export function isHfsPlusImageHead(head: Uint8Array): boolean {
+  if (head.length >= 2 * BLOCK + 2 && u16be(head, 2 * BLOCK) === SIG_HFSPLUS)
+    return true;
+  return scanPartitions(head).some((p) =>
+    p.type === PART_TYPE_HFS &&
+    p.start * BLOCK + 2 * BLOCK + 2 <= head.length &&
+    u16be(head, p.start * BLOCK + 2 * BLOCK) === SIG_HFSPLUS);
+}
+
+/** A UDIF compressed .dmg ends in a 512-byte "koly" trailer block. */
+export function isKolyTrailer(tail: Uint8Array): boolean {
+  return tail.length === BLOCK && u16be(tail, 0) === 0x6b6f && // "ko"
+    tail[2] === 0x6c && tail[3] === 0x79;                    // "ly"
 }
 
 function readExtents(d: Uint8Array, o: number): HfsExtent[] {
@@ -238,22 +283,26 @@ function readExtents(d: Uint8Array, o: number): HfsExtent[] {
   return out;
 }
 
-/** Open an HFS image; null when it has no HFS partition. Never throws
+/** Open an HFS image; null when it holds no HFS volume. Never throws
  *  on malformed content — bounds checks throw Error, caught here. */
 export async function openHfs(src: ByteSource): Promise<HfsVolume | null> {
   try {
     const rd = new ImageReader(src);
-    // Block 0 is the driver descriptor ("ER"); tolerate its absence.
+    // A partitioned image has an Apple_HFS entry in its partition map
+    // (block 0 is the driver descriptor "ER"; tolerate its absence).
+    // A raw volume — floppy images and many old .img/.toast files — has
+    // no map and keeps its master directory block at byte 1024; the
+    // same checks and limits apply to both.
     const part = await findHfsPartition(rd);
-    if (!part) return null;
-    const volumeStart = part.start * BLOCK;
-    const volumeBlocks = part.blocks;
+    const volumeStart = part ? part.start * BLOCK : 0;
+    let volumeBlocks = part ? part.blocks : 0;
     if (volumeStart + 2 * BLOCK > src.size) return null;
     const mdb = await rd.read(volumeStart + 2 * BLOCK, BLOCK);
-    if (u16be(mdb, 0) !== SIG_MDB) return null;
+    if (u16be(mdb, 0) !== SIG_MDB) return null; // HFS+ ("H+") lands here
     const blockSize = u32be(mdb, 20);
     if (blockSize < BLOCK || blockSize > (1 << 20) ||
         blockSize % BLOCK !== 0) return null;
+    if (!part) volumeBlocks = Math.floor(src.size / blockSize);
     const name = pascal(mdb, 36, 28);
     const catExt = readExtents(mdb, 150);
     const xtExt = readExtents(mdb, 134);
