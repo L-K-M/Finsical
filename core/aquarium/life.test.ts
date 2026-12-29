@@ -159,4 +159,35 @@ describe("sickness and vitality", () => {
     stepAge(life, 11, false, ctx);
     expect(life.vitality).toBe(vitalityAt(life.vitalityBase, life.age, care));
   });
+
+  it("marks new infections, and leaves pre-update sick fish alone", () => {
+    const rand = makeRng(9);
+    const care = DEFAULT_CARE;
+    const ctx = ctxFor(rand, care);
+    // A fish infected now is flagged and keeps the knockdown.
+    const a = newLife(rand, care, 1000);
+    a.vitalityBase = 50;
+    a.vitality = vitalityAt(50, a.age, care);
+    startSickness(a, WHITE_SPOT, ctx);
+    expect(a.sick?.knocked).toBe(true);
+    const knocked = a.vitality;
+    stepAge(a, 11, false, ctx);
+    expect(a.vitality).toBe(knocked);
+    // A sick record from an older save carries no flag: sanitizeLife
+    // keeps it unflagged, and age steps never apply the knockdown to
+    // it — an update does not make somebody's sick fish worse.
+    const old = sanitizeLife({ health: 40, age: 1000, sick: { disease: 0, amount: 18 } })!;
+    expect(old.sick).toMatchObject({ disease: 0, amount: 18 });
+    expect(old.sick!.knocked).toBeUndefined();
+    old.vitalityBase = 50;
+    old.vitality = vitalityAt(50, old.age, care);
+    const before = old.vitality;
+    for (let i = 0; i < 50; i++) stepAge(old, 11, false, ctx);
+    expect(old.vitality).toBe(before);
+    // The flag itself round-trips through a save.
+    expect(sanitizeLife({ health: 40, age: 1, sick: { disease: 0, amount: 5, knocked: true } })!
+      .sick!.knocked).toBe(true);
+    expect(sanitizeLife({ health: 40, age: 1, sick: { disease: 0, amount: 5, knocked: false } })!
+      .sick!.knocked).toBeUndefined();
+  });
 });

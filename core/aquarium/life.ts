@@ -39,8 +39,12 @@ export interface FishLife {
   /** Food units in the stomach, and its size. */
   ate: number;
   stomach: number;
-  /** `progress` is growth not yet a whole point of sickness. */
-  sick: { disease: number; amount: number; progress?: number } | null;
+  /** `progress` is growth not yet a whole point of sickness.
+   * `knocked` marks an infection that began under the knockdown rule:
+   * fish already sick in an older save keep the vitality they were
+   * saved with — an update never makes somebody's sick fish worse. */
+  sick: { disease: number; amount: number; progress?: number;
+          knocked?: boolean } | null;
   dead: { cause: number; at: number } | null;
   /** Simulated minutes each routine has accumulated toward its next
    * whole step. */
@@ -173,7 +177,7 @@ export function susceptibleTo(care: SpeciesCare, idx: number): boolean {
  * and it returns to the plain curve the moment the fish recovers. */
 function vitalitySick(l: FishLife, care: SpeciesCare): number {
   const v = vitalityAt(l.vitalityBase, l.age, care);
-  if (!l.sick) return v;
+  if (!l.sick || !l.sick.knocked) return v;
   const d = DISEASES[l.sick.disease]!;
   return Math.max(1, v - trunc(v * d.severity / 100));
 }
@@ -183,7 +187,7 @@ function vitalitySick(l: FishLife, care: SpeciesCare): number {
 export function startSickness(l: FishLife, idx: number, ctx: LifeCtx): void {
   const d = DISEASES[idx];
   if (!d || l.sick || l.dead) return;
-  l.sick = { disease: idx, amount: d.severity };
+  l.sick = { disease: idx, amount: d.severity, knocked: true };
   l.vitality = vitalitySick(l, ctx.care);
   l.resilience = Math.max(1, l.resilience -
     trunc(l.resilience * d.severity / 100));
@@ -417,7 +421,10 @@ export function sanitizeLife(raw: unknown): FishLife | undefined {
     stomach, ate: num(o.ate, 0, stomach) ?? 0,
     sick: disease === null ? null
       : { disease, amount: num(sick?.amount, 0, 100) ?? 1,
-          progress: num(sick?.progress, 0, 1) ?? 0 },
+          progress: num(sick?.progress, 0, 1) ?? 0,
+          // A pre-knockdown-rule save carries no flag: the fish keeps
+          // its saved vitality, the update does not sicken it further.
+          ...(sick?.knocked === true ? { knocked: true } : {}) },
     // A dead record that is present but corrupt stays dead — mapping
     // an unreadable cause to null would resurrect the fish on load.
     dead: dead ? { cause: cause ?? Cause.oldAge,
