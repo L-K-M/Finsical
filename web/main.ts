@@ -15,7 +15,8 @@ import { isPack } from "../core/data/fsh.js";
 import { isBmp } from "../core/data/bmp.js";
 import { hasMacPictures } from "../core/data/macpics.js";
 import { isPict } from "../core/data/pict.js";
-import { BACKDROP_MIN, decodeDroppedPack, isRefusedPicture } from "./drop.js";
+import { BACKDROP_MIN, decodeDroppedPack, dropTooBigMessage,
+         isRefusedPicture, MAX_DROP_BYTES } from "./drop.js";
 import { decorFrame, decorPhase, decorPhaseFrac, keyToZero }
   from "../core/data/decor.js";
 import { decorDepth, drawOrder } from "../core/depth.js";
@@ -3708,6 +3709,17 @@ window.addEventListener("drop", (e) => {
       const root = first.slice(0, first.indexOf("/") + 1);
       if (root && [...flat.keys()].every((p) => p.startsWith(root)))
         flat = new Map([...flat].map(([p, f]) => [p.slice(root.length), f]));
+    }
+    // Refuse an oversized drop before a single byte is read: File.size
+    // is free, arrayBuffer() is not — an unbounded drop would fill the
+    // renderer's memory (and race Android's storage quota) first.
+    let dropBytes = 0;
+    for (const f of flat.values()) dropBytes += f.size;
+    const tooBig = dropTooBigMessage(dropBytes);
+    if (tooBig) {
+      console.warn(`drop: ${dropBytes} bytes over the ${MAX_DROP_BYTES} limit`);
+      dropSay(tooBig);
+      return;
     }
     const readFile = async (p: string) => {
       const f = flat.get(p);

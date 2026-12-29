@@ -2,7 +2,8 @@ import { answerBook } from "./answers.js";
 import { openBus, TANK_QUIET_MS } from "./bus.js";
 import { qualifySoundNames } from "../core/data/snd.js";
 import { showAlert } from "./alert.js";
-import { BACKDROP_MIN, sortClientDrop } from "./drop.js";
+import { BACKDROP_MIN, dropTooBigMessage, MAX_DROP_BYTES, sortClientDrop }
+  from "./drop.js";
 import { mountImportPanel } from "./import.js";
 import { previewOf } from "./render.js";
 import { LOCAL_PREFIX, packPut, sndsMerge } from "./store.js";
@@ -74,9 +75,21 @@ window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("drop", (e) => {
   e.preventDefault();
   void (async () => {
+    const dropped = Array.from(e.dataTransfer?.files ?? []);
+    // Refuse an oversized drop before a single byte is read: File.size
+    // is free, arrayBuffer() is not. One limit and one message on every
+    // platform, the tank's drop included (web/main.ts).
+    let dropBytes = 0;
+    for (const file of dropped) dropBytes += file.size;
+    const tooBig = dropTooBigMessage(dropBytes);
+    if (tooBig) {
+      console.warn(`drop: ${dropBytes} bytes over the ${MAX_DROP_BYTES} limit`);
+      showNote(tooBig, "caution");
+      return;
+    }
     const files: { name: string; data: Uint8Array }[] = [];
-    for (const file of Array.from(e.dataTransfer?.files ?? [])) {
-      if (file.size > 32 * 1024 * 1024) { // same cap as the tank
+    for (const file of dropped) {
+      if (file.size > MAX_DROP_BYTES) { // a single file past the cap
         console.warn("drop skip (too large):", file.name);
         continue;
       }
