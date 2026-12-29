@@ -189,6 +189,10 @@ no depth, so Finsical seeds one by the art's height.
   uneaten pellets; pause, an empty tank or a pile-up skips a drop. It does
   not yet follow Aquarium speed or biological catch-up (`web/main.ts`).
 - **Not yet reimplemented:** the rest of breeding (courtship, eggs,
-  pregnancy, genetics), fighting, the original's sickness picture set and
-  the Mekasia story mail. Sick fish do have Finsical's own pallor, sneeze and
-  event notices; those are not the original picture set.
+  pregnancy, genetics), fighting, the auto feeder, sickness pictures
+  and the Mekasia story mail. Also the original's second inherited
+  trait (resilience/resistance): Finsical rolls it, saves it and wears
+  it down with sickness like `Start_New_Fish_Sick`/`Cure_Sick_Fish`
+  do, but no rule reads it yet, so it is currently unused (C25-16).
+  Sick fish do have Finsical's own pallor, sneeze and event notices;
+  those are not the original picture set.

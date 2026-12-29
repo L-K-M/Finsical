@@ -32,7 +32,10 @@ export interface FishLife {
   vitality: number;
   /** Inherited vitality the age curve builds on (0..99). */
   vitalityBase: number;
-  /** A second inherited trait that sickness wears down (1..99). */
+  /** A second inherited trait that sickness wears down (1..99). Kept
+   * for the original's character record and saves (Start_New_Fish_Sick
+   * and Cure_Sick_Fish adjust it), but no rule reads it yet — see
+   * docs/ORIGINAL-SIM.md. Currently write-only. */
   resilience: number;
   /** Age in simulated minutes. */
   age: number;

@@ -301,5 +301,22 @@ describe("owner rule regressions", () => {
     life.clock.old = 0;
     stepAge(life, 600, false, ctxFor(rand));
     expect(life.health).toBe(100);
+describe("resilience (C25-16: documented unused, behavior pinned)", () => {
+  it("sickness wears it down by the severity % and cure restores part of it", () => {
+    const rand = makeRng(8);
+    const care = DEFAULT_CARE;
+    const life = newLife(rand, care, 1000);
+    life.resilience = 80;
+    const ctx = { rand, care, weight: 20,
+                  events: { died: () => {}, sick: () => {}, recovered: () => {} } };
+    // White Spot severity 18: 80 - trunc(80*18/100) = 66.
+    startSickness(life, WHITE_SPOT, ctx);
+    expect(life.resilience).toBe(66);
+    // No rule reads resilience; cure restores trunc(66*18/100) = 11.
+    cure(life, ctx);
+    expect(life.resilience).toBe(77);
+    // The save round-trip keeps it (the field stays, unused).
+    const back = sanitizeLife(life);
+    expect(back?.resilience).toBe(77);
   });
 });
