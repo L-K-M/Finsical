@@ -117,6 +117,45 @@ describe("tank lease", () => {
     expect(readLease(store.get())?.id).toBe("c");
   });
 
+  it("degrades to owned without a heartbeat when a stale lease survives our writes", () => {
+    // Readable but unwritable storage still holding a stale lease:
+    // tryClaim's set and the retake's set both no-op, so both read-backs
+    // show the stale rival. The claim must degrade to owned without a
+    // heartbeat — arming one would fail at its first beat and reload
+    // the tab in a loop.
+    vi.useFakeTimers();
+    const stale = JSON.stringify({ id: "b", at: 0 });
+    const readonly: LeaseStore = { get: () => stale,
+                                   set: () => {}, clear: () => {} };
+    let lost = 0;
+    const c = claimTank(() => { lost++; }, readonly);
+    expect(c.owned).toBe(true);
+    vi.advanceTimersByTime(LEASE_BEAT_MS * 4);
+    expect(lost).toBe(0); // no heartbeat armed, so no onLost, no reload loop
+  });
+
+  it("retake verify yields to a live rival that overwrites the retake", () => {
+    // Reaches the retake branch's second check: the first set is
+    // answered with a stale rival (so the initial claim proceeds to
+    // retake), the retake's own set is answered with a live one.
+    vi.useFakeTimers();
+    let sets = 0;
+    let v: string | null = JSON.stringify({ id: "b", at: 0 }); // stale
+    const racing: LeaseStore = {
+      get: () => v,
+      set: () => {
+        sets++;
+        v = sets === 1
+          ? JSON.stringify({ id: "b", at: 0 })
+          : JSON.stringify({ id: "c", at: Date.now() });
+      },
+      clear: () => { v = null; },
+    };
+    const c = claimTank(() => {}, racing);
+    expect(c.owned).toBe(false);
+    expect(readLease(racing.get())?.id).toBe("c");
+  });
+
   it("onLost fires when the lease is stolen mid-session", () => {
     vi.useFakeTimers();
     const { store, setRaw } = fakeStore();
