@@ -96,7 +96,10 @@ export function takesBack(lease: TankLease, held: string | null): boolean {
 }
 
 export interface TankClaim {
-  /** This tab holds the lease — it may save and answer the bus. */
+  /** This tab holds the lease — it may save and answer the bus.
+   * Live for the owner: reads the lease, and turns false the moment
+   * it is lost (before onLost runs), so a save racing the loss — the
+   * pagehide of the reload onLost starts — is refused too. */
   readonly owned: boolean;
   /** Spectator poll: the owner's lease is missing or stale, so this
    * tab can reload and claim the tank. */
@@ -167,9 +170,24 @@ export function claimTank(onLost: () => void,
   }
   // Owned: the next page of this context may take the lease back.
   held.set(id);
+  // The owner's claim: `owned` is live — it reads the lease, so it
+  // turns false the moment a rival takes over, even before the next
+  // beat notices. `lost` covers the window after the beat/pageshow
+  // fired onLost; `releasing` keeps our own pagehide release from
+  // reading as a loss (main.ts's saveTank listens on the same event,
+  // after ours).
+  let lost = false;
+  let releasing = false;
+  const claim: TankClaim = {
+    get owned() {
+      return !lost && (releasing || readLease(storage.get())?.id === id);
+    },
+    ownerGone: () => false,
+  };
   const beat = setInterval(() => {
     if (beatLease(storage, id, Date.now())) return;
     clearInterval(beat);
+    lost = true; // before onLost: the reload's pagehide save must not write
     onLost();
   }, LEASE_BEAT_MS);
   // Node tests drive the pure functions; the pagehide/pageshow pair
@@ -177,6 +195,7 @@ export function claimTank(onLost: () => void,
   if (typeof window !== "undefined") {
     window.addEventListener("pagehide", () => {
       clearInterval(beat);
+      releasing = true; // our own release is not a loss
       releaseLease(storage, id);
       // A lease released in the ordinary way is nobody's to take back.
       held.remove();
@@ -185,8 +204,8 @@ export function claimTank(onLost: () => void,
     // heartbeat — on restore someone else may own the tank now, so
     // re-run the claim from scratch (onLost reloads in main.ts).
     window.addEventListener("pageshow", (e) => {
-      if (e.persisted) onLost();
+      if (e.persisted) { lost = true; onLost(); }
     });
   }
-  return { owned: true, ownerGone: () => false };
+  return claim;
 }

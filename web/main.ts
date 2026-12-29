@@ -685,8 +685,13 @@ function runLife(): void {
 // tank view-only — sim and render still go, but nothing saves and no
 // bus message is answered — until the owner's lease lapses or its
 // pagehide releases it, then reloads to take over.
-const claim = claimTank(() => location.reload()); // lease stolen
-                                                  // mid-session
+// Lease stolen mid-session: stop saving before the reload — its
+// pagehide/visibilitychange saves would write this tab's older tank
+// over the new owner's.
+const claim = claimTank(() => {
+  suppressSave = true;
+  location.reload();
+});
 const tankOwner = claim.owned;
 /** Local view controls may change; only the owner persists shared preferences. */
 function savePreference(key: string, value: string): void {
@@ -791,7 +796,10 @@ function saveTank(): boolean {
   // — pagehide and the periodic save included. False tells the shells
   // the quit save did not land either.
   if (saveIsNewer) return false;
-  if (!tankOwner) return false;
+  // Ask the live claim, not the start-time boolean: a tab that just
+  // lost its lease (and is reloading because of it) must not write the
+  // shared save — a spectator never does either.
+  if (!claim.owned) return false;
   const json = JSON.stringify(tankSnapshot());
   const ok = writeSave(saveStore, SAVE_KEY, json);
   if (ok) {
