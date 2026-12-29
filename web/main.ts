@@ -608,7 +608,18 @@ tankFile.addEventListener("change", () => {
                 buttons: [{ title: "OK", default: true, cancel: true }] });
   });
 });
-function importTank(): void { tankFile.click(); }
+function importTank(): void {
+  // A spectator's picker would be a dead end: its change is never
+  // written. Say where the command does belong before opening it.
+  if (!tankOwner) {
+    showAlert({ icon: "note",
+                text: "This copy of the tank is view only. Use the " +
+                      "original window to import a tank.",
+                buttons: [{ title: "OK", default: true, cancel: true }] });
+    return;
+  }
+  tankFile.click();
+}
 
 window.addEventListener("pagehide", saveTank);
 // WKWebView doesn't reliably deliver pagehide on quit; it does

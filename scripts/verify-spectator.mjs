@@ -26,7 +26,7 @@ const browser = findBrowser();
 const probe = `
 window.__probe = {
   tankOwner, setNames, applySoundConfig, applyLighting, applyEffects,
-  toggleAutoFeed, setPaused, showAlert, dropAllowed,
+  toggleAutoFeed, setPaused, showAlert, dropAllowed, importTank, tankFile,
   configKeys: [LIGHTING_KEY, CRT_KEY, CRT_CFG_KEY, SOUND_KEY, EFFECTS_KEY,
     NAMES_KEY, AUTOFEED_KEY, CHANGE_KEY, MACHINE_KEY, SCOLD_KEY, HINTS_KEY,
     BOOT_KEY],
@@ -313,6 +313,35 @@ try {
         assert.deepEqual(writes, []);
       });
 
+    await test("the spectator says why Import Tank cannot run", async () => {
+      const result = await evalJs(`(() => {
+        const input = __probe.tankFile;
+        const original = input.click;
+        let clicks = 0;
+        input.click = () => clicks++;
+        try {
+          __probe.importTank();
+          return {
+            clicks,
+            text: document.querySelector('.alerttext')?.textContent ?? '',
+          };
+        } finally {
+          input.click = original;
+        }
+      })()`, spectator.sessionId);
+      assert.equal(result.clicks, 0,
+                   "a view-only copy must not open a dead file picker");
+      assert.equal(result.text,
+        "This copy of the tank is view only. Use the original " +
+        "window to import a tank.");
+      await evalJs(`(() => {
+        const b = [...document.querySelectorAll('.alertwin button')]
+          .find(b => b.textContent.trim() === 'OK');
+        if (b) b.click();
+      })()`, spectator.sessionId);
+      await sleep(100);
+    });
+
     await test("the spectator shows no drop cue for dragged files",
       async () => {
         assert.equal(
@@ -328,7 +357,7 @@ try {
 
   assert.deepEqual(errors, [], "page errors");
   assert.deepEqual(failures, [], failures.join("\n"));
-  assert.equal(passed.length, 7, "Missing checks");
+  assert.equal(passed.length, 8, "Missing checks");
   console.log(`${passed.length} live spectator scenarios passed`);
 } finally {
   await chrome?.close();
