@@ -1,7 +1,8 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { browserGeometry, chooseStartSection, DECOR_COPIES_MAX,
          decorCopyRoom, decorRefusal, fragDecode,
-         fragEncode, importAddon, installProblem, isArchiveUrl, listAddons,
+         fragEncode, importAddon, installCancelReason, installProblem,
+         isArchiveUrl, listAddons,
          loadProblem, transientFailure, isListed, orphanedSounds,
          qualifySoundItemName, recordAddon, rememberSection, isSavedAddon,
          usablePacks,
@@ -635,10 +636,49 @@ describe("installProblem", () => {
     expect(installProblem(
       new Error("cancelled — the tank was emptied mid-install")))
       .toBe("cancelled — the tank was emptied mid-install");
+    expect(installProblem(
+      new Error("cancelled — the add-on was removed mid-install")))
+      .toBe("cancelled — the add-on was removed mid-install");
     expect(installProblem(new Error("png: bad signature")))
       .toBe("png: bad signature");
     expect(installProblem("The tank already has 12 fish."))
       .toBe("The tank already has 12 fish.");
+  });
+});
+
+describe("installCancelReason", () => {
+  it("returns null when nothing changed", () => {
+    expect(installCancelReason({ epoch: 0, gen: 0 },
+                               { epoch: 0, gen: 0 })).toBeNull();
+    expect(installCancelReason({ epoch: 3, gen: 7 },
+                               { epoch: 3, gen: 7 })).toBeNull();
+  });
+
+  it("reports the tank emptied when the epoch changed", () => {
+    expect(installCancelReason({ epoch: 0, gen: 0 },
+                               { epoch: 1, gen: 0 }))
+      .toBe("cancelled — the tank was emptied mid-install");
+  });
+
+  it("reports the add-on removed when its generation changed", () => {
+    expect(installCancelReason({ epoch: 0, gen: 0 },
+                               { epoch: 0, gen: 1 }))
+      .toBe("cancelled — the add-on was removed mid-install");
+  });
+
+  it("reports the tank emptied first when both changed", () => {
+    // Empty Tank bumps every add-on's generation through removeAddon;
+    // the tank-wide message is the more useful one.
+    expect(installCancelReason({ epoch: 0, gen: 0 },
+                               { epoch: 1, gen: 1 }))
+      .toBe("cancelled — the tank was emptied mid-install");
+  });
+
+  it("ignores another add-on's generation change", () => {
+    // The generation is per-URL: removing add-on B must not cancel
+    // add-on A's in-flight install.
+    expect(installCancelReason({ epoch: 0, gen: 5 },
+                               { epoch: 0, gen: 5 })).toBeNull();
   });
 });
 

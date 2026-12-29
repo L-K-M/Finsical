@@ -1240,6 +1240,24 @@ export function installProblem(e: unknown): string {
     UNREADABLE.has(msg) ? loadProblem(msg) : msg;
 }
 
+/** Why an in-flight install must not continue, or null when it may.
+ * `start` holds the tank epoch and the add-on's install generation
+ * captured when the install began; `now` holds the current values,
+ * read after each await. A changed epoch means the tank was emptied;
+ * a changed generation means the add-on was removed. The epoch is
+ * checked first: an Empty Tank bumps every add-on's generation through
+ * removeAddon as well, and the tank-wide message is the more useful
+ * one. */
+export function installCancelReason(
+    start: { epoch: number; gen: number },
+    now: { epoch: number; gen: number }): string | null {
+  if (start.epoch !== now.epoch)
+    return "cancelled — the tank was emptied mid-install";
+  if (start.gen !== now.gen)
+    return "cancelled — the add-on was removed mid-install";
+  return null;
+}
+
 export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
     { open(): void; close(): void; readonly isOpen: boolean;
       /** Resolves to the add-ons that failed to restore. */
