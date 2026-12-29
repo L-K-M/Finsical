@@ -74,6 +74,7 @@ import { placeItem, tankFit } from "./tanklayout.js";
 import type { TankLayout } from "../core/data/azn.js";
 import type { Footprint } from "./arrange.js";
 import { spotlightAlive } from "./spotlight.js";
+import { mountAnnouncer } from "./announce.js";
 import { THERMO_H, THERMO_W, thermoCanvas, thermoTip }
   from "./thermometer.js";
 import { decodeImage } from "./decode.js";
@@ -119,6 +120,25 @@ const STEP_MS = 1000 / TICKS_PER_SECOND;
 const canvas = document.getElementById("tank") as HTMLCanvasElement;
 const ctx = canvas.getContext("2d")!;
 ctx.imageSmoothingEnabled = false;
+
+// What a key or menu command did, for a screen reader: the canvas
+// paints the answer (pellets, the pause banner, the lamp), but a
+// non-visual user cannot see it. A polite, visually-hidden live
+// region speaks the outcome instead. Mounted here, before the launch
+// restore below calls setCrt, and kept mounted so a message that
+// arrives while it is empty is still announced.
+const sayEl = document.createElement("div");
+sayEl.setAttribute("role", "status");
+sayEl.setAttribute("aria-live", "polite");
+sayEl.setAttribute("aria-atomic", "true");
+sayEl.style.cssText = "position:absolute;width:1px;height:1px;" +
+  "overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);" +
+  "white-space:nowrap";
+document.body.appendChild(sayEl);
+const say = mountAnnouncer(sayEl);
+// False while the module still evaluates: the launch restore calls
+// setCrt, and a restored setting is not a command to announce.
+let announceReady = false;
 
 // Alerts sit on the machine's desktop — the screen rect inside the
 // case — the way a Mac's alerts sat on its screen, instead of
@@ -809,6 +829,7 @@ function waterTopAt(x: number): number {
  * current spot; the arrow goes away over the water (body.laser), so
  * the dot itself is the pointer. */
 function setLaser(on: boolean): void {
+  const was = laserOn;
   laserOn = on;
   // lastClient, not mouseClient: a touch pointer updates it before the
   // hover-only branch returns, so a keyboard toggle after a finger drag
@@ -818,6 +839,8 @@ function setLaser(on: boolean): void {
   laserCursor();
   seePointer(p);
   requestPaint();
+  if (laserOn !== was)
+    say(laserOn ? "Laser pointer on." : "Laser pointer off.");
 }
 
 /** The dot is the pointer only while it shines: over the air strip,
@@ -2634,6 +2657,7 @@ function setPaused(on: boolean): boolean {
     requestPaint(); // the banner comes and goes without a tick
     savePreference(PAUSE_KEY, on ? "1" : "0");
     postState();
+    say(paused ? "Tank paused." : "Tank running.");
   }
   return paused;
 }
@@ -2654,6 +2678,7 @@ function setNames(on: boolean): boolean {
     requestPaint(); // tags follow the next render
     savePreference(NAMES_KEY, on ? "1" : "0");
     postState();
+    say(namesOn ? "Name tags on." : "Name tags off.");
   }
   return namesOn;
 }
@@ -2668,6 +2693,7 @@ let crtOn = false;
 let crtCfg: CrtConfig = sanitizeCrtConfig(readJsonPreference(CRT_CFG_KEY));
 crt?.configure(crtCfg);
 function setCrt(on: boolean): void {
+  const was = crtOn;
   crtOn = crt !== null && on;
   crt?.setEnabled(crtOn);
   // Toggling the tube swaps which element holds the picture (#crt for
@@ -2684,6 +2710,11 @@ function setCrt(on: boolean): void {
   // "can't enable" answer either way.
   syncFlyback();
   postState();
+  if (announceReady) {
+    if (crtOn !== was) say(crtOn ? "CRT effect on." : "CRT effect off.");
+    else if (on && crt === null)
+      say("The CRT effect is not available in this browser.");
+  }
 }
 /** Ring the degauss coil — the raster wobble plus the BWONG. Silent
  * no-op while the tube is off or dead. */
@@ -2753,6 +2784,7 @@ function applySoundConfig(raw: unknown): void {
 const toggleMute = (): void => {
   audio.unlock(); // Tank > Mute Sound can be the first gesture
   applySoundConfig({ muted: !soundCfg.muted });
+  say(soundCfg.muted ? "Sound muted." : "Sound on.");
 };
 
 // ---- fish music -----------------------------------------------------------
@@ -3090,7 +3122,8 @@ function feedFish(): void {
   // The click and key paths already check, but Tank ▸ Feed Fish can
   // arrive while a modal alert is up — don't drop food behind its scrim.
   if (alertOpen()) return;
-  if (paused) return; // pellets only sink in tick(); fed now they'd hang
+  // pellets only sink in tick(); fed now they'd hang
+  if (paused) { say("The tank is paused."); return; }
   // Bare F is a real user gesture, but Tank ▸ Feed Fish arrives via
   // evaluateJavaScript with no user activation — without unlock() the
   // context stays suspended until the first tank click.
@@ -3109,6 +3142,7 @@ function feedFish(): void {
     // The tank's already full of uneaten food — no pellets, no shake.
     blip(x);
     noteFoodRefused();
+    say("The fish still have uneaten food.");
     return;
   }
   for (const p of feedPinch(Math.random, Math.min(hungry, room))) {
@@ -3128,6 +3162,7 @@ function feedFish(): void {
       requestPaint();
     }, p.delay);
   }
+  say("Food dropped.");
   audio.feed(panFor(x, TANK.width));
   requestPaint();
 }
@@ -3136,6 +3171,7 @@ function toggleAutoFeed(): void {
   autoFeed = !autoFeed;
   savePreference(AUTOFEED_KEY, autoFeed ? "1" : "0");
   postState();
+  say(autoFeed ? "Auto-feeder on." : "Auto-feeder off.");
 }
 function feederDrop(): void {
   const x = 30 + Math.random() * (TANK.width - 60);
@@ -3152,6 +3188,7 @@ function feederDrop(): void {
 function toggleLights(): void {
   audio.unlock(); // Tank > Lamp On can be the first gesture
   applyLighting({ lamp: !lighting.lamp });
+  say(lighting.lamp ? "Lamp on." : "Lamp off.");
 }
 // A souvenir PNG of the live tank at 2x, nearest-neighbor so the
 // pixels stay crisp. The 2D canvas always holds the scene, CRT or not.
@@ -3229,6 +3266,7 @@ function changeWater(cfg: Partial<WaterChange> = {}): void {
   audio.changeWater();
   requestPaint(); // the murk clears at once, even while paused
   saveTank(); // persists + pushes fresh state to open panels
+  say("Water changed.");
 }
 function cleanFilter(): void {
   runLife();
@@ -3261,6 +3299,7 @@ function setSimSpeed(v: unknown): void {
 // it's the relaxation toy with every piece of chrome gone.
 let zen = false;
 function setZen(on: boolean): boolean {
+  const was = zen;
   zen = on;
   document.body.classList.toggle("zen", on);
   if (on) {
@@ -3271,6 +3310,9 @@ function setZen(on: boolean): boolean {
   // back on exit).
   layoutMachine();
   requestPaint();
+  if (zen !== was)
+    say(zen ? "Zen mode on. Press Z or Escape to leave."
+            : "Zen mode off.");
   return zen; // like togglePause: the native menu retitles at once
 }
 // Touch devices have no Escape or menu bar: a double-tap on the water
@@ -4732,3 +4774,7 @@ function frame(now: number): void {
 // clears it: draw on the next frame instead of waiting for a tick.
 window.addEventListener("resize", requestPaint);
 requestAnimationFrame(frame);
+// The module has finished evaluating: from here on, a command that
+// changes something says so in the live region. The launch restore
+// above (setCrt) stayed silent.
+announceReady = true;
