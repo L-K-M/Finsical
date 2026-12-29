@@ -18,6 +18,7 @@
  */
 import type { SpeciesCare } from "../data/species.js";
 import { dissolveRate, medicineById } from "./disease.js";
+import type { Medicine } from "./disease.js";
 import {
   Cause, eat, lowerHealth, shock, startSickness, stepAge,
   stepHunger, stepSickness, stepWaterHealth, cure, randInt,
@@ -62,6 +63,20 @@ const WASTE_NH3 = 0.05;
 /** Most minutes a dose banks toward a release (an hour: 72 ml of a
  * medicine). */
 const MAX_DOSE_CLOCK = 60;
+
+/** The clock cap for one dose in a tank of `litres`: an hour, or more in
+ * a tank so large that one hour's release could never reach an acting
+ * concentration (strength x ml / litres >= 1). The cap keeps a top-up
+ * from releasing the whole backlog at once as an overdose, while still
+ * letting a dose that is strong enough for the tank in total act. */
+function doseClockCap(med: Medicine, litres: number): number {
+  if (med.kind !== 1) return MAX_DOSE_CLOCK;
+  const strength = Math.min(med.strength, 10);
+  const need = Math.ceil(litres / strength); // ml for a concentration >= 1
+  // +1 so floor(cap x rate) still reaches `need`.
+  return Math.max(MAX_DOSE_CLOCK,
+                  Math.ceil(need / dissolveRate(med.kind)) + 1);
+}
 /** Catch-up chunk, simulated minutes (the original's 21600 s ÷ speed). */
 const CATCH_UP_CHUNK = 360;
 /** Live running visits every routine once per simulated minute; a gap
@@ -283,8 +298,10 @@ export class Aquarium {
       return "applied";
     }
     // A dose too weak for the tank waits to act; cap what it banks so a
-    // top-up can't release the backlog at once as an overdose.
-    d.clock = Math.min(d.clock, MAX_DOSE_CLOCK);
+    // top-up can't release the backlog at once as an overdose — but high
+    // enough that a dose strong enough for the tank in total can still
+    // reach an acting concentration in one release.
+    d.clock = Math.min(d.clock, doseClockCap(med, this.water.litres));
     const n = Math.min(Math.floor(d.clock * dissolveRate(med.kind)), d.ml);
     if (n < 1) return "wait";
     // Medicines don't act on fish during catch-up; the original kept
@@ -461,7 +478,9 @@ export class Aquarium {
         if (typeof x.medicine === "number" && medicineById(x.medicine) &&
             a.addMedicine(x.medicine, num(x.ml, 0, 1e5, 0))) {
           const dose = a.doses.find((y) => y.medicine === x.medicine)!;
-          dose.clock = num(x.clock, 0, MAX_DOSE_CLOCK, 0);
+          dose.clock = num(x.clock, 0,
+                           doseClockCap(medicineById(x.medicine)!,
+                                        a.water.litres), 0);
         }
       }
     return a;
