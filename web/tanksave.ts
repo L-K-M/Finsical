@@ -146,16 +146,50 @@ export function readAutosaves(store: StorageLike): Autosave[] {
 }
 
 /** Append one snapshot, dropping the oldest past `cap`. A snapshot
- * identical to the newest entry adds nothing and is skipped. False when
- * the write didn't land (full store) — autosaves are best-effort. */
+ * identical to the newest entry adds nothing and is skipped. On a store
+ * that refuses the write, drop the oldest entries and try again, down
+ * to the newest entries that fit, so a nearly full origin doesn't freeze
+ * the ring on day one. If nothing containing the new snapshot fits,
+ * leave no stale ring behind to hold space the tank needs; false means
+ * the copy wasn't kept (autosaves are best-effort). */
 export function pushAutosave(store: StorageLike, json: string, at: number,
                              cap = AUTOSAVE_CAP): boolean {
   const ring = readAutosaves(store);
   if (ring.length > 0 && ring[ring.length - 1]!.json === json) return true;
   ring.push({ at, json });
   while (ring.length > cap) ring.shift();
-  try { store.setItem(AUTOSAVE_KEY, JSON.stringify(ring)); return true; }
-  catch { return false; }
+  for (let keep = ring.length; keep > 0; keep--) {
+    if (writeSave(store, AUTOSAVE_KEY,
+                  JSON.stringify(ring.slice(ring.length - keep))))
+      return true;
+  }
+  // Even the new snapshot alone does not fit. A failed write leaves the
+  // stored ring untouched, so drop a stale one only when removal works.
+  try { store.removeItem(AUTOSAVE_KEY); } catch { /* blocked */ }
+  return false;
+}
+
+/** Write the tank save, giving the autosave ring up when the store
+ * refuses it: drop the ring and write the tank once more, then keep the
+ * newest ring entries that still fit beside it. The tank matters more
+ * than its autosaves. True when SAVE_KEY now holds `json`. */
+export function writeSaveGivingUpRing(store: StorageLike,
+                                      json: string): boolean {
+  if (writeSave(store, SAVE_KEY, json)) return true;
+  const ring = readAutosaves(store);
+  if (ring.length === 0) return false;
+  try { store.removeItem(AUTOSAVE_KEY); } catch { return false; }
+  if (!writeSave(store, SAVE_KEY, json)) {
+    // Even alone the tank does not fit: put the old ring back.
+    writeSave(store, AUTOSAVE_KEY, JSON.stringify(ring));
+    return false;
+  }
+  for (let keep = ring.length; keep > 0; keep--) {
+    if (writeSave(store, AUTOSAVE_KEY,
+                  JSON.stringify(ring.slice(ring.length - keep))))
+      break;
+  }
+  return true;
 }
 
 /** What a snapshot holds, for the Revert sheet's labels — read shallowly

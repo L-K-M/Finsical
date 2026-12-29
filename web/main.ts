@@ -118,7 +118,7 @@ import { watchElementSize } from "./relayout.js";
 import { autosaveDue, autosaveLabel, autosaveSummary, autosavesInTimeOrder,
          clearUnreadable, installSave, isNewerSave, localStore, pushAutosave,
          readAutosaves, readRaw, SAVE_KEY, SAVE_VERSION, stashUnreadable,
-         UNREADABLE_KEY, writeSave }
+         UNREADABLE_KEY, writeSave, writeSaveGivingUpRing }
   from "./tanksave.js";
 import { docOpen, menuOpen, mountTankMenuBar, openClientWindow }
   from "./menubar.js";
@@ -837,7 +837,10 @@ function saveTank(): boolean {
   // shared save — a spectator never does either.
   if (!claim.owned) return false;
   const json = JSON.stringify(tankSnapshot());
-  const ok = writeSave(saveStore, SAVE_KEY, json);
+  // The tank matters more than its autosaves: if the ring leaves no
+  // room, give it up (keeping the newest entries that still fit) and
+  // write the tank again.
+  const ok = writeSaveGivingUpRing(saveStore, json);
   if (ok) {
     saveWarned = false;
     autosave(json);
