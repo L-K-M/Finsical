@@ -357,14 +357,16 @@ describe("sortClientDrop", () => {
 });
 
 describe("azpackDropMessage", () => {
+  const fishPack = { tag: "Banggai", hasSprites: true, hasImages: false,
+                     hasSounds: false, full: null };
+
   it("says Added when a fish spawned", () => {
-    expect(azpackDropMessage({ idx: 0, spawned: true, tag: "Banggai",
-      hasImages: false, full: null })).toBe("Added Banggai.");
+    expect(azpackDropMessage({ ...fishPack, idx: 0, spawned: true }))
+      .toBe("Added Banggai.");
   });
 
   it("says the tank is full when a valid sheet could not spawn", () => {
-    expect(azpackDropMessage({ idx: 2, spawned: false, tag: "Banggai",
-      hasImages: false,
+    expect(azpackDropMessage({ ...fishPack, idx: 2, spawned: false,
       full: "The tank is full: 24 fish is plenty. Release one from " +
             "Tank Overview first." }))
       .toBe("The tank is full: 24 fish is plenty. Release one from " +
@@ -372,23 +374,36 @@ describe("azpackDropMessage", () => {
   });
 
   it("falls back to a generic full message without a refusal", () => {
-    expect(azpackDropMessage({ idx: 0, spawned: false, tag: "Banggai",
-      hasImages: false, full: null })).toBe("The tank is full.");
+    expect(azpackDropMessage({ ...fishPack, idx: 0, spawned: false }))
+      .toBe("The tank is full.");
   });
 
-  it("does not say Added when no drawable sheet was found", () => {
+  it("does not say Added when nothing went in", () => {
     // The old inline condition reported "Added <tag>" here: idx < 0
     // made `idx >= 0 && !spawn` false, falling through to the Added
     // branch even though no fish went in.
-    expect(azpackDropMessage({ idx: -1, spawned: false, tag: "Reef",
-      hasImages: false, full: null }))
-      .toBe("Couldn't add Reef. The pack has no usable art.");
+    expect(azpackDropMessage({ ...fishPack, idx: -1, spawned: false }))
+      .toBe("Couldn't add Banggai. The pack has no usable art.");
   });
 
-  it("mentions the scenery when images decoded but no fish sheet did", () => {
-    expect(azpackDropMessage({ idx: -1, spawned: false, tag: "Reef",
-      hasImages: true, full: null }))
+  it("says what went in when a fish pack's sheets can't be drawn", () => {
+    const broken = { ...fishPack, idx: -1, spawned: false, tag: "Reef" };
+    expect(azpackDropMessage({ ...broken, hasImages: true }))
       .toBe("Added Reef's scenery. The pack has no usable fish art.");
+    expect(azpackDropMessage({ ...broken, hasSounds: true }))
+      .toBe("Added Reef's sounds. The pack has no usable fish art.");
+  });
+
+  it("says Added for a folder that never held a fish", () => {
+    // tools/azpack.py makes these from Mac pictures and sound files.
+    const folder = { ...fishPack, idx: -1, spawned: false, tag: "Reef",
+                     hasSprites: false };
+    expect(azpackDropMessage({ ...folder, hasImages: true }))
+      .toBe("Added Reef.");
+    expect(azpackDropMessage({ ...folder, hasSounds: true }))
+      .toBe("Added Reef.");
+    expect(azpackDropMessage(folder))
+      .toBe("Couldn't add Reef. The pack has no usable art.");
   });
 });
 

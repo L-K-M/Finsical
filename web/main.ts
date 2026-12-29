@@ -4999,7 +4999,9 @@ function importDroppedFiles(entries: FileSystemEntry[],
             idx,
             spawned: spawn !== null,
             tag: name,
+            hasSprites: pack.sheets.size > 0,
             hasImages: imgs.length > 0,
+            hasSounds: (pack.manifest.sounds ?? []).length > 0,
             full: idx >= 0 ? fishRefusal("fish") : null,
           }));
       console.info(`azpack imported: ${flat.size} files` +
