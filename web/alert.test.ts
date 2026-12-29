@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alertOriginIn, alertWidth, focusStep } from "./alert.js";
+import { alertBoxIn, alertOriginIn, alertWidth, focusStep } from "./alert.js";
 
 // The modal stack's close() wiring needs a real browser to exercise
 // focus; pin its ordering by source instead (the overview.test.ts
@@ -89,6 +89,38 @@ describe("alertOriginIn", () => {
     expect(Number.isInteger(p.left)).toBe(true);
     expect(Number.isInteger(p.top)).toBe(true);
     expect(p.left).toBe(360);
+  });
+});
+
+describe("alertBoxIn", () => {
+  // The Mac Plus case's screen is 0.733 of its window's width, so these
+  // are its rects at the app's default window (310x400), at 340x330 and
+  // at the app's minimum (205x265).
+  const screen = (left: number, top: number, width: number, height: number) =>
+    ({ left, top, width, height });
+
+  it("is the screen while a readable alert fits inside it", () => {
+    const s = screen(41, 63, 227, 142);
+    expect(alertBoxIn(s)).toBe(s);
+  });
+
+  it("falls back to the viewport once the alert would be under 200 px", () => {
+    // 340x330: the alert on the screen would be 139 px wide.
+    expect(alertBoxIn(screen(92, 55, 155, 97))).toBeNull();
+    // 205x265, the Mac app's minimum: 123 px, and its buttons below
+    // the window.
+    expect(alertBoxIn(screen(33, 37, 150, 94))).toBeNull();
+  });
+
+  it("keeps the screen exactly at the minimum width", () => {
+    // alertWidth(216) is 200: the first width that still qualifies.
+    expect(alertBoxIn(screen(0, 0, 216, 100))).not.toBeNull();
+    expect(alertBoxIn(screen(0, 0, 215, 100))).toBeNull();
+  });
+
+  it("is nothing for a screen without a size", () => {
+    expect(alertBoxIn(null)).toBeNull();
+    expect(alertBoxIn(screen(0, 0, 0, 0))).toBeNull();
   });
 });
 

@@ -59,10 +59,15 @@ export interface Alert {
 const MAX_W = 340;
 /** Room kept between the alert and the page edges. */
 const EDGE = 8;
+/** Narrowest alert that still reads as a dialog. Beside the 32 px
+ * icon and its gap the text gets about 20 characters a line; under
+ * that a message breaks mid-word and runs down a tall strip, and in a
+ * short window its buttons drop below the bottom edge. */
+export const MIN_ALERT_W = 200;
 
 /** The rectangle an alert is placed inside: the whole viewport, or —
- * where the host provides one — the tank's "desktop", the screen rect
- * inside the machine case. */
+ * where the host provides one that is roomy enough (alertBoxIn) — the
+ * tank's "desktop", the screen rect inside the machine case. */
 export interface AlertBox {
   left: number; top: number; width: number; height: number;
 }
@@ -85,6 +90,18 @@ export function alertOriginIn(b: AlertBox, w: number, h: number):
     top: Math.floor(b.top) +
       Math.max(EDGE, Math.floor((b.height - h) / 3)),
   };
+}
+
+/** The box alerts go in when the host offers a desktop `screen` (the
+ * machine case's screen rect): that box while a MIN_ALERT_W alert fits
+ * in it with EDGE to spare, else null, the whole viewport. On a screen
+ * the dialog sits where a Mac's alerts sat, but a tank shrunk to a desk
+ * corner has a screen a hundred-odd pixels across, and a dialog that
+ * stays inside it is a column of broken words whose buttons fall out of
+ * the window. Over the case, it still fits the window. */
+export function alertBoxIn(screen: AlertBox | null): AlertBox | null {
+  if (!screen || screen.width <= 0 || screen.height <= 0) return null;
+  return alertWidth(screen.width) >= MIN_ALERT_W ? screen : null;
 }
 
 /** The rectangle alerts place themselves inside, wired by the host
@@ -249,6 +266,13 @@ export function showAlert(spec: AlertSpec): Alert {
     const o = alertOriginIn(b, win.offsetWidth, win.offsetHeight);
     win.style.left = `${o.left}px`;
     win.style.top = `${o.top}px`;
+    // The stylesheet's max-height (100vh - 16px) assumes the alert
+    // starts at the viewport's top edge. On the machine screen it
+    // starts lower (o.top), so the frame — and the buttons pinned at
+    // its bottom, outside the scrolling body — would extend below the
+    // viewport and be unreachable. Cap the height by what is actually
+    // left below the alert's top, minus EDGE for the bottom margin.
+    win.style.maxHeight = `calc(100vh - ${o.top + EDGE}px)`;
   };
   // Text rewraps once the bitmap fonts arrive, and on window resizes.
   const ro = new ResizeObserver(place);
