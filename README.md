@@ -30,7 +30,7 @@ download.
 build contains only an arm64 binary; on an Intel Mac, [build from
 source](#build-from-source), which compiles for the Mac that runs the build.
 
-1. Download `Finsical-<version>-macOS.zip` from the
+1. Download `Finsical-<version>-macos-arm64.zip` from the
    [latest release](https://github.com/L-K-M/Finsical/releases/latest).
 2. Unzip it and move `Finsical.app` to `/Applications`.
 3. Open it. Finsical is ad-hoc signed and not notarized by Apple, so
@@ -120,7 +120,7 @@ Python 3.10 or later. On older releases, use the Flatpak.
    sudo apt install ./Finsical-<version>-linux.deb
    ```
 
-3. Open Finsical from your desktop's applications, or run `finsical`.
+3. Open Finsical from your desktop's applications, or run `/usr/games/finsical`.
 
 The package includes an AppArmor profile (`/etc/apparmor.d/finsical`)
 that only lets Finsical create the user namespaces WebKitGTK's sandbox
