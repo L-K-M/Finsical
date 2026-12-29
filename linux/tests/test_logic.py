@@ -1273,6 +1273,79 @@ class TestMenu(unittest.TestCase):
         self.assertEqual(len(accels), len(set(accels)))
 
 
+class TestPackaging(unittest.TestCase):
+    """Each artifact's desktop entry must name the launcher where that
+    artifact installs it, or the menu entry cannot start the app."""
+
+    def _script(self, name: str) -> str:
+        return (LINUX_DIR / name).read_text(encoding="utf-8")
+
+    def _spec(self) -> str:
+        return (LINUX_DIR.parent / "rpm" / "finsical.spec").read_text(
+            encoding="utf-8"
+        )
+
+    def _desktop_exec(self) -> str:
+        text = (LINUX_DIR / "dev.finsical.app.desktop").read_text(
+            encoding="utf-8"
+        )
+        match = re.search(r"^Exec=(\S+)$", text, re.MULTILINE)
+        assert match is not None
+        return match.group(1)
+
+    def test_deb_installs_the_launcher_where_its_desktop_entry_points(self):
+        deb = self._script("build-deb.sh")
+        bin_dir = re.search(
+            r'^readonly BIN_DIR="?([^"\n]+)"?$', deb, re.MULTILINE
+        )
+        assert bin_dir is not None
+        self.assertRegex(
+            deb,
+            r'install -m 0755 "\$SCRIPT_DIR/finsical"'
+            r' "\$ROOT/\$BIN_DIR/\$PACKAGE"',
+        )
+        self.assertEqual(
+            self._desktop_exec(), f"/{bin_dir.group(1)}/finsical"
+        )
+
+    def test_tarball_repoints_exec_at_its_own_bin_layout(self):
+        # The tarball's tree runs from anywhere, so its desktop file
+        # resolves the launcher through PATH instead of /usr/games.
+        tarball = self._script("build-tarball.sh")
+        self.assertRegex(
+            tarball,
+            r'install -m 0755 "\$SCRIPT_DIR/finsical" "\$TOP/bin/\$PACKAGE"',
+        )
+        rewrite = re.search(
+            r"sed 's\|\^?Exec=/usr/games/finsical\|Exec=([^|]+)\|'", tarball
+        )
+        assert rewrite is not None, (
+            "build-tarball.sh must rewrite the desktop entry's Exec away "
+            "from the .deb's /usr/games path"
+        )
+        self.assertEqual(rewrite.group(1), "finsical")
+        self.assertEqual(self._desktop_exec(), "/usr/games/finsical")
+
+    def test_rpm_repoints_exec_at_the_bindir_it_moves_the_launcher_to(self):
+        """The .rpm moves the launcher from /usr/games to %{_bindir}
+        (Fedora and openSUSE install game binaries there; Fedora has no
+        /usr/games at all), so the staged Exec=/usr/games/finsical would
+        not launch. The spec must rewrite it to the moved path."""
+        spec = self._spec()
+        self.assertRegex(spec, r"mv .*usr/games .*%\{_bindir\}")
+        self.assertIn("%{_bindir}/finsical", spec)
+        rewrite = re.search(
+            r"Exec=/usr/games/finsical[^'\n]*Exec=%\{_bindir\}/finsical",
+            spec,
+        )
+        self.assertIsNotNone(
+            rewrite,
+            "rpm/finsical.spec must rewrite the desktop entry's "
+            "Exec=/usr/games/finsical to %{_bindir}/finsical, where it "
+            "moves the launcher",
+        )
+
+
 class TestSources(unittest.TestCase):
     def test_python_310_syntax(self):
         """Ubuntu 22.04 runs Python 3.10; CI does not."""
