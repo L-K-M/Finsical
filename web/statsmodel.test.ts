@@ -738,8 +738,10 @@ describe("out-of-band care hint", () => {
     ] });
     expect(s.outOfBand?.key).toBe("temp");
     expect(s.advice).toHaveLength(2);
-    expect(s.advice[0]).toMatch(/too cold/);
-    expect(s.advice[1]).toMatch(/foul/);
+    // #537's urgency order: foul water (3) outranks the out-of-band
+    // reading (7); both are water problems and fill the two slots.
+    expect(s.advice[0]).toMatch(/foul/);
+    expect(s.advice[1]).toMatch(/too cold/);
   });
 });
 
