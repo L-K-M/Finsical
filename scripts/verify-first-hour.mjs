@@ -48,7 +48,7 @@ window.__probe = {
   emptyTank: typeof emptyTank !== 'undefined' ? emptyTank : null,
   spawnFish: typeof spawnFish !== 'undefined' ? spawnFish : null,
   alertOpen: typeof alertOpen !== 'undefined' ? alertOpen : () => false,
-  tankOwner: typeof tankOwner !== 'undefined' ? tankOwner : null,
+  get tankOwner() { return claim.owned; },
   get fishCount() { return window.__probe.sim ? window.__probe.sim.fish.length : 0; },
   get fishNames() {
     return window.__probe.sim
@@ -379,10 +379,14 @@ try {
     await page.navigate(baseUrl + "/");
     await page.waitFor("!!window.__probe", "probe ready");
 
-    // Delete the existing save so the next save must create a new key
-    // (updating an existing key succeeds even at full quota, since the
-    // replacement is similar in size — that would not exercise #482).
-    await page.evalJs(`localStorage.removeItem('finsical:tank')`);
+    // Delete the existing save and autosave ring so the next save must
+    // create a new key and cannot make room by dropping the ring (#526):
+    // updating an existing key succeeds even at full quota, since the
+    // replacement is similar in size — that would not exercise #482.
+    await page.evalJs(`(() => {
+      localStorage.removeItem('finsical:tank');
+      localStorage.removeItem('finsical:tank:autosaves');
+    })()`);
 
     // Fill localStorage to quota.
     const fill = await page.evalJs(`(() => {

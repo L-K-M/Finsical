@@ -73,7 +73,8 @@ const ALPHA = packFolder("Alpha", RED), BETA = packFolder("Beta", BLUE);
 const probe = `
 const __bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 window.__probe = {
-  tankOwner, removeAddon, remapSheetIdx, packPut,
+  get tankOwner() { return claim.owned; },
+  removeAddon, remapSheetIdx, packPut,
   addons: () => installedAddons.map((a) => [a.inner, a.url]),
   /** The colour each fish of a pack is drawn in, or null for a stand-in. */
   colours: () => Object.fromEntries(sim.fish.filter((f) => f.pack)
