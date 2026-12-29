@@ -259,6 +259,32 @@ describe("previewMarkup", () => {
       expect(mk, m.id).toContain('fill="#cfe8ff"');
     }
   });
+
+  it("swims the same pixel guppy a fresh tank swims, not rectangles", () => {
+    for (const m of MACHINES) {
+      const mk = previewMarkup(m);
+      // The placeholder's belly and fin colors (web/placeholder.ts)
+      // appear only in the pixel art, never in the old rectangle fish.
+      expect(mk, m.id).toContain("#f2d8a0");
+      expect(mk, m.id).toContain("#c97f24");
+    }
+  });
+
+  it("draws the air above the waterline, its frame and the line", () => {
+    for (const m of MACHINES) {
+      const mk = previewMarkup(m);
+      const k = m.sw / 320;
+      // The air band between the frame and the line, the frame's black
+      // top row, and the bright waterline row at SURFACE — painted
+      // after the water, over it like drawAir paints the live tank.
+      const water = mk.indexOf(`fill="url(#pvwater-${m.id})"`);
+      const air = mk.indexOf(`fill="url(#pvair-${m.id})"`);
+      expect(air, m.id).toBeGreaterThan(water);
+      expect(mk, m.id).toContain(`y="${m.sy + 10 * k}"`);
+      expect(mk, m.id).toContain('fill="#e8f6ff"');
+      expect(mk, m.id).toContain('fill="#050607"');
+    }
+  });
 });
 
 // The CRT canvas covers the glass aperture; the raster sits at the

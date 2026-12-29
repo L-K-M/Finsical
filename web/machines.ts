@@ -10,6 +10,8 @@
 // the 1.6-aspect aquarium letterboxed inside the glass.
 
 import type { RasterBox } from "./crt.js";
+import { spriteSvg } from "osmium-ui";
+import { PLACEHOLDER_FRAMES, PLACEHOLDER_PALETTE } from "./placeholder.js";
 
 /** A rounded rect in viewBox units — a building block of the window
  * silhouette. The native shell unions these into a CGPath layer mask,
@@ -148,14 +150,18 @@ export function backgroundMarkup(m: Machine): string {
 const PV_WATER_TOP = "#2e7fc4", PV_WATER_BOT = "#14508c";
 const PV_GRAVEL = "#8a6d3b", PV_FISH = "#e8a33d", PV_EYE = "#1a1a2e";
 const PV_BUBBLE = "#cfe8ff", PV_BACKPLATE = "#050505"; // #screenback
-// The air strip and waterline, mirroring core/sim.ts's SURFACE = 10 and
-// water.ts's drawAir/drawSurface: a dark band above the water that
-// lightens toward the waterline, a pale line where they meet. Defined
-// here rather than imported so machines.ts stays free of core/ imports
-// (prefs.ts bundles it on its own).
-const PV_SURFACE = 10;
-const PV_AIR_TOP = "#0d141c", PV_AIR_BOT = "#22303e";
+/** The air above the waterline as drawAir leaves it over the default
+ * water by day (web/water.ts): desaturated and multiplied down, nearly
+ * black under the top frame, lifting towards the line. */
+const PV_AIR_TOP = "#15191c", PV_AIR_BOT = "#39424a";
+/** The top frame's two rows and the waterline row, drawAir's and
+ * drawSurface's own colors. */
+const PV_FRAME = "#050607", PV_FRAME_LIP = "#1c2024", PV_LINE = "#e8f6ff";
 const PV_WATERLINE = "#e8f6ff";
+/** The waterline's row in logical tank px — core/sim.ts's SURFACE, and
+ * the frame's row count — web/water.ts's RIM_ROWS. Restated here: the
+ * preview is built in Preferences, where the sim is not bundled. */
+const PV_SURFACE = 10, PV_RIM = 2;
 
 /** The shell over a still of the tank — the prefs machine picker shows
  * each case as a running aquarium: black backplate behind the glass,
@@ -206,15 +212,33 @@ export function previewMarkup(m: Machine): string {
     // screen bottom (screen rects are ~16:10 but not exactly).
     `<rect x="${m.sx}" y="${m.sy + m.sh - 12 * k}" width="${m.sw}"` +
       ` height="${12 * k}" fill="${PV_GRAVEL}"/>`);
-  // Placeholder swimmers — drawPlaceholder's rects, mirrored to face.
+  // Placeholder swimmers — the same pixel guppy a fresh tank swims
+  // (web/placeholder.ts), drawn the way main.ts's drawPlaceholder
+  // draws it: centred on the fish and mirrored by its facing.
+  const frame = PLACEHOLDER_FRAMES[0]!;
+  const guppy = spriteSvg(frame, PLACEHOLDER_PALETTE);
+  const ox = Math.floor(frame[0]!.length / 2), oy = Math.floor(frame.length / 2);
   const fish = (x: number, y: number, facing: 1 | -1, s = 1): string =>
     `<g transform="translate(${tx(x)} ${ty(y)})` +
-    ` scale(${-facing * k * s} ${k * s})" fill="${PV_FISH}">` +
-    `<rect x="-8" y="-4" width="14" height="8"/>` +
-    `<rect x="6" y="-6" width="6" height="12"/>` +
-    `<rect x="-2" y="-7" width="6" height="3"/>` +
-    `<rect x="-6" y="-2" width="2" height="2" fill="${PV_EYE}"/></g>`;
+    ` scale(${-facing * k * s} ${k * s}) translate(${-ox} ${-oy})">` +
+    `${guppy}</g>`;
   parts.push(fish(84, 78, 1), fish(238, 108, -1), fish(158, 52, 1, 0.7));
+  // The air above the waterline, its top frame and the line itself,
+  // painted over the water like drawAir and drawSurface paint them
+  // over the live tank.
+  parts.push(
+    `<defs><linearGradient id="pvair-${m.id}" x1="0" y1="0" x2="0" y2="1">` +
+      `<stop offset="0" stop-color="${PV_AIR_TOP}"/>` +
+      `<stop offset="1" stop-color="${PV_AIR_BOT}"/>` +
+      `</linearGradient></defs>`,
+    `<rect x="${m.sx}" y="${ty(PV_RIM)}" width="${m.sw}"` +
+      ` height="${(PV_SURFACE - PV_RIM) * k}" fill="url(#pvair-${m.id})"/>`,
+    `<rect x="${m.sx}" y="${m.sy}" width="${m.sw}"` +
+      ` height="${(PV_RIM - 1) * k}" fill="${PV_FRAME}"/>`,
+    `<rect x="${m.sx}" y="${ty(PV_RIM - 1)}" width="${m.sw}" height="${k}"` +
+      ` fill="${PV_FRAME_LIP}"/>`,
+    `<rect x="${m.sx}" y="${ty(PV_SURFACE)}" width="${m.sw}" height="${k}"` +
+      ` fill="${PV_LINE}"/>`);
   const bubbles = [[252, 66], [255, 55], [253, 44]]
     .map(([x, y]) => `<rect x="${tx(x!)}" y="${ty(y!)}"` +
       ` width="${2 * k}" height="${2 * k}"/>`).join("");
