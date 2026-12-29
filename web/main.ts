@@ -18,6 +18,7 @@ import { isPict } from "../core/data/pict.js";
 import { BACKDROP_MIN, isRefusedPicture } from "./drop.js";
 import { decodePackOffThread, PackDecodeCancelled } from "./packworker.js";
 import type { PackDecodeJob } from "./packworker.js";
+import { createDropQueue, reportsUnusableFiles } from "./dropqueue.js";
 import { decorFrame, decorPhase, decorPhaseFrac, keyToZero }
   from "../core/data/decor.js";
 import { decorDepth, drawOrder } from "../core/depth.js";
@@ -3648,30 +3649,59 @@ dropMsg.setAttribute("role", "status");
 dropMsg.hidden = true;
 document.getElementById("screen")!.appendChild(dropMsg);
 let dropMsgTimer: ReturnType<typeof setTimeout> | undefined;
+/** Frames that still have to paint a chip message, so a hush can take
+ *  them back. */
+const dropMsgFrames = new Set<number>();
+const nextFrame = (fn: () => void): void => {
+  const id = requestAnimationFrame(() => { dropMsgFrames.delete(id); fn(); });
+  dropMsgFrames.add(id);
+};
+/** Messages said but not painted yet. */
+let dropMsgPending = 0;
 /** Which edge of the glass the chip speaks from: the floor by default,
  * the top while the floor is what the reader is about to work on. */
 type ChipEdge = "bottom" | "top";
 function dropSay(text: string, edge: ChipEdge = "bottom"): void {
   dropMsg.classList.toggle("top", edge === "top");
-  // A live region only announces a change — an identical repeat (two
-  // bad drops in a row) needs a cleared frame between writes to speak.
-  dropMsg.textContent = "";
-  requestAnimationFrame(() => { dropMsg.textContent = text; });
   dropMsg.hidden = false;
   clearTimeout(dropMsgTimer);
   dropMsgTimer = setTimeout(() => {
     dropMsg.hidden = true;
     dropMsg.textContent = ""; // invisible, so stale text leaves the tree
   }, 4000);
+  // A live region only announces a change — an identical repeat (two
+  // bad drops in a row) needs a cleared frame between writes to speak.
+  const write = () => {
+    dropMsg.textContent = "";
+    nextFrame(() => { dropMsg.textContent = text; dropMsgPending--; });
+  };
+  // A note said a moment ago has not been painted yet — a drop's
+  // verdict, and the next drop's "Reading …" right behind it. Wait
+  // two frames, so that one lands on the glass before this one
+  // replaces it instead of being erased unseen.
+  if (dropMsgPending > 0) nextFrame(() => nextFrame(write));
+  else write();
+  dropMsgPending++;
 }
-/** The pack decode a drop is running right now, so a new drop or an
- *  Empty Tank can cancel it instead of letting it finish into a tank
- *  that no longer wants it (web/packworker.ts). */
+/** Take the chip down without a word: a drop that was abandoned says
+ *  nothing, and neither does the note that said it was being read. */
+function dropHush(): void {
+  for (const id of dropMsgFrames) cancelAnimationFrame(id);
+  dropMsgFrames.clear();
+  dropMsgPending = 0;
+  clearTimeout(dropMsgTimer);
+  dropMsg.hidden = true;
+  dropMsg.textContent = "";
+}
+/** The pack decode a drop is running right now, so Empty Tank can
+ *  cancel it instead of letting it finish into a tank that no longer
+ *  wants it (web/packworker.ts). */
 let dropDecode: PackDecodeJob | null = null;
-/** Drops run one at a time: a second drop waits for the first's decodes
- *  to finish instead of cancelling them and losing the first pack.
- *  Only Empty Tank cancels a decode. */
-let dropChain: Promise<void> = Promise.resolve();
+/** Drops run one at a time, in the order they arrived: a second drop
+ *  waits for the first's reads and decodes instead of cancelling them
+ *  and losing the first pack. Only Empty Tank cancels a decode
+ *  (web/dropqueue.ts). */
+const dropQueue = createDropQueue();
 window.addEventListener("drop", (e) => {
   e.preventDefault();
   // A modal alert or document window owns the page: the scrim stops
@@ -3694,10 +3724,17 @@ window.addEventListener("drop", (e) => {
   // once the drop event finishes dispatching, so reading .files after
   // an await sees nothing.
   const droppedFiles = Array.from(e.dataTransfer?.files ?? []);
-  const run = dropChain.then(async () => {
-    // Empty Tank while the files are read wins over them, as it does
-    // over an install still downloading (downloadAddon).
-    const epoch = tankEpoch;
+  // Empty Tank between the drop and its turn in the queue wins over
+  // it, as it does over an install still downloading (downloadAddon).
+  const epoch = tankEpoch;
+  const run = dropQueue(async () => {
+    if (epoch !== tankEpoch) {
+      console.warn("drop: the tank was emptied before the files were read");
+      return;
+    }
+    // While the files are read and decoded the chip says so; whatever
+    // the drop says next replaces it.
+    dropSay("Reading the dropped files…");
     const files = new Map<string, File>();
     for (const ent of entries) await walkEntry(ent, "", files);
     // Items that expose no filesystem entry (webkitGetAsEntry missing
@@ -3711,6 +3748,7 @@ window.addEventListener("drop", (e) => {
     }
     if (!files.size) {
       console.warn("drop: nothing readable in the drop");
+      dropHush();
       return;
     }
     // Strip a shared top-level folder so manifest.json sits at the root.
@@ -3804,7 +3842,9 @@ window.addEventListener("drop", (e) => {
     // a Mac gravel's fork brings its strip.
     let imported = 0;
     let badPictures = 0;
-    let cancelledDecodes = 0;
+    // Work the tank no longer wants: a decode Empty Tank cancelled, or
+    // a pack the tank was emptied under. Neither is a bad file.
+    let abandoned = 0;
     let packName = "";
     for (const [name, file] of packFiles) {
       let data: Uint8Array;
@@ -3817,18 +3857,12 @@ window.addEventListener("drop", (e) => {
       // sliced on it otherwise — a big pack must not freeze the fish.
       const job = decodePackOffThread(name, data);
       dropDecode = job;
-      // A big pack takes a moment even off-thread; past half a second,
-      // say it is being read.
-      const readTimer = setTimeout(() => {
-        if (dropDecode === job) dropSay(`Reading ${name}…`);
-      }, 500);
       let p;
       try { p = await job.promise; }
       catch (err) {
-        if (err instanceof PackDecodeCancelled) { cancelledDecodes++; continue; }
+        if (err instanceof PackDecodeCancelled) { abandoned++; continue; }
         throw err;
       } finally {
-        clearTimeout(readTimer);
         if (dropDecode === job) dropDecode = null;
       }
       if (!p && isRefusedPicture(data)) {
@@ -3903,6 +3937,7 @@ window.addEventListener("drop", (e) => {
       }
       if (epoch !== tankEpoch) {
         console.warn(`drop: ${name}: the tank was emptied while it was read`);
+        abandoned++;
         continue;
       }
       const section = p.sheets.size ? "fish" : p.section;
@@ -3935,18 +3970,17 @@ window.addEventListener("drop", (e) => {
         `least ${BACKDROP_MIN.w} by ${BACKDROP_MIN.h} pixels.`);
     if (notes.length) dropSay(notes.join(" "));
     // Sounds push a note on either outcome, so nothing said yet means
-    // the drop had nothing usable at all — unless a decode was cancelled
-    // by Empty Tank, which is no bad file, so nothing is said then.
-    else if (!cancelledDecodes)
+    // the drop had nothing usable at all — unless the work was
+    // abandoned (Empty Tank), which is no bad file, so the chip goes
+    // quiet instead.
+    else if (reportsUnusableFiles(notes.length, abandoned))
       dropSay(`Finsical can't use ${flat.size === 1 ? "that file" :
         "those files"} — drop an AquaZone .fsh or .azpack, ` +
         "a picture or a sound file.");
+    else dropHush();
     if (!imported && !recs.length)
       console.warn("drop: no manifest.json, pack file, or 'snd ' found");
   });
-  // One failed drop must not stall the next in the chain; its own
-  // message is shown on `run`.
-  dropChain = run.catch(() => {});
   void run.catch((e) => {
     console.warn("drop failed:", e);
     dropSay("Couldn't finish the drop — the file may be damaged or unsupported.");
