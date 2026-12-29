@@ -68,7 +68,7 @@ import { isLocalPack, LOCAL_PREFIX, localPacks, packDelete, packPut, packGet,
          sndsGet, sndsMerge, sndsRemove } from "./store.js";
 import { azpackLocalUrl, zipFiles, unzipFiles, readUnzipped }
   from "./azpackstore.js";
-import { coverCrop, decorCanvases, gravelKey, imageCanvas,
+import { coverCrop, decorCanvases, gravelKey, gravelStripHeight, imageCanvas,
          isBackdropImage, isGravelImage,
          previewOf, sizedDecorCanvases, soundIcon, swimCanvas }
   from "./render.js";
@@ -2033,16 +2033,11 @@ function fitBackdrop(img: IndexedImage): HTMLCanvasElement {
   c.drawImage(src, sx, sy, sw, sh, 0, 0, out.width, out.height);
   return out;
 }
-/** The gravel bed never covers more than this many pixels of tank —
- * the sim's floor stays at BOTTOM_PAD regardless, and a tall strip
- * painted deeper would put fish visibly under the gravel. */
-const GRAVEL_MAX_H = 20;
 function fitGravel(img: IndexedImage): HTMLCanvasElement {
   const src = imageCanvas(keyToZero(img, gravelKey(img)), false);
   const out = document.createElement("canvas");
   out.width = TANK.width;
-  out.height = Math.min(GRAVEL_MAX_H,
-    Math.max(1, Math.round(src.height * TANK.width / src.width)));
+  out.height = gravelStripHeight(src.width, src.height, TANK.width);
   const c = out.getContext("2d")!;
   c.imageSmoothingEnabled = false; // keep the crunch
   // A capped strip draws its top rows — the gravel's visible surface —
