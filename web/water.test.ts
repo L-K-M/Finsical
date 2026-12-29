@@ -10,7 +10,7 @@ import {
   MURK_BOTTOM, MURK_TOP, paintSmudges, pelletDrift, PINCH_CENTER_SPREAD,
   PINCH_MAX, PINCH_SPREAD, REFRACT_ROWS,
   refractShift, SMUDGE_ALPHA, SMUDGE_SPREAD, smudgePrint, sunFactor,
-  surfaceAlpha, torchRadius, torchShows,
+  surfaceAlpha, drawSurface, torchRadius, torchShows,
 } from "./water.js";
 import { SURFACE_MAX, SURFACE_W } from "./surface.js";
 
@@ -416,5 +416,79 @@ describe("glass smudges", () => {
     // Resets globalAlpha to 1 when it finishes — the file's draw
     // helpers share that convention; it does not restore a prior value.
     expect(ctx.globalAlpha).toBe(1);
+  });
+});
+
+describe("drawSurface line runs", () => {
+  /** Mock ctx recording each fillRect with its alpha and composite. */
+  function recorder() {
+    const rects: { x: number; y: number; w: number; h: number;
+                   a: number; op: string }[] = [];
+    const ctx = {
+      fillStyle: "", globalAlpha: 1, globalCompositeOperation: "",
+      fillRect: (x: number, y: number, w: number, h: number) => {
+        rects.push({ x, y, w, h, a: ctx.globalAlpha,
+                     op: ctx.globalCompositeOperation });
+      },
+    } as unknown as CanvasRenderingContext2D;
+    return { ctx, rects };
+  }
+  /** The line's own rects: source-over, one row tall (the underside
+   * band draws screen-blended below the line). */
+  const lineRects = (rects: ReturnType<typeof recorder>["rects"]) =>
+    rects.filter((r) => r.op === "source-over" && r.h === 1);
+
+  it("paints a flat line as a single run", () => {
+    const { ctx, rects } = recorder();
+    const line = new Int16Array(SURFACE_W).fill(SURFACE);
+    drawSurface(ctx, line, 1, null, false);
+    const runs = lineRects(rects);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.x).toBe(0);
+    expect(runs[0]!.y).toBe(SURFACE);
+    expect(runs[0]!.w).toBe(SURFACE_W);
+    expect(runs[0]!.a).toBeCloseTo(0.3 + 0.25 * 1, 12);
+  });
+
+  it("keeps every column's row and alpha exactly as the formula gives", () => {
+    const { ctx, rects } = recorder();
+    const line = new Int16Array(SURFACE_W).fill(SURFACE);
+    line.fill(SURFACE - 2, 100, 110); // a crest
+    line.fill(SURFACE + 1, 200, 205); // a trough
+    const sun = 0.8, t = 12345;
+    drawSurface(ctx, line, sun, t, false);
+    const gx = SURFACE_W / 2 + (Math.sin(t * 0.011) * 0.6 +
+      Math.sin(t * 0.027 + 1) * 0.4) * SURFACE_W * 0.42;
+    const coverage = new Map<number, number>();
+    for (const r of lineRects(rects))
+      for (let x = r.x; x < r.x + r.w; x++) {
+        // A run may only span columns that share its row.
+        expect(r.y).toBe(line[x]!);
+        coverage.set(x, r.a);
+      }
+    expect(coverage.size).toBe(SURFACE_W);
+    for (let x = 0; x < SURFACE_W; x++) {
+      const slope = Math.abs(line[Math.min(SURFACE_W - 1, x + 1)]! -
+                             line[Math.max(0, x - 1)]!);
+      const expected = Math.min(1, surfaceAlpha(x, gx, sun, false) +
+                                    slope * 0.18 * sun);
+      expect(coverage.get(x)).toBeCloseTo(expected, 12);
+    }
+  });
+
+  it("uses a handful of rects on calm water with the glint travelling", () => {
+    const { ctx, rects } = recorder();
+    const line = new Int16Array(SURFACE_W).fill(SURFACE);
+    drawSurface(ctx, line, 1, 999, false);
+    const runs = lineRects(rects);
+    expect(runs.length).toBeGreaterThan(0);
+    expect(runs.length).toBeLessThan(20); // not one per column
+    // The runs still cover the whole line, left to right, no gaps.
+    let x = 0;
+    for (const r of runs) {
+      expect(r.x).toBe(x);
+      x += r.w;
+    }
+    expect(x).toBe(SURFACE_W);
   });
 });

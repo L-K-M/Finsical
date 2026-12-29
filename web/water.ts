@@ -747,13 +747,29 @@ export function drawSurface(ctx: CanvasRenderingContext2D,
   ctx.globalCompositeOperation = "source-over";
 
   ctx.fillStyle = highlight ? "#ffffff" : "#e8f6ff";
-  for (let x = 0; x < W; x++) {
-    const y = line[x]!;
+  // One fillRect per run of columns that share their row and their
+  // alpha, instead of one per column: the drawn line is whole pixels,
+  // so calm water is flat and most columns share both, and a run
+  // paints exactly the pixels its columns painted (integer rect, one
+  // alpha). The glint and the wave crests still get their own columns.
+  const alphaAt = (x: number): number => {
     const slope = Math.abs(line[Math.min(W - 1, x + 1)]! -
                            line[Math.max(0, x - 1)]!);
-    ctx.globalAlpha = Math.min(1, surfaceAlpha(x, gx, sun, highlight) +
-                                  slope * 0.18 * sun);
-    ctx.fillRect(x, y, 1, 1);
+    return Math.min(1, surfaceAlpha(x, gx, sun, highlight) +
+                        slope * 0.18 * sun);
+  };
+  let runX = 0;
+  let runY = line[0]!;
+  let runA = alphaAt(0);
+  for (let x = 1; x <= W; x++) {
+    // -1 sentinels flush the last run: rows sit at SURFACE +/- 3 and
+    // alphas are positive, so neither can equal -1.
+    const y = x < W ? line[x]! : -1;
+    const a = x < W ? alphaAt(x) : -1;
+    if (y === runY && a === runA) continue;
+    ctx.globalAlpha = runA;
+    ctx.fillRect(runX, runY, x - runX, 1);
+    runX = x; runY = y; runA = a;
   }
   ctx.globalAlpha = 1;
 }
