@@ -93,10 +93,12 @@ export function claimTank(onLost: () => void,
   }): TankClaim {
   const id = `t${Date.now().toString(36)}${Math.random().toString(36)
     .slice(2)}`;
+  const spectator = (): TankClaim =>
+    ({ owned: false,
+       ownerGone: () =>
+         !leaseAlive(readLease(storage.get()), Date.now()) });
   if (!tryClaim(storage, id, Date.now()))
-    return { owned: false,
-             ownerGone: () =>
-               !leaseAlive(readLease(storage.get()), Date.now()) };
+    return spectator();
   // Null read-back = unwritable store (private mode): nothing to
   // coordinate with, hold the claim without a heartbeat. A different
   // id = a rival's claim landed between our write and this read —
@@ -105,9 +107,7 @@ export function claimTank(onLost: () => void,
   if (back === null) return { owned: true, ownerGone: () => false };
   if (back.id !== id) {
     if (leaseAlive(back, Date.now()))
-      return { owned: false,
-               ownerGone: () =>
-                 !leaseAlive(readLease(storage.get()), Date.now()) };
+      return spectator();
     storage.set(JSON.stringify({ id, at: Date.now() }));
     // Verify the retake like the initial claim: a live rival that
     // overwrote it wins, or two stale-claim observers would both
@@ -115,9 +115,14 @@ export function claimTank(onLost: () => void,
     const retaken = readLease(storage.get());
     if (retaken !== null && retaken.id !== id &&
         leaseAlive(retaken, Date.now()))
-      return { owned: false,
-               ownerGone: () =>
-                 !leaseAlive(readLease(storage.get()), Date.now()) };
+      return spectator();
+    // The read-back still doesn't name us and no live rival does:
+    // our writes aren't landing (a readable but unwritable store
+    // still holding a stale lease). Degrade like the null read-back
+    // above — owned without a heartbeat — rather than arm a beat
+    // that fails at once and reloads the tab in a loop.
+    if (retaken === null || retaken.id !== id)
+      return { owned: true, ownerGone: () => false };
   }
   const beat = setInterval(() => {
     if (beatLease(storage, id, Date.now())) return;
