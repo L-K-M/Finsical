@@ -251,7 +251,7 @@ describe("deriveStats", () => {
   it("fish/water split: when only water has problems, water gets both slots", () => {
     const s = deriveStats({ ...base,
       fish: [{ species: "Guppy", hunger: 0.3, state: "drift" }],
-      aquarium: { chlorine: 0.5, ammonia: 3 },
+      aquarium: { chlorine: 0.5, ammonia: 7 },
     });
     expect(s.advice).toHaveLength(2);
     expect(s.advice[0]).toMatch(/[Cc]hlorine/);
@@ -704,9 +704,10 @@ describe("deriveStats", () => {
     });
     const hint = s.advice.join(" ");
     // Green Remedy (0.05) is safe, Methylene Blue (4.5) costs oxygen.
+    // #595's safe-only rule: the costly cure is not named when a safe
+    // one exists (curesFor still orders by the computed O2 cost).
     expect(hint).toMatch(/Green Remedy/);
-    expect(hint).toMatch(/Methylene Blue/);
-    expect(hint).toMatch(/uses up oxygen|oxygen/i);
+    expect(hint).not.toMatch(/Methylene Blue/);
   });
 });
 
@@ -878,7 +879,7 @@ describe("care from the life model", () => {
   it("warns about chlorine, ammonia, nitrate and a clogged filter", () => {
     const hint = (a: object): string =>
       deriveStats({ ...base, aquarium: { ...water, ...a } }).advice[0]!;
-    expect(hint({ chlorine: 1.1 })).toMatch(/chlorine/);
+    expect(hint({ chlorine: 1.1 })).toMatch(/[Cc]hlorine/);
     // Ammonia fires at pct>=25 of the way from idealMax=2 to liveMax=20:
     // x >= 2 + 0.25*18 = 6.5. (Was: fixed >1, inside the ideal band.)
     expect(hint({ ammonia: 7 })).toMatch(/Ammonia/);

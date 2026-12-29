@@ -215,15 +215,13 @@ export function curesFor(disease: number): string[] {
  *  name them, with the oxygen warning. */
 function formatCures(cures: string[]): string {
   if (cures.length === 0) return "no known cure";
+  // #595's rule (stacked on #562, which named the costly cure in a
+  // parenthetical): when a cheap cure exists, name only the cheap ones —
+  // naming Methylene Blue next to Green Remedy made obedient owners dose
+  // it and lose fish to the remedy's oxygen cost.
   const safe = cures.filter((c) => medicineO2Cost(c) < 1);
-  const costly = cures.filter((c) => medicineO2Cost(c) >= 1);
-  if (costly.length === 0) return cures.join(" or ");
-  const safeText = safe.length > 0 ? safe.join(" or ") : null;
-  const costlyText = costly.join(" or ");
-  if (safeText)
-    return `${safeText} (${costlyText} also works but uses up oxygen — ` +
-      "keep the filter running)";
-  return `${costlyText} — uses up oxygen; keep the filter running`;
+  if (safe.length > 0) return safe.join(" or ");
+  return `${cures.join(" or ")} — uses up oxygen; keep the filter running`;
 }
 
 export function deriveStats(s: StatsInput): TankStats {
