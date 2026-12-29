@@ -579,8 +579,11 @@ function collectEvents(): void {
     pendingNotices.push(text);
     // The diary keeps what the notices only pass by: a fish falling
     // ill, getting better or dying, named as its keeper knows it and
-    // with its cause. A death is noted here rather than from the
-    // swimmer's "dead" transition, so the cause is at hand.
+    // with its cause — written here, in the same frame as the event and
+    // before this call's saveTank, so a pagehide save right after a
+    // long catch-up still persists the diary line (#608). A death is
+    // noted here rather than from the swimmer's "dead" transition, so
+    // the cause is at hand.
     recordMilestone(text, e.fish);
   }
   // The feeder trips on the aquarium's own clock, so it agrees with hunger
@@ -5479,6 +5482,10 @@ function tickSim(): void {
     else if (e.type === "dead") {
       audio.dead();
       rosterChanged = true; // the roster shrank — don't resurrect it on reload
+      // The diary line was already written by collectEvents, which saw
+      // the life model's "died" in the same frame — recording here too
+      // would double it.
+
     } else if (e.type === "birth") {
       bindExtents(e.fish);
       splashAt(e.fish.x, e.fish.y, PUSH.newFish);
