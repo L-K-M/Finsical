@@ -34,4 +34,18 @@ public class RestartLimiterTest {
         // 60 s after the first loss it still counts: four in the window.
         assertFalse(limiter.allowRestart(RestartLimiter.WINDOW_MS));
     }
+    @Test
+    public void resetClearsTheWindowSoTryAgainGetsFreshAttempts() {
+        RestartLimiter limiter = new RestartLimiter();
+        for (long t = 0; t < 3; t++) {
+            assertTrue(limiter.allowRestart(t * 1000));
+        }
+        assertFalse(limiter.allowRestart(4_000)); // cap hit: crash page shown
+        limiter.reset(); // the crash page's Try Again
+        assertTrue(limiter.allowRestart(5_000));
+        assertTrue(limiter.allowRestart(6_000));
+        assertTrue(limiter.allowRestart(7_000));
+        assertFalse(limiter.allowRestart(8_000));
+    }
+
 }
