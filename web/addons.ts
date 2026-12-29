@@ -2,7 +2,9 @@ import { answerBook } from "./answers.js";
 import { openBus, TANK_QUIET_MS } from "./bus.js";
 import { qualifySoundNames } from "../core/data/snd.js";
 import { showAlert } from "./alert.js";
-import { BACKDROP_MIN, sortClientDrop } from "./drop.js";
+import { BACKDROP_MIN, hfsUnreadableNote, sortClientDrop, unpackHfsImage }
+  from "./drop.js";
+import { isHfsImageHead } from "../core/data/hfs.js";
 import { mountImportPanel } from "./import.js";
 import { previewOf } from "./render.js";
 import { LOCAL_PREFIX, packPut, sndsMerge } from "./store.js";
@@ -75,7 +77,26 @@ window.addEventListener("drop", (e) => {
   e.preventDefault();
   void (async () => {
     const files: { name: string; data: Uint8Array }[] = [];
+    const imageNotes: string[] = [];
     for (const file of Array.from(e.dataTransfer?.files ?? [])) {
+      // A disc image with an HFS partition is unpacked through
+      // Blob.slice — the image itself is too big for the cap below,
+      // and it never loads whole: only the files the decoders can
+      // draw come out, keyed under the image's name.
+      const sniff = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
+      if (isHfsImageHead(sniff)) {
+        const r = await unpackHfsImage(file);
+        if (r) {
+          for (const f of r.files)
+            files.push({ name: `${file.name}/${f.name}`, data: f.data });
+          if (r.unreadable.length)
+            imageNotes.push(hfsUnreadableNote(file.name, r.unreadable));
+          console.info(`drop: ${file.name}: HFS volume “${r.volume}” — ` +
+            `${r.files.length} files taken, ${r.unreadable.length} not ` +
+            `readable, ${r.bytesRead} bytes read`);
+          continue;
+        }
+      }
       if (file.size > 32 * 1024 * 1024) { // same cap as the tank
         console.warn("drop skip (too large):", file.name);
         continue;
@@ -139,6 +160,8 @@ window.addEventListener("drop", (e) => {
       notes.push(`Couldn't save ${unsaved > 1 ? "those pictures"
         : "the dropped picture"}. If storage is full, remove some add-ons ` +
         "to make room.");
+    // What a dropped disc image held but Finsical can't read yet.
+    if (imageNotes.length) notes.push(imageNotes.join(" "));
     if (notes.length)
       showNote(notes.join(" "), failed.length || unheard.length || refused ||
         unsaved ? "caution" : "note");

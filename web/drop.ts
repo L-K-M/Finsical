@@ -1,10 +1,11 @@
 /**
  * Drag-dropped raw pack containers (.fsh/.grv/.plt/.acc/.azn/.REZ),
  * 256-color BMP backdrops and Mac pictures: PICT files and resource
- * forks that carry pictures. The drop handlers in web/main.ts and
- * web/addons.ts decode each file they were handed here, one at a time;
- * this module owns the "is this file a pack, and what does it contain"
- * half so it stays testable in node.
+ * forks that carry pictures — and HFS disc images, whose Mac items are
+ * read through Blob.slice (unpackHfsImage). The drop handlers in
+ * web/main.ts and web/addons.ts decode each file they were handed
+ * here, one at a time; this module owns the "is this file a pack, and
+ * what does it contain" half so it stays testable in node.
  */
 import { decodeBmp, isBmp } from "../core/data/bmp.js";
 import { fshToSheets, isPack, packImages } from "../core/data/fsh.js";
@@ -13,6 +14,8 @@ import { hasMacPictures, isPictFile, macPictures }
 import { fileSoundRecords } from "../core/data/snd.js";
 import { isPict } from "../core/data/pict.js";
 import { openFork } from "../core/data/resfork.js";
+import { isHfsImageHead, openHfs } from "../core/data/hfs.js";
+import type { ByteSource, HfsEntry } from "../core/data/hfs.js";
 import { TANK_SIZE } from "../core/tuning.js";
 import { isGravelImage } from "./render.js";
 import { packSpeciesCare } from "../core/data/species.js";
@@ -170,4 +173,134 @@ export function sortClientDrop(files: { name: string; data: Uint8Array }[]):
   // replaces the others, as on the tank.
   const byName = new Map(pictures.map((p) => [p.name, p]));
   return { sounds, pictures: [...byName.values()], refused };
+}
+
+/** What a dropped HFS disc image gave up. */
+export interface HfsDrop {
+  /** Volume name from the image's master directory block. */
+  volume: string;
+  /** Extracted files — path inside the image to the fork bytes the
+   *  present decoders can draw (backdrops and gravels first) — ready
+   *  for sortClientDrop or a File. */
+  files: { name: string; data: Uint8Array }[];
+  /** Paths in the image that are there but not yet readable. */
+  unreadable: string[];
+  /** Deleted records seen: listed by the reader, never readable. */
+  deleted: number;
+  /** Bytes pulled from the image through Blob.slice — the measure of
+   *  "the 541 MB never loaded at once". */
+  bytesRead: number;
+  /** True when the caps below stopped the extraction early. */
+  truncated: boolean;
+}
+
+// Same per-file cap as a direct drop (32 MB); a whole image's readable
+// files are bounded too, so a huge CD isn't unpacked into memory.
+const HFS_FORK_CAP = 32 * 1024 * 1024;
+const HFS_FILES_MAX = 512;
+const HFS_TOTAL_CAP = 160 * 1024 * 1024;
+
+// Extensions the decoders draw, in the order an image is unpacked:
+// backdrops and gravels first, fish and tank files after, sounds last.
+// Extensionless Mac files rank last — the content sniff decides.
+const HFS_RANK: Record<string, number> = {
+  pct: 0, pict: 0, bmp: 0,
+  grv: 1,
+  fsh: 2, rez: 2,
+  plt: 3, acc: 3, azn: 3,
+  snd: 4, wav: 4, mp3: 4, aiff: 4, aif: 4, hqx: 4, bin: 4,
+};
+
+function hfsRank(name: string): number {
+  const ext = (/\.([^./]+)$/.exec(name)?.[1] ?? "").toLowerCase();
+  return HFS_RANK[ext] ?? 5;
+}
+
+/** Full path of an entry inside the image, from its parent chain. */
+function hfsPaths(entries: HfsEntry[]): Map<HfsEntry, string> {
+  const byCnid = new Map(entries.filter((e) => e.cnid !== 0)
+    .map((e) => [e.cnid, e] as const));
+  const paths = new Map<HfsEntry, string>();
+  for (const e of entries) {
+    const parts: string[] = [];
+    const seen = new Set<number>();
+    let cur: HfsEntry | undefined = e;
+    while (cur && cur.parent !== 2 && !seen.has(cur.cnid)) {
+      seen.add(cur.cnid);
+      parts.unshift(cur.name);
+      cur = byCnid.get(cur.parent);
+    }
+    if (cur) parts.unshift(cur.name); // the top folder under the root
+    paths.set(e, parts.join("/") || e.name);
+  }
+  return paths;
+}
+
+/** Whether a fork's bytes are something the drop pipeline takes: a
+ *  pack, a picture (BMP, PICT or a fork carrying them) or sounds. */
+function hfsClaimed(name: string, d: Uint8Array): boolean {
+  if (isPack(d) || isBmp(d) || isPictFile(d) || hasMacPictures(d))
+    return true;
+  try { return fileSoundRecords(name, d).length > 0; }
+  catch { return false; }
+}
+
+/** The note the Import Add-ons window shows for what an image holds
+ *  but Finsical can't read yet. */
+export function hfsUnreadableNote(imageName: string,
+                                  unreadable: string[]): string {
+  const n = unreadable.length;
+  const shown = unreadable.slice(0, 5).map((p) => `“${p}”`).join(", ");
+  return `${n} file${n === 1 ? " is" : "s are"} in ${imageName} but ` +
+    `not readable yet${n > 1 ? ` (${shown}${n > 5 ? ", …" : ""})` : ""}.`;
+}
+
+/** Sniff and open a dropped disc image and take over what the present
+ *  decoders can draw from its HFS side — through Blob.slice, so the
+ *  image never loads whole. Null when the source is no HFS image or
+ *  won't open. Never throws on damaged content. */
+export async function unpackHfsImage(src: ByteSource):
+    Promise<HfsDrop | null> {
+  try {
+    const head = new Uint8Array(await src.slice(0, 65536).arrayBuffer());
+    if (!isHfsImageHead(head)) return null;
+    const vol = await openHfs(src);
+    if (!vol) return null;
+    const entries = await vol.list();
+    const paths = hfsPaths(entries);
+    const files: { name: string; data: Uint8Array }[] = [];
+    const unreadable: string[] = [];
+    let deleted = 0, total = 0, truncated = false;
+    const ranked = entries.filter((e) => !e.isDir)
+      .sort((a, b) =>
+        hfsRank(paths.get(a) ?? a.name) - hfsRank(paths.get(b) ?? b.name));
+    for (const e of ranked) {
+      const path = paths.get(e) ?? e.name;
+      if (e.deleted) { deleted++; continue; }
+      if (files.length >= HFS_FILES_MAX || total >= HFS_TOTAL_CAP) {
+        unreadable.push(path);
+        truncated = true;
+        continue;
+      }
+      let taken = false;
+      for (const fork of ["data", "resource"] as const) {
+        const size = fork === "data" ? e.dataSize : e.rsrcSize;
+        if (!size || size > HFS_FORK_CAP) continue;
+        const bytes = await vol.readFork(e, fork, HFS_FORK_CAP)
+          .catch(() => null);
+        if (bytes && hfsClaimed(path, bytes)) {
+          files.push({ name: path, data: bytes });
+          total += bytes.length;
+          taken = true;
+          break;
+        }
+      }
+      if (!taken) unreadable.push(path);
+    }
+    return { volume: vol.name, files, unreadable, deleted,
+             bytesRead: vol.bytesRead, truncated };
+  } catch (e) {
+    console.warn("drop: HFS image won't unpack:", e);
+    return null;
+  }
 }
