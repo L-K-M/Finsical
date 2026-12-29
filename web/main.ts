@@ -2156,7 +2156,7 @@ function aquariumState(): Record<string, unknown> {
   return {
     litres: L, temp: w.temp, pH: w.pH, gH: w.gH,
     o2: w.o2 / L, co2: w.co2 / L, nitrate: w.nitrate / L,
-    ammonia: w.ammonia / L, chlorine: w.chlorine / L,
+    ammonia: w.ammonia / L, chlorine: w.chlorine / L, organics: a.organics(),
     oxygenSat: 1 - a.oxygenDeficit(),
     heaterTarget: a.heater.target, heaterMin: a.heater.min,
     heaterMax: a.heater.max, filterDirt: a.filter.dirt,

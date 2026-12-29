@@ -173,6 +173,9 @@ function waterRows(w: WaterStats): void {
   row("Nitrate", text(mg(w.nitrate)));
   row("Ammonia", text(mg(w.ammonia)));
   row("Chlorine", text(mg(w.chlorine)));
+  // What clouds the water when food goes uneaten — the organics half of
+  // the water-quality reading.
+  row("Dissolved food", text(mg(w.organics)));
   row("Filter dirt", meter(w.filterDirt / 100,
                            `${Math.round(w.filterDirt)}%`, ""));
   row("Medicine", text(w.doses.length

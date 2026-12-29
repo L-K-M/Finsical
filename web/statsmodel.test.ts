@@ -302,9 +302,11 @@ describe("care from the life model", () => {
                   filterDirt: 10, speed: 1, days: 3 };
 
   it("reads the water, checking every number", () => {
-    const w = deriveWater({ ...water, pH: NaN, doses: [{ id: 1100, ml: 30.4 },
-                                                       { id: 1 }] })!;
+    const w = deriveWater({ ...water, pH: NaN, organics: 1.234,
+                            doses: [{ id: 1100, ml: 30.4 }, { id: 1 }] })!;
     expect(w.pH).toBe(7);
+    expect(w.organics).toBe(1.234);
+    expect(deriveWater({ ...water, organics: NaN })!.organics).toBe(0);
     expect(w.doses).toEqual([{ name: "Green Remedy", ml: 30 }]);
     expect(deriveWater(undefined)).toBeNull();
   });
