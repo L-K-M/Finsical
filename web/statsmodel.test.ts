@@ -435,6 +435,80 @@ describe("deriveStats", () => {
       expect(deriveStats({ ...base, light: 0.3, lighting }).lightLabel)
         .toBe("Night");
   });
+
+  // ---- Dissolving-medicine hint (third stretch) ----
+
+  it("dissolving curing medicine: says it is working, gives time, says wait", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }],
+      aquarium: { doses: [{ id: 1100, ml: 150 }] }, // Green Remedy, cures disease 0
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Green Remedy/);
+    expect(hint).toMatch(/working|in the water/i);
+    expect(hint).toMatch(/wait/i);
+    expect(hint).toMatch(/hour|min/i);
+    // Must NOT say "treat the tank with" — that would invite a second dose.
+    expect(hint).not.toMatch(/treat the tank with/i);
+  });
+
+  it("dissolving wrong medicine: names the right one, says wait for the wrong one to finish", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }], // White Spot
+      aquarium: { doses: [{ id: 2500, ml: 120 }] }, // Rust Remedy, cures 5,6 only
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Rust Remedy/);
+    expect(hint).toMatch(/doesn.t treat|does not treat|won.t treat/i);
+    expect(hint).toMatch(/Green Remedy|Methylene Blue/);
+    expect(hint).toMatch(/wait/i);
+    expect(hint).not.toMatch(/treat the tank with Rust Remedy/i);
+  });
+
+  it("water treatment dissolving does not change the sick hint", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }],
+      aquarium: { doses: [{ id: 1000, ml: 50 }] }, // Chlorine Remover, kind 2
+    });
+    const hint = s.advice.join(" ");
+    // Still says to treat — water treatments don't act on fish.
+    expect(hint).toMatch(/treat/i);
+  });
+
+  it("dissolution time: 300ml at 1.2ml/min is about 4 hours", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }],
+      aquarium: { doses: [{ id: 1100, ml: 300 }] },
+    });
+    const hint = s.advice.join(" ");
+    // 300 / 1.2 = 250 min = 4.2h → "about 4 hours"
+    expect(hint).toMatch(/4\s*hour|250\s*min|4h/i);
+  });
+
+  it("dissolving medicine covering all diseases: says it covers them all", () => {
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 }, // White Spot
+        { species: "Tetra", hunger: 0.3, sick: 1 }, // Tailrot
+      ],
+      aquarium: { doses: [{ id: 1100, ml: 200 }] }, // Green Remedy cures 0-4
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Green Remedy/);
+    expect(hint).toMatch(/working|in the water/i);
+    expect(hint).toMatch(/wait/i);
+    expect(hint).not.toMatch(/treat the tank with/i);
+  });
+
+  it("no medicine dissolving: keeps the treat-with hint", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }],
+      aquarium: { doses: [] },
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/treat/i);
+    expect(hint).toMatch(/Green Remedy|Methylene Blue/);
+  });
 });
 
 describe("labels", () => {
@@ -551,7 +625,8 @@ describe("care from the life model", () => {
     const w = deriveWater({ ...water, pH: NaN, doses: [{ id: 1100, ml: 30.4 },
                                                        { id: 1 }] })!;
     expect(w.pH).toBe(7);
-    expect(w.doses).toEqual([{ name: "Green Remedy", ml: 30 }]);
+    expect(w.doses).toEqual([{ name: "Green Remedy", ml: 30, kind: 1,
+      cures: 0b11111, minutesLeft: 25 }]);
     expect(deriveWater(undefined)).toBeNull();
   });
 
