@@ -734,3 +734,19 @@ body.zen .nametag, body.zen #audio-hint {
 #pfstrip::-webkit-scrollbar-button:vertical:increment {
   background: var(--osm-sprite-scroll-down) 0 0 / 16px 16px no-repeat;
 }
+
+/* Strip scrollbar fix: no horizontal scrolling anywhere, and the
+   button column fits beside the strip's own 16 px bar. */
+#pfstrip { overflow-x: hidden; }
+/* The pane-button wrapper fills the strip's content width (80 px,
+   or 64 px when the strip's own bar is present) and centers its
+   contents: the 54 px button keeps its designed size and lands on
+   the designed axis (13 px margins when no bar is present), clear
+   of the bar when there is one. */
+.pfpanebtn { width: 100%; margin: 0 0 18px; text-align: center; }
+/* Captions get the full content width and clip inside it (ellipsis,
+   as the machine list does) so large text never spills sideways
+   into the strip. */
+.pfpanebtn .osm-bevel-caption {
+  width: 100%; overflow: hidden; text-overflow: ellipsis;
+}
