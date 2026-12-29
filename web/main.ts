@@ -3668,6 +3668,10 @@ function dropSay(text: string, edge: ChipEdge = "bottom"): void {
  *  Empty Tank can cancel it instead of letting it finish into a tank
  *  that no longer wants it (web/packworker.ts). */
 let dropDecode: PackDecodeJob | null = null;
+/** Drops run one at a time: a second drop waits for the first's decodes
+ *  to finish instead of cancelling them and losing the first pack.
+ *  Only Empty Tank cancels a decode. */
+let dropChain: Promise<void> = Promise.resolve();
 window.addEventListener("drop", (e) => {
   e.preventDefault();
   // A modal alert or document window owns the page: the scrim stops
@@ -3676,8 +3680,6 @@ window.addEventListener("drop", (e) => {
   // nothing to write to — dropped bytes would land in the owner's
   // origin with no save here to record them.
   if (!dropAllowed()) return;
-  // A second drop supersedes the first's decode still in flight.
-  dropDecode?.cancel();
   // A drop is a gesture — wake audio now so the install feedback can
   // still answer it once the (async) decode finishes.
   audio.unlock();
@@ -3692,7 +3694,7 @@ window.addEventListener("drop", (e) => {
   // once the drop event finishes dispatching, so reading .files after
   // an await sees nothing.
   const droppedFiles = Array.from(e.dataTransfer?.files ?? []);
-  void (async () => {
+  const run = dropChain.then(async () => {
     // Empty Tank while the files are read wins over them, as it does
     // over an install still downloading (downloadAddon).
     const epoch = tankEpoch;
@@ -3802,6 +3804,7 @@ window.addEventListener("drop", (e) => {
     // a Mac gravel's fork brings its strip.
     let imported = 0;
     let badPictures = 0;
+    let cancelledDecodes = 0;
     let packName = "";
     for (const [name, file] of packFiles) {
       let data: Uint8Array;
@@ -3814,12 +3817,20 @@ window.addEventListener("drop", (e) => {
       // sliced on it otherwise — a big pack must not freeze the fish.
       const job = decodePackOffThread(name, data);
       dropDecode = job;
+      // A big pack takes a moment even off-thread; past half a second,
+      // say it is being read.
+      const readTimer = setTimeout(() => {
+        if (dropDecode === job) dropSay(`Reading ${name}…`);
+      }, 500);
       let p;
       try { p = await job.promise; }
       catch (err) {
-        if (err instanceof PackDecodeCancelled) continue;
+        if (err instanceof PackDecodeCancelled) { cancelledDecodes++; continue; }
         throw err;
-      } finally { if (dropDecode === job) dropDecode = null; }
+      } finally {
+        clearTimeout(readTimer);
+        if (dropDecode === job) dropDecode = null;
+      }
       if (!p && isRefusedPicture(data)) {
         console.warn(`drop: ${name}: not a picture the tank can use ` +
           `(a PICT or 256-color BMP of at least ` +
@@ -3924,14 +3935,19 @@ window.addEventListener("drop", (e) => {
         `least ${BACKDROP_MIN.w} by ${BACKDROP_MIN.h} pixels.`);
     if (notes.length) dropSay(notes.join(" "));
     // Sounds push a note on either outcome, so nothing said yet means
-    // the drop had nothing usable at all.
-    else
+    // the drop had nothing usable at all — unless a decode was cancelled
+    // by Empty Tank, which is no bad file, so nothing is said then.
+    else if (!cancelledDecodes)
       dropSay(`Finsical can't use ${flat.size === 1 ? "that file" :
         "those files"} — drop an AquaZone .fsh or .azpack, ` +
         "a picture or a sound file.");
     if (!imported && !recs.length)
       console.warn("drop: no manifest.json, pack file, or 'snd ' found");
-  })().catch((e) => {
+  });
+  // One failed drop must not stall the next in the chain; its own
+  // message is shown on `run`.
+  dropChain = run.catch(() => {});
+  void run.catch((e) => {
     console.warn("drop failed:", e);
     dropSay("Couldn't finish the drop — the file may be damaged or unsupported.");
   });

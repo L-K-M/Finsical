@@ -39,7 +39,16 @@ export type WorkerFactory = (url: string) => WorkerLike;
 /** How long a fresh worker gets to answer the handshake ping before the
  *  shell is declared worker-less. */
 const HANDSHAKE_MS = 2000;
-// Overridable per call so a test doesn't wait out the real timeout.
+
+/** The watchdog around a worker decode, in proportion to the pack:
+ *  at least 15 s, 5 s more per MB, capped at 2 min. A worker that
+ *  answered the handshake and then went silent must not leave the drop
+ *  pending for good — past this long it is terminated and the decode
+ *  continues on the sliced path. */
+export function watchdogFor(bytes: number): number {
+  return Math.min(120_000,
+                  Math.max(15_000, Math.ceil(bytes / (1 << 20)) * 5_000));
+}
 
 /** Remembered per shell, so file:// or a custom-scheme shell asks once.
  *  Only the default factory reads and writes this — an injected test
@@ -60,6 +69,8 @@ export interface DecodeOptions {
   slice?: SliceOptions;
   /** Test seam for the handshake timeout. */
   handshakeMs?: number;
+  /** Test seam for the decode watchdog. */
+  watchdogMs?: number;
 }
 
 interface WorkerResult {
@@ -153,13 +164,35 @@ export function decodePackOffThread(name: string, data: Uint8Array,
         if (await handshake(w, opts.handshakeMs ?? HANDSHAKE_MS, registerCancel)) {
           if (!injected) workerSupport = "yes";
           via = "worker";
-          const res = await decodeInWorker(w, name, data, registerCancel);
-          if (res.cancelled) throw new PackDecodeCancelled();
-          if (!res.ok) throw new Error(res.error);
-          return res.pack ? rehydratePack(res.pack) : null;
+          // Watchdog in proportion to the pack's size: a worker that
+          // answered the handshake and then never reports is terminated
+          // and the decode continues sliced, not pending forever.
+          const wdMs = opts.watchdogMs ?? watchdogFor(data.byteLength);
+          let wd: ReturnType<typeof setTimeout> | null = null;
+          let silent = false;
+          const res = await Promise.race([
+            decodeInWorker(w, name, data, registerCancel),
+            new Promise<WorkerResult>((resolve) => {
+              wd = setTimeout(() => {
+                silent = true;
+                try { w?.terminate(); } catch { /* already gone */ }
+                resolve({ cancelled: false, ok: false, pack: null,
+                          error: "worker went silent" });
+              }, wdMs);
+            }),
+          ]);
+          if (wd) clearTimeout(wd);
+          if (!silent) {
+            if (res.cancelled) throw new PackDecodeCancelled();
+            if (!res.ok) throw new Error(res.error);
+            return res.pack ? rehydratePack(res.pack) : null;
+          }
+          // silent: fall through to the sliced path below; the shell
+          // still runs workers, so workerSupport stays "yes".
+        } else {
+          if (cancelled) throw new PackDecodeCancelled();
+          if (!injected) workerSupport = "no";
         }
-        if (cancelled) throw new PackDecodeCancelled();
-        if (!injected) workerSupport = "no";
       } catch (e) {
         if (e instanceof PackDecodeCancelled) throw e;
         if (!injected) workerSupport = "no";

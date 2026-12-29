@@ -5,10 +5,12 @@ import { buildRsrc, wrapAppledouble, wrapBinhex, wrapMacbinary }
   from "../core/data/resfork.fixture.js";
 import { buildBmp8, buildChunkPack, cat, PAL, u16le, u32le }
   from "../core/data/fsh.fixture.js";
-import { decodeDroppedPack, decodeDroppedPackSliced, packTransferBuffers,
-         rehydratePack } from "./packdecode.js";
+import { decodeDroppedPack, decodeDroppedPackSliced, defaultSliceYield,
+         packTransferBuffers, rehydratePack, sliceYieldTransport }
+  from "./packdecode.js";
 import type { DroppedPack } from "./packdecode.js";
-import { decodePackOffThread, PackDecodeCancelled } from "./packworker.js";
+import { decodePackOffThread, PackDecodeCancelled,
+         watchdogFor } from "./packworker.js";
 import type { WorkerLike } from "./packworker.js";
 
 /** FNV-1a over the bytes, hex — a digest without node types, so this
@@ -329,5 +331,53 @@ describe("decodePackOffThread", () => {
     job.cancel();
     await expect(job.promise).rejects.toBeInstanceOf(PackDecodeCancelled);
     expect(fake.terminated).toBe(true);
+  });
+
+  it("a worker that answers the ping then goes silent is watchdogged and falls back to sliced", async () => {
+    // G2: the decode has no timeout today, so this hangs forever; with
+    // the watchdog it must terminate the worker and answer on the
+    // sliced path with the same bytes.
+    const fake = fakeWorker((msg: { kind: string }) =>
+      msg.kind === "ping" ? { kind: "pong" } : undefined);
+    const job = decodePackOffThread("Guppy.fsh", packB, {
+      workerFactory: () => fake, watchdogMs: 30,
+    });
+    const p = await job.promise;
+    expect(job.via()).toBe("sliced");
+    expect(fake.terminated).toBe(true);
+    expect(packHash(p)).toBe(packHash(decodeDroppedPack("Guppy.fsh", packB)));
+  });
+
+  it("watchdogFor is proportional to the pack: at least 15 s, 5 s per MB, capped at 2 min", () => {
+    expect(watchdogFor(1)).toBe(15_000);
+    expect(watchdogFor(1 << 20)).toBe(15_000);
+    expect(watchdogFor(4 * 1024 * 1024)).toBe(20_000);
+    expect(watchdogFor(4.2 * 1024 * 1024)).toBe(25_000);
+    expect(watchdogFor(23 * 1024 * 1024)).toBe(115_000);
+    expect(watchdogFor(100 * 1024 * 1024)).toBe(120_000); // capped
+  });
+});
+
+describe("slice yield (G3)", () => {
+  it("yields through a MessageChannel macrotask, not a clamped setTimeout", async () => {
+    // setTimeout(0) is clamped to ~4 ms once nested in Chrome, which
+    // made the sliced path ~15x slower than the worker (4.6 s vs 0.3 s
+    // on the heavy pack). A MessageChannel post is unclamped.
+    expect(sliceYieldTransport()).toBe("messagechannel");
+    const order: string[] = [];
+    void Promise.resolve().then(() => order.push("micro"));
+    await defaultSliceYield();
+    order.push("after-yield");
+    expect(order).toEqual(["micro", "after-yield"]); // a real macrotask yield
+  });
+
+  it("sliced decode with the default yield stays byte-identical and really sliced", async () => {
+    const slices: number[] = [];
+    const sliced = await decodeDroppedPackSliced("Heavy.fsh", heavyPack, {
+      onSlice: (work) => slices.push(work),
+    });
+    expect(packHash(sliced))
+      .toBe(packHash(decodeDroppedPack("Heavy.fsh", heavyPack)));
+    expect(slices.length).toBeGreaterThan(50);
   });
 });
