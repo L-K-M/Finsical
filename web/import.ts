@@ -1327,7 +1327,7 @@ export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
   const pick = el("button", "osm-button ipick", "Choose files…");
   pick.type = "button";
   pick.hidden = !opts?.pickFiles;
-  const fileInput = el("input");
+  const fileInput = el("input", "");
   fileInput.type = "file";
   fileInput.multiple = true;
   fileInput.hidden = true;
