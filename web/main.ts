@@ -113,6 +113,7 @@ import { applyKeepScreenOn, applyKeepScreenOnToShell, inAndroidShell,
          readKeepScreenOn }
   from "./keepscreen.js";
 import { claimTank, LEASE_TTL_MS } from "./tankclaim.js";
+import { watchElementSize } from "./relayout.js";
 import { autosaveLabel, autosaveSummary, clearUnreadable, installSave,
          localStore, pushAutosave, readAutosaves, readRaw, SAVE_KEY,
          stashUnreadable, writeSave }
@@ -3726,6 +3727,16 @@ window.addEventListener("resize", layoutMachine);
 // devicePixelRatio into the raster's integer snap. Re-run it when the
 // ratio changes so the pixel art stays on the device grid.
 watchDevicePixelRatio(() => layoutMachine());
+// The window resize event fires before the machine element's box has
+// finished updating — layoutMachine would read mid-transition
+// clientWidth/Height and compute a stale layout that stays wrong
+// until the next resize. The ResizeObserver fires after the box has
+// actually changed, so the layout reads settled dimensions. Measured
+// on origin/main: resizing 1000x760 -> 340x330 left the shell at
+// 295px (computed from clientHeight 315 mid-transition) instead of
+// 310px (330 - 20px menubar); a second resize event fixed it.
+watchElementSize(machineEl, layoutMachine);
+
 // The first case commits synchronously: the shell must exist by the
 // page's load event (the native app reads it at didFinish), and the
 // decode staging that keeps a mid-session swap atomic has nothing to
