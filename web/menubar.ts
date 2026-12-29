@@ -283,7 +283,7 @@ function shortcutsContent(c: HTMLElement): void {
     ["Esc", "Close the front window"],
     ["Feed", "Click above the waterline"],
     ["Tap", "Click in the water"],
-    ["Get Info", "Alt/Option-click a fish"],
+    ["Get Info", "Alt/Option-click a fish, or touch and hold it"],
     ["Arrange", "Tank menu, then drag a plant"],
     ["Import", "Drop fish, scenery or sounds"],
   ];

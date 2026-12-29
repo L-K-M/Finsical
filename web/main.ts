@@ -727,30 +727,10 @@ function syncFeedHover(): void {
                isFeedZone(p.x, p.y, waterline));
 }
 
-// The tank's pointer handlers listen on #tank and on #crt, which
-// covers the glass while the tube draws.
-function onTankDown(e: PointerEvent): void {
-  if (bootT0 !== null) { skipBoot(); return; } // a click skips the boot
-  if (e.button !== 0) return; // ignore right/middle clicks
-  const p = tankPoint(e.clientX, e.clientY);
-  if (!p) return; // letterbox bar
-  if (alertOpen()) return; // the alert's scrim covers the tank anyway
-  audio.unlock(); // an ⌥-click is a gesture too
-  if (e.altKey) {
-    // ⌥-click is "Get Info": open the card on the fish under the
-    // pointer, or dismiss it when the water is empty.
-    const f = fishAtPoint(p);
-    if (f) openInfo(f); else closeInfo();
-    return;
-  }
-  // Arranging owns the press: it picks up a piece or does nothing, and
-  // runs paused too, since a piece's place is not sim time.
-  if (arranging) { grabDecor(e, p); return; }
-  // A paused tank ignores knocks and feeding — the ripples, splashes
-  // and pellets would freeze mid-animation and fire all at once on
-  // resume. ⌥-click Get Info above still works: the card reads the
-  // frozen sim fine.
-  if (paused) return;
+/** Feed or knock for a press at tank point `p`. Mouse presses fire on
+ * pointerdown; a touch defers the same action to its release so a held
+ * finger can mean Get Info instead. */
+function performTankPress(p: { x: number; y: number }): void {
   if (isFeedZone(p.x, p.y, waterline)) {
     const pellet = sim.dropFood(p.x);
     if (pellet) {
@@ -781,6 +761,130 @@ function onTankDown(e: PointerEvent): void {
     noteGlassTap();
   }
   requestPaint();
+}
+
+/** How long a stationary touch is a press-and-hold rather than a tap. */
+const TOUCH_INFO_MS = 550;
+/** How far the finger may wander in CSS px and still count as held. */
+const TOUCH_INFO_SLOP = 10;
+interface TouchPress {
+  /** Where the press started, tank and client coordinates. The tap or
+   * feed keeps pointerdown's point because that is where it used to
+   * fire; only the timing moves to pointerup for touch. */
+  point: { x: number; y: number };
+  clientX: number;
+  clientY: number;
+  /** Whether a quick release may feed/knock (false while paused). */
+  act: boolean;
+  /** The fish the finger started on. A fish may swim away while the
+   * hold is being recognized; the press still means that fish, just
+   * as an instant ⌥-click means the fish at its click. */
+  fish: Fish | null;
+  /** The press-and-hold timer, null once fired or cancelled by slop. */
+  timer: number | null;
+  /** Get Info already answered this hold: no tap on release. */
+  info: boolean;
+}
+const touchPresses = new Map<number, TouchPress>();
+/** How long a mouse press at a touch endpoint may be the browser's
+ * compatibility mouse event rather than a real mouse. WebKitGTK has
+ * shipped those even when the touch's pointerdown is cancelled. */
+const TOUCH_MOUSE_GUARD_MS = 700;
+let touchMouseGuard: { until: number; x: number; y: number } | null = null;
+function noteTouchForMouseGuard(x: number, y: number): void {
+  touchMouseGuard = {
+    until: performance.now() + TOUCH_MOUSE_GUARD_MS, x, y,
+  };
+}
+function compatibilityMousePress(e: PointerEvent): boolean {
+  if (e.pointerType !== "mouse") return false;
+  if (touchPresses.size > 0) return true;
+  const guard = touchMouseGuard;
+  return guard !== null && performance.now() < guard.until &&
+    Math.hypot(e.clientX - guard.x, e.clientY - guard.y) <=
+      TOUCH_INFO_SLOP;
+}
+
+function clearTouchTimer(press: TouchPress): void {
+  if (press.timer !== null) window.clearTimeout(press.timer);
+  press.timer = null;
+}
+
+// The tank's pointer handlers listen on #tank and on #crt, which
+// covers the glass while the tube draws.
+function onTankDown(e: PointerEvent): void {
+  if (bootT0 !== null) { skipBoot(); return; } // a click skips the boot
+  if (e.button !== 0) return; // ignore right/middle clicks
+  if (compatibilityMousePress(e)) return; // an echo of a touch, not a click
+  const p = tankPoint(e.clientX, e.clientY);
+  if (!p) return; // letterbox bar
+  if (alertOpen()) return; // the alert's scrim covers the tank anyway
+  audio.unlock(); // an ⌥-click is a gesture too
+  if (e.altKey) {
+    // ⌥-click is "Get Info": open the card on the fish under the
+    // pointer, or dismiss it when the water is empty.
+    const f = fishAtPoint(p);
+    if (f) openInfo(f); else closeInfo();
+    return;
+  }
+  // Arranging owns the press: it picks up a piece or does nothing, and
+  // runs paused too, since a piece's place is not sim time.
+  if (arranging) { grabDecor(e, p); return; }
+  if (e.pointerType === "touch") {
+    // Prevent the compatibility mouse events a browser otherwise
+    // synthesizes after touchEnd: those would feed or knock again.
+    e.preventDefault();
+    // Touch has no Alt key to borrow for Get Info. Defer the ordinary
+    // tap/feed until release; a finger that stays still long enough
+    // opens the card instead. Pausing still blocks the quick action,
+    // while the card remains readable over the frozen sim as it does
+    // for ⌥-click.
+    // Keep the release even if the finger leaves the glass. Touch has
+    // implicit capture in current browsers; making it explicit keeps the
+    // press from sticking (and mouse input blocked) where that is missing.
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    noteTouchForMouseGuard(e.clientX, e.clientY);
+    const press: TouchPress = {
+      point: p, clientX: e.clientX, clientY: e.clientY,
+      act: !paused, fish: fishAtPoint(p), timer: null, info: false,
+    };
+    // Only the primary touch can own the one Get Info card; extra
+    // fingers keep their plain tap/feed behavior.
+    if (e.isPrimary) {
+      press.timer = window.setTimeout(() => {
+        press.timer = null;
+        press.info = true;
+        if (press.fish && sim.fish.includes(press.fish))
+          openInfo(press.fish);
+        else closeInfo();
+      }, TOUCH_INFO_MS);
+    }
+    touchPresses.set(e.pointerId, press);
+    return;
+  }
+  // A paused tank ignores knocks and feeding — the ripples, splashes
+  // and pellets would freeze mid-animation and fire all at once on
+  // resume. ⌥-click Get Info above still works: the card reads the
+  // frozen sim fine.
+  if (paused) return;
+  performTankPress(p);
+}
+
+function onTankUp(e: PointerEvent): void {
+  const press = touchPresses.get(e.pointerId);
+  if (!press) return;
+  noteTouchForMouseGuard(e.clientX, e.clientY);
+  touchPresses.delete(e.pointerId);
+  clearTouchTimer(press);
+  if (!press.info && press.act) performTankPress(press.point);
+}
+
+function onTankCancel(e: PointerEvent): void {
+  const press = touchPresses.get(e.pointerId);
+  if (!press) return;
+  noteTouchForMouseGuard(e.clientX, e.clientY);
+  touchPresses.delete(e.pointerId);
+  clearTouchTimer(press);
 }
 // The nearest calm fish notices the hovering pointer and drifts over
 // to look — hunger and panic still outrank curiosity in the sim. The
@@ -892,6 +996,14 @@ function placeTip(e: { clientX: number; clientY: number }): void {
 }
 
 function onTankMove(e: PointerEvent): void {
+  // A finger that travels is dragging, not holding still for Get Info.
+  // Its quick-press action still fires for the press's starting point
+  // on release, as the tap used to fire before any movement at all.
+  const touchPress = touchPresses.get(e.pointerId);
+  if (touchPress?.timer != null &&
+      Math.hypot(e.clientX - touchPress.clientX,
+                 e.clientY - touchPress.clientY) > TOUCH_INFO_SLOP)
+    clearTouchTimer(touchPress);
   // Primary-only invariant: lastClient, hover, and curiosity follow the
   // primary pointer. Any other handler that writes lastClient must apply
   // the same guard, since pointerleave ignores non-primary pointers.
@@ -952,6 +1064,8 @@ const tankSurfaces: readonly HTMLElement[] = [canvas, crtEl];
 for (const el of tankSurfaces) {
   el.addEventListener("pointerdown", onTankDown);
   el.addEventListener("pointermove", onTankMove);
+  el.addEventListener("pointerup", onTankUp);
+  el.addEventListener("pointercancel", onTankCancel);
   el.addEventListener("pointerleave", onTankLeave);
 }
 
