@@ -375,6 +375,8 @@ export function outOfBandHint(o: OutOfBand): string {
  * to a few lines of plain text. */
 export function summaryText(st: TankStats): string {
   const fish = `${st.fishCount} fish` +
+    (st.sick.length ? `, ${st.sick.length} sick` : "") +
+    (st.dead ? `, ${st.dead} dead` : "") +
     (st.seeking ? `, ${st.seeking} seeking food` : "") +
     (st.startled ? `, ${st.startled} startled` : "");
   const hunger = st.avgHunger === null ? "no hunger data"
