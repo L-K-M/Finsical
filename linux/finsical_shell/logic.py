@@ -1234,6 +1234,69 @@ def decode_tank_export(value: Any) -> Optional[str]:
 
 
 # ---------------------------------------------------------------------------
+# The saved tank without the page
+
+# web/main.ts keeps the tank in localStorage under this key (SAVE_KEY).
+# The key is duplicated here so the shell can read the saved tank when
+# the tank page itself keeps crashing and cannot answer saveTank.
+TANK_STORE_KEY = "finsical:tank"
+
+# A reserved path under the app origin, served synthetically by the
+# shell (never a file in the web root): a page with no tank code that
+# reads the saved tank out of the shared origin's storage and posts it.
+STORED_TANK_PAGE = "__stored_tank__"
+STORED_TANK_URL = APP_URL + STORED_TANK_PAGE
+STORED_TANK_OP = "storedTank"
+
+# What the window shows after the last automatic reload of a page that
+# keeps dying. The macOS and Android shells use the same words (agreed
+# through the review report files).
+CRASH_EXHAUSTED_SENTENCE = (
+    "The tank's page keeps crashing, so Finsical stopped reloading it."
+)
+CRASH_TRY_AGAIN_LABEL = "Try Again"
+CRASH_EXPORT_SAVED_LABEL = "Export the Last Saved Tank\u2026"
+CRASH_NO_SAVE_DETAIL = "There is no saved tank yet."
+
+
+def stored_tank_script() -> str:
+    """The script the helper page runs: post the saved tank's JSON (null
+    when the store holds none) on the finsical message handler."""
+    return (
+        "try{window.webkit.messageHandlers.finsical.postMessage("
+        "JSON.stringify({op:"
+        + json.dumps(STORED_TANK_OP)
+        + ",json:localStorage.getItem("
+        + json.dumps(TANK_STORE_KEY)
+        + ")}))}catch(e){}"
+    )
+
+
+def stored_tank_page() -> bytes:
+    """The helper page, served for STORED_TANK_URL: no tank code, so a
+    crashing tank page cannot crash it."""
+    return (
+        '<!doctype html><meta charset="utf-8"><title>Finsical</title>'
+        "<body><script>" + stored_tank_script() + "</script>"
+    ).encode("utf-8")
+
+
+def parse_stored_tank(msg: Any) -> tuple[bool, Optional[str]]:
+    """(True, json-or-None) for a storedTank post from the helper page;
+    (False, None) for anything else. json is None when the store holds
+    no tank; a payload over the cap is refused like an export."""
+    if not isinstance(msg, dict) or msg.get("op") != STORED_TANK_OP:
+        return (False, None)
+    value = msg.get("json")
+    if value is None:
+        return (True, None)
+    text = decode_tank_export(value)
+    if text is None:
+        return (False, None)
+    return (True, text)
+
+
+# ---------------------------------------------------------------------------
 # Web process crash and hang recovery
 
 # A crashed page (macOS webViewWebContentProcessDidTerminate) reloads
@@ -1264,6 +1327,11 @@ class CrashLimiter:
             t for t in self._times if now - t <= self._window_s
         ] + [now]
         return len(self._times) <= self._limit
+
+    def reset(self) -> None:
+        """Forget the recent crashes: the owner pressed Try Again on the
+        crash panel and the page gets a fresh set of reloads."""
+        self._times = []
 
     @property
     def recent(self) -> int:

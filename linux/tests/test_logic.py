@@ -1349,6 +1349,107 @@ class TestCrashLimiter(unittest.TestCase):
         self.assertTrue(limiter.allow_reload(3 * cycle + 600))
 
 
+class TestCrashExhaustedPanel(unittest.TestCase):
+    def test_try_again_resets_the_limiter(self):
+        """After the last automatic reload the panel's Try Again gives
+        the page a fresh set of reloads."""
+        limiter = logic.CrashLimiter()
+        for t in (0, 10, 20, 30):
+            limiter.allow_reload(t)
+        self.assertFalse(limiter.allow_reload(40))
+        limiter.reset()
+        self.assertTrue(limiter.allow_reload(41))
+
+    def test_the_panel_words_are_the_agreed_ones(self):
+        """The macOS and Android shells show the same sentence and the
+        same two buttons (agreed through the review report files)."""
+        self.assertEqual(
+            logic.CRASH_EXHAUSTED_SENTENCE,
+            "The tank's page keeps crashing, so Finsical stopped "
+            "reloading it.",
+        )
+        self.assertEqual(logic.CRASH_TRY_AGAIN_LABEL, "Try Again")
+        self.assertEqual(
+            logic.CRASH_EXPORT_SAVED_LABEL,
+            "Export the Last Saved Tank\u2026",
+        )
+        self.assertNotIn("\n", logic.CRASH_EXHAUSTED_SENTENCE)
+
+    def test_the_store_key_is_the_page_s_save_key(self):
+        """The helper page reads the same localStorage key the tank page
+        saves to (web/main.ts SAVE_KEY)."""
+        main = (LINUX_DIR.parent / "web" / "main.ts").read_text("utf-8")
+        match = re.search(r'SAVE_KEY = "([^"]+)";', main)
+        assert match is not None
+        self.assertEqual(logic.TANK_STORE_KEY, match.group(1))
+
+
+class TestStoredTankHelper(unittest.TestCase):
+    def test_the_helper_url_stays_on_the_app_origin(self):
+        """The helper page must share the tank page's origin, or its
+        localStorage is not the tank's store."""
+        self.assertTrue(logic.STORED_TANK_URL.startswith(logic.APP_URL))
+        self.assertEqual(
+            logic.STORED_TANK_URL,
+            f"{logic.SCHEME}://app/{logic.STORED_TANK_PAGE}",
+        )
+
+    def test_the_helper_page_posts_the_saved_tank(self):
+        page = logic.stored_tank_page().decode("utf-8")
+        script = logic.stored_tank_script()
+        self.assertIn(script, page)
+        self.assertIn(logic.STORED_TANK_OP, script)
+        self.assertIn(logic.TANK_STORE_KEY, script)
+        self.assertIn("localStorage.getItem", script)
+        self.assertIn("messageHandlers.finsical", script)
+        # The helper runs no tank code: a crashing tank page cannot
+        # crash it.
+        self.assertNotIn("index.html", page)
+        self.assertLess(len(page), 1024)
+
+    def test_the_helper_path_is_not_a_web_root_file(self):
+        """The shell serves the helper page itself; no file of that name
+        is ever needed in (or shadowed from) the web root."""
+        with tempfile.TemporaryDirectory() as d:
+            root = logic.WebRoot(d)
+            self.assertEqual(
+                root.respond("/" + logic.STORED_TANK_PAGE).status,
+                logic.HTTP_NOT_FOUND,
+            )
+
+    def test_parse_stored_tank(self):
+        self.assertEqual(
+            logic.parse_stored_tank(
+                {"op": logic.STORED_TANK_OP, "json": "{\"tank\":1}"}
+            ),
+            (True, "{\"tank\":1}"),
+        )
+        self.assertEqual(
+            logic.parse_stored_tank(
+                {"op": logic.STORED_TANK_OP, "json": None}
+            ),
+            (True, None),
+        )
+        self.assertEqual(
+            logic.parse_stored_tank({"op": "saveTank", "json": "x"}),
+            (False, None),
+        )
+        self.assertEqual(logic.parse_stored_tank("nope"), (False, None))
+        self.assertEqual(
+            logic.parse_stored_tank({"op": logic.STORED_TANK_OP, "json": 42}),
+            (False, None),
+        )
+        self.assertEqual(
+            logic.parse_stored_tank(
+                {
+                    "op": logic.STORED_TANK_OP,
+                    "json": "x" * (logic.TANK_EXPORT_MAX_BYTES + 1),
+                }
+            ),
+            (False, None),
+        )
+
+
 class TestHangWatch(unittest.TestCase):
     def test_one_ping_in_flight_until_it_is_late(self):
         watch = logic.HangWatch(15)
