@@ -3,10 +3,12 @@
 // outline, raised bevel, inset bevel, var(--osm-dialog) face) drawn by
 // app.css, a 32 x 32 note or caution icon registered as an Osmium
 // sprite, Charcoal 12 text, Osmium push buttons with the default ring,
-// an optional Osmium progress bar, and Return/Escape through
-// bindDialogKeys. A transparent scrim over the whole page swallows
+// an optional Osmium progress bar, and Return/Escape through one
+// page-owned keydown listener (dispatchKeys below) — bindDialogKeys
+// added a window listener per button set that was never removed.
+// A transparent scrim over the whole page swallows
 // presses while the alert is up, the way a modal alert holds the Mac.
-import { bindDialogKeys, pushButton, registerSprites } from "osmium-ui";
+import { pushButton, registerSprites } from "osmium-ui";
 import { ALERT_ICONS, ALERT_PALETTE } from "./icons.js";
 
 export type AlertIcon = "note" | "caution";
@@ -130,18 +132,62 @@ export function setAlertBounds(fn: (() => AlertBox | null) | null): void {
 }
 
 let registered = false;
-/** The open alerts, oldest first. `bindDialogKeys` adds one window
- * keydown listener per button set and the first to match eats the key
- * (`preventDefault`), so a stacked pair would answer whichever was
- * raised first. Only the frontmost alert may claim Return and Escape —
- * the one the Dialog Manager would act on. The stack doubles as the
- * open count, so the two can't drift. */
+/** The open alerts, oldest first. Only the frontmost alert may claim
+ * Return and Escape — the one the Dialog Manager would act on. The
+ * stack doubles as the open count, so the two can't drift. */
 const stack: Alert[] = [];
 const frontmost = (): Alert | undefined => stack[stack.length - 1];
 /** Each alert's current typing target, or its window without a field.
  * Uncovering a dialog restores its caret without selecting its value
  * again; the getter also follows an update that adds/removes the field. */
 const windows = new WeakMap<Alert, () => HTMLElement>();
+/** Each alert's current default and cancel buttons. One page-owned
+ * keydown listener (below) dispatches Return/Escape to the frontmost
+ * alert's buttons — bindDialogKeys added a window listener per button
+ * set that was never removed, so every alert left one behind for the
+ * whole session. */
+const dialogKeys = new WeakMap<Alert, {
+  ok: HTMLButtonElement | null;
+  cancel: HTMLButtonElement | null;
+}>();
+
+// One listener for the page, not one per alert. Mirrors
+// bindDialogKeys' guard: keys aimed at inputs, buttons or menus are
+// left alone (the alert window's own keydown handler covers those),
+// hidden or disconnected buttons do nothing, and only the frontmost
+// alert answers.
+function dispatchKeys(e: KeyboardEvent): void {
+  if (e.defaultPrevented || e.repeat) return;
+  const alert = frontmost();
+  if (!alert) return;
+  const keys = dialogKeys.get(alert);
+  if (!keys) return;
+  const t = e.target as HTMLElement | null;
+  if (t?.closest("input:not([type=checkbox]):not([type=range]), " +
+                 "textarea, [contenteditable], button, .osm-menu"))
+    return;
+  const isOk = e.key === "Enter";
+  const isCancel = e.key === "Escape" || (e.metaKey && e.key === ".");
+  const b = isOk ? keys.ok : isCancel ? keys.cancel : null;
+  if (!b || b.disabled || !b.isConnected ||
+      b.getClientRects().length === 0) return;
+  e.preventDefault();
+  b.classList.add("osm-pressed");
+  setTimeout(() => {
+    b.classList.remove("osm-pressed");
+    if (!b.disabled) b.click();
+  }, 133); // FLASH_MS in osmium-ui
+}
+
+// Registered when the first alert opens, not at import: this module
+// is also imported in Node (welcome.test.ts), where there is no
+// window. Once only, however many alerts open over the session.
+let keysBound = false;
+function ensureKeysBound(): void {
+  if (keysBound) return;
+  keysBound = true;
+  window.addEventListener("keydown", dispatchKeys);
+}
 
 /** True while any alert is up: the tank ignores taps meanwhile. */
 export function alertOpen(): boolean {
@@ -177,6 +223,7 @@ export function showAlert(spec: AlertSpec): Alert {
     registerSprites(ALERT_ICONS, ALERT_PALETTE);
     registered = true;
   }
+  ensureKeysBound();
   const scrim = div("alertscrim");
   const win = div("alertwin osm-system");
   win.setAttribute("role", "alertdialog");
@@ -331,17 +378,11 @@ export function showAlert(spec: AlertSpec): Alert {
       // A focused button that was just replaced drops focus to the
       // page; hand it back to the alert.
       if (hadFocus && !win.contains(document.activeElement)) win.focus();
-      // One binding per set of buttons: bindDialogKeys has no unbind,
-      // but it skips buttons no longer in the page, so replaced sets
-      // go quiet. Progress steps carry no buttons and bind nothing, so
-      // a download's ticks don't pile up window listeners.
-      if (ok || cancel) {
-        bindDialogKeys(ok, cancel, {
-          ok: () => ok?.click(),
-          cancel: () => cancel?.click(),
-          active: () => open && frontmost() === alert,
-        });
-      }
+      // Store the current buttons for the page-owned keydown listener
+      // (dispatchKeys above). Replaced sets go quiet because the old
+      // buttons are no longer connected; progress steps carry no
+      // buttons and store nothing.
+      dialogKeys.set(alert, { ok, cancel });
       if (open) place();
     },
     progress(t: string, value: number) {
