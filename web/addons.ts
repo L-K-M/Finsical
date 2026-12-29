@@ -2,9 +2,9 @@ import { answerBook } from "./answers.js";
 import { openBus, TANK_QUIET_MS } from "./bus.js";
 import { qualifySoundNames } from "../core/data/snd.js";
 import { showAlert } from "./alert.js";
-import { BACKDROP_MIN, hfsImageNote, hfsLeftOutNote, hfsUnreadableNote,
-         sortClientDrop, unpackHfsImage } from "./drop.js";
-import { isHfsImageHead } from "../core/data/hfs.js";
+import { BACKDROP_MIN, hfsCompressedDmgNote, hfsImageNote, hfsLeftOutNote,
+         hfsUnreadableNote, sortClientDrop, unpackHfsImage } from "./drop.js";
+import { isHfsImageHead, isKolyTrailer } from "../core/data/hfs.js";
 import { mountImportPanel } from "./import.js";
 import { previewOf } from "./render.js";
 import { LOCAL_PREFIX, packPut, sndsMerge } from "./store.js";
@@ -84,6 +84,14 @@ window.addEventListener("drop", (e) => {
       // loads whole: only the files the decoders can draw come out,
       // keyed under the image's name.
       const head = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
+      const tail = new Uint8Array(await file.slice(
+        Math.max(0, file.size - 512), file.size).arrayBuffer());
+      if (isKolyTrailer(tail)) {
+        // The window's notes are alerts with OK already, so the
+        // compressed .dmg's steps belong here.
+        imageNotes.push(hfsCompressedDmgNote(file.name));
+        continue;
+      }
       if (isHfsImageHead(head)) {
         const r = await unpackHfsImage(file);
         if (r) {
@@ -101,15 +109,12 @@ window.addEventListener("drop", (e) => {
             `${r.bytesRead} bytes read`);
           continue;
         }
-        // An HFS+ volume or a compressed .dmg gets its own sentence.
-        const note = hfsImageNote(file.name, head, new Uint8Array(
-          await file.slice(Math.max(0, file.size - 512)).arrayBuffer()));
+        // An HFS+ volume gets its own sentence.
+        const note = hfsImageNote(file.name, head);
         if (note) { imageNotes.push(note); continue; }
         // damaged HFS: falls through to the ordinary handling below
       } else {
-        const tail = new Uint8Array(await file.slice(
-          Math.max(0, file.size - 512), file.size).arrayBuffer());
-        const note = hfsImageNote(file.name, head, tail);
+        const note = hfsImageNote(file.name, head);
         if (note) { imageNotes.push(note); continue; }
       }
       if (file.size > 32 * 1024 * 1024) { // same cap as the tank

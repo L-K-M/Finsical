@@ -15,10 +15,11 @@ import { isPack } from "../core/data/fsh.js";
 import { isBmp } from "../core/data/bmp.js";
 import { hasMacPictures } from "../core/data/macpics.js";
 import { isPict } from "../core/data/pict.js";
-import { isHfsImageHead } from "../core/data/hfs.js";
+import { isHfsImageHead, isKolyTrailer } from "../core/data/hfs.js";
 import { ownBytes } from "../core/data/bytes.js";
-import { BACKDROP_MIN, decodeDroppedPack, hfsImageNote, hfsLeftOutNote,
-         hfsUnreadableNote, isRefusedPicture, unpackHfsImage } from "./drop.js";
+import { BACKDROP_MIN, decodeDroppedPack, hfsCompressedDmgNote, hfsImageNote,
+         hfsLeftOutNote, hfsUnreadableNote, isRefusedPicture, unpackHfsImage }
+  from "./drop.js";
 import { decorFrame, decorPhase, decorPhaseFrac, keyToZero }
   from "../core/data/decor.js";
 import { decorDepth, drawOrder } from "../core/depth.js";
@@ -132,8 +133,11 @@ if (alertScreenEl)
   setAlertBounds(() => {
     // Before the first layout (or in markup without a sized screen) a
     // zero rect would squeeze the alert to nothing — fall back to the
-    // whole viewport instead.
+    // whole viewport instead. The same for a screen too small to read
+    // an alert in (a tiny tank window): the whole viewport keeps the
+    // frame and buttons reachable, as #525's small-window rule does.
     const r = alertScreenEl.getBoundingClientRect();
+    if (r.width < 200 || r.height < 120) return null;
     return r.width > 0 && r.height > 0 ? r : null;
   });
 
@@ -2971,6 +2975,20 @@ function layoutMachine(): void {
   screenEl.style.top = `${oy + machine.sy * s}px`;
   screenEl.style.width = `${machine.sw * s}px`;
   screenEl.style.height = `${machine.sh * s}px`;
+  // The drop note rides the glass, and the bezel art above it clips
+  // anything taller than the aperture: on a small screen the note
+  // shrinks its font so the whole text stays on the glass. Looked up,
+  // not held: layoutMachine runs before the note element is created.
+  const note = document.getElementById("dropmsg");
+  if (note) {
+    if (machine.sh * s < 120) {
+      note.style.fontSize = "8px";
+      note.style.lineHeight = "10px";
+    } else {
+      note.style.fontSize = "";
+      note.style.lineHeight = "";
+    }
+  }
   // The CRT canvas spans the whole glass, not just the tank, so the
   // height/width pots can grow the raster into the aperture's black
   // margins. Offsets are relative to #screen, its parent.
@@ -3737,8 +3755,18 @@ window.addEventListener("drop", (e) => {
     // runs after the folder strip, so a lone image keeps its name as
     // the key prefix.
     const imageNotes: string[] = [];
+    // A compressed .dmg needs the owner to act on a Mac, so it gets an
+    // alert that stays until OK, not a note that vanishes in seconds.
+    const imageAlerts: string[] = [];
     for (const [name, f] of [...flat]) {
       const head = new Uint8Array(await f.slice(0, 65536).arrayBuffer());
+      const tail = new Uint8Array(
+        await f.slice(Math.max(0, f.size - 512), f.size).arrayBuffer());
+      if (isKolyTrailer(tail)) {
+        flat.delete(name);
+        imageAlerts.push(hfsCompressedDmgNote(name));
+        continue;
+      }
       if (isHfsImageHead(head)) {
         const r = await unpackHfsImage(f);
         if (r) {
@@ -3759,15 +3787,12 @@ window.addEventListener("drop", (e) => {
             `${r.bytesRead} bytes read`);
           continue;
         }
-        // An HFS+ volume or a compressed .dmg gets its own sentence.
-        const note = hfsImageNote(name, head, new Uint8Array(
-          await f.slice(Math.max(0, f.size - 512)).arrayBuffer()));
+        // An HFS+ volume gets a passing note; nothing to act on.
+        const note = hfsImageNote(name, head);
         if (note) { flat.delete(name); imageNotes.push(note); }
         continue; // damaged HFS: stays, the generic pass refuses it
       }
-      const tail = new Uint8Array(
-        await f.slice(Math.max(0, f.size - 512), f.size).arrayBuffer());
-      const note = hfsImageNote(name, head, tail);
+      const note = hfsImageNote(name, head);
       if (note) { flat.delete(name); imageNotes.push(note); }
     }
     const readFile = async (p: string) => {
@@ -3965,16 +3990,21 @@ window.addEventListener("drop", (e) => {
         : "that picture"}. Drop a PICT or a 256-color BMP of at ` +
         `least ${BACKDROP_MIN.w} by ${BACKDROP_MIN.h} pixels.`);
     // What dropped disc images held but Finsical couldn't take: files
-    // it can't read yet, files a limit left out, and image formats
-    // (compressed .dmg, HFS+) with their own sentence.
+    // it can't read yet, files a limit left out, and an HFS+ volume,
+    // each with its own sentence. Passing notes only — nothing here
+    // needs an action.
     if (imageNotes.length) notes.push(imageNotes.join(" "));
     if (notes.length) dropSay(notes.join(" "));
     // Sounds push a note on either outcome, so nothing said yet means
-    // the drop had nothing usable at all.
-    else
+    // the drop had nothing usable at all — unless an alert already
+    // explains a compressed .dmg.
+    else if (!imageAlerts.length)
       dropSay(`Finsical can't use ${flat.size === 1 ? "that file" :
         "those files"} — drop an AquaZone .fsh or .azpack, ` +
         "a picture or a sound file.");
+    if (imageAlerts.length)
+      showAlert({ icon: "caution", text: imageAlerts.join(" "),
+        buttons: [{ title: "OK", default: true, cancel: true }] });
     if (!imported && !recs.length)
       console.warn("drop: no manifest.json, pack file, or 'snd ' found");
   })().catch((e) => {
