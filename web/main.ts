@@ -567,6 +567,17 @@ function collectEvents(): void {
     if (e.kind === "recovered") audio.recovery();
     const f = sim.fish.find((x) => x.id === e.fish);
     const name = f?.name || f?.species || "A fish";
+    const text = eventText(e, name);
+    // The diary keeps what the notices only pass by: a fish falling
+    // ill, getting better or dying, named as its keeper knows it and
+    // with its cause — written here, in the same frame as the event and
+    // before this call's saveTank, so a pagehide save right after a
+    // long catch-up still persists the diary line (#608). A death is
+    // noted here rather than from the swimmer's "dead" transition, so
+    // the cause is at hand. This stands BEFORE the sit-report branch:
+    // frame 0's `continue` must not take a death after an absence of
+    // more than a day out of the diary (#558 x #608/#575).
+    recordMilestone(text, e.fish);
     if (sitFrame === 0) {
       // Frame 0's runLife replayed the whole absence: the sit report
       // tells these in its own voice instead of the folded notice.
@@ -575,16 +586,7 @@ function collectEvents(): void {
                                   : diseaseName(e.disease) });
       continue;
     }
-    const text = eventText(e, name);
     pendingNotices.push(text);
-    // The diary keeps what the notices only pass by: a fish falling
-    // ill, getting better or dying, named as its keeper knows it and
-    // with its cause — written here, in the same frame as the event and
-    // before this call's saveTank, so a pagehide save right after a
-    // long catch-up still persists the diary line (#608). A death is
-    // noted here rather than from the swimmer's "dead" transition, so
-    // the cause is at hand.
-    recordMilestone(text, e.fish);
   }
   // The feeder trips on the aquarium's own clock, so it agrees with hunger
   // at any speed and resumes mid-cycle after a restore. A catch-up burst
