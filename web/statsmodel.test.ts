@@ -400,3 +400,66 @@ describe("tabIndex", () => {
     expect(tabIndex(ids, "")).toBe(0);
   });
 });
+
+describe("out-of-band care hint", () => {
+  it("names the fish and the reading when water leaves its ideal band", () => {
+    const s = deriveStats({ ...base, fish: [
+      { species: "Discus", name: "Dizzy", hunger: 0.2, state: "drift",
+        outside: { key: "temp", value: 20, pct: 66.7, low: true } },
+      { species: "Guppy", hunger: 0.3, state: "drift" },
+    ] });
+    expect(s.outOfBand).toEqual(
+      { name: "Dizzy", key: "temp", value: 20, pct: 66.7, low: true });
+    expect(s.advice.join(" ")).toMatch(/The water is too cold for Dizzy \(20\.0 °C\)/);
+  });
+
+  it("marks readings past the survivable edge as lethal", () => {
+    const s = deriveStats({ ...base, fish: [
+      { species: "Discus", hunger: 0.2, state: "drift",
+        outside: { key: "temp", value: 18, pct: 133.3, low: true } },
+    ] });
+    expect(s.advice.join(" ")).toMatch(/too cold for Discus \(18\.0 °C\) — past what it can survive/);
+  });
+
+  it("ignores readings only a little outside the band, and garbage fields", () => {
+    const s = deriveStats({ ...base, fish: [
+      { species: "Guppy", hunger: 0.2, state: "drift",
+        outside: { key: "temp", value: 21.9, pct: 3, low: true } },
+    ] });
+    // The reading is carried, but too small to hint at.
+    expect(s.outOfBand?.pct).toBe(3);
+    expect(s.advice.join(" ")).not.toMatch(/too cold/);
+    const g = deriveStats({ ...base, fish: [
+      { species: "Guppy", hunger: 0.2, state: "drift",
+        outside: { key: "nonsense", value: 1, pct: 90, low: true } },
+      { species: "Angel", hunger: 0.3, state: "drift",
+        outside: { key: "pH", value: NaN, pct: 90, low: false } },
+      { species: "Molly", hunger: 0.3, state: "drift", outside: "junk" },
+    ] });
+    expect(g.outOfBand).toBeNull();
+    expect(g.advice.join(" ")).not.toMatch(/water is too/);
+  });
+
+  it("works with payloads that carry no outside field (old tank) and skips the dead", () => {
+    const s = deriveStats(base); // no outside anywhere
+    expect(s.outOfBand).toBeNull();
+    const d = deriveStats({ ...base, fish: [
+      { species: "Guppy", hunger: 0.2, state: "dead", dead: 9,
+        outside: { key: "temp", value: 18, pct: 133, low: true } },
+    ] });
+    expect(d.outOfBand).toBeNull();
+  });
+
+  it("picks the worst reading across fish and counts toward the two-hint cap", () => {
+    const s = deriveStats({ ...base, waterQuality: 0.2, foodSettled: 3, fish: [
+      { species: "Guppy", hunger: 0.2, state: "drift",
+        outside: { key: "temp", value: 20, pct: 66.7, low: true } },
+      { species: "Angel", hunger: 0.3, state: "drift",
+        outside: { key: "CO2", value: 68, pct: 60, low: false } },
+    ] });
+    expect(s.outOfBand?.key).toBe("temp");
+    expect(s.advice).toHaveLength(2);
+    expect(s.advice[0]).toMatch(/too cold/);
+    expect(s.advice[1]).toMatch(/foul/);
+  });
+});

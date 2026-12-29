@@ -10,7 +10,7 @@
  */
 import { DISEASES, WHITE_SPOT, diseaseIndex } from "./disease.js";
 import { DEFAULT_CARE, WATER_TOLERANCES } from "../data/species.js";
-import type { SpeciesCare, ToleranceKey } from "../data/species.js";
+import type { SpeciesCare, Tolerance, ToleranceKey } from "../data/species.js";
 import type { Water } from "./water.js";
 
 /** Causes of death, in the original's STR# 7100 order (1-based). */
@@ -266,6 +266,35 @@ export function allIdeal(care: SpeciesCare,
     r[k] >= care.tolerance[k].idealMin && r[k] <= care.tolerance[k].idealMax);
 }
 
+/** How far past the ideal edge a reading `x` is, as a % of the way to the
+ * survivable edge: 0 at the ideal edge, 100 at the survivable edge, more
+ * past it. The same pct stepWaterHealth damages by. */
+export function pctPastIdeal(t: Tolerance, x: number): number {
+  return x <= t.idealMax
+    ? (t.idealMin - t.liveMin > 0
+       ? (t.idealMin - x) * 100 / (t.idealMin - t.liveMin) : 0)
+    : (t.liveMax - t.idealMax > 0
+       ? (x - t.idealMax) * 100 / (t.liveMax - t.idealMax) : 0);
+}
+
+/** The species' worst reading outside its ideal band, with how far past
+ * the ideal edge it is (pctPastIdeal) — what the care hints name. null
+ * when every reading is ideal. */
+export function worstOutsideIdeal(
+    care: SpeciesCare, r: Record<ToleranceKey, number>):
+    { key: ToleranceKey; value: number; pct: number; low: boolean } | null {
+  let worst: { key: ToleranceKey; value: number; pct: number; low: boolean }
+    | null = null;
+  for (const k of WATER_TOLERANCES) {
+    const t = care.tolerance[k], x = r[k];
+    if (x >= t.idealMin && x <= t.idealMax) continue;
+    const pct = pctPastIdeal(t, x);
+    if (pct > 0 && (!worst || pct > worst.pct))
+      worst = { key: k, value: x, pct, low: x < t.idealMin };
+  }
+  return worst;
+}
+
 /** Sim_Fish_Health (once more than an hour has built up): ideal water
  * slowly heals; each reading outside the ideal band hurts in proportion
  * to how far it has gone toward the edge of survival, and past it.
@@ -285,9 +314,7 @@ export function stepWaterHealth(l: FishLife, minutes: number, w: Water,
     const k = WATER_TOLERANCES[i]!, t = ctx.care.tolerance[k], x = r[k];
     if (x >= t.idealMin && x <= t.idealMax && x >= t.liveMin && x < t.liveMax)
       continue;
-    const pct = x <= t.idealMax
-      ? (t.idealMin - t.liveMin > 0 ? (t.idealMin - x) * 100 / (t.idealMin - t.liveMin) : 0)
-      : (t.liveMax - t.idealMax > 0 ? (x - t.idealMax) * 100 / (t.liveMax - t.idealMax) : 0);
+    const pct = pctPastIdeal(t, x);
     const dmg = minutes / 2160 * pct;
     if (dmg < 1) continue;
     const s = lowerHealth(l, Math.min(dmg, 100), i + 1, ctx);

@@ -20,6 +20,19 @@ export interface StatsFish {
   health?: number;        // 0..100
   sick?: number | null;   // disease index
   dead?: number | null;   // cause of death
+  /** The fish's worst water reading outside its species' ideal band, as
+   * the tank page reports it (core/aquarium/life.ts worstOutsideIdeal).
+   * Absent from older tanks' payloads; untrusted here like everything. */
+  outside?: unknown;
+}
+
+/** A validated `outside` reading. */
+export interface OutOfBand {
+  name: string;
+  key: string;   // a WATER_TOLERANCES key
+  value: number;
+  pct: number;   // % of the way from the ideal edge to the survivable edge
+  low: boolean;  // below the ideal band (vs above it)
 }
 
 /** The tank page's aquariumState() payload: water per litre and the
@@ -79,6 +92,9 @@ export interface TankStats {
   /** Names and diseases of the sick fish, and the count of bodies. */
   sick: { name: string; disease: number }[];
   dead: number;
+  /** The living fish's worst reading outside its species' ideal band, if
+   * any is far enough out to matter — null on old tanks' payloads. */
+  outOfBand: OutOfBand | null;
   water: WaterStats | null;
 }
 
@@ -89,6 +105,25 @@ const HUNGER_FEED = 0.55;
 /** A care warning before saturation reaches the no-oxygen damage state.
  * This is a UI threshold, not a change to the aquarium's life rules. */
 const OXYGEN_WARN_PCT = 50;
+/** An out-of-band reading warrants a hint from this far past the ideal
+ * edge (a % of the way to the survivable edge) — below that the sim's
+ * damage is negligible and the hint would nag. */
+const OUTSIDE_HINT_PCT = 25;
+/** Tolerance keys the hint list already covers with their own wording. */
+const OUTSIDE_DEDICATED = new Set(["chlorine", "ammonia", "nitrate"]);
+const OUTSIDE_KEYS = new Set(
+  ["temp", "pH", "gH", "CO2", "nitrate", "ammonia", "chlorine", "mineral"]);
+
+/** Validate an untrusted `outside` payload field. */
+function validOutside(raw: unknown): Omit<OutOfBand, "name"> | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  if (typeof o.key !== "string" || !OUTSIDE_KEYS.has(o.key)) return null;
+  if (typeof o.value !== "number" || !Number.isFinite(o.value)) return null;
+  if (typeof o.pct !== "number" || !Number.isFinite(o.pct) || o.pct < 0)
+    return null;
+  return { key: o.key, value: o.value, pct: o.pct, low: o.low === true };
+}
 
 /** Number.isFinite, not ??: a NaN payload mustn't render "NaN%" and
  * silently pass the advice checks below. */
@@ -143,6 +178,13 @@ export function deriveStats(s: StatsInput): TankStats {
   const phase = light > DUSK_LIGHT ? "day" : "night";
   const uptimeMin = Math.floor(fin(s.tickCount, 0) / 30 / 60);
   const diary = sanitizeDiary(s.journal);
+  // The worst out-of-band reading across the living fish.
+  let outOfBand: OutOfBand | null = null;
+  for (const f of fish) {
+    const o = validOutside(f.outside);
+    if (o && (!outOfBand || o.pct > outOfBand.pct))
+      outOfBand = { name: fishLabel(f), ...o };
+  }
   const stats: TankStats = {
     fishCount: fish.length,
     avgHunger,
@@ -161,6 +203,7 @@ export function deriveStats(s: StatsInput): TankStats {
     sick: fish.filter((f) => Number.isInteger(f.sick))
       .map((f) => ({ name: fishLabel(f), disease: f.sick! })),
     dead: all.filter(isDead).length,
+    outOfBand,
     water: deriveWater(s.aquarium),
   };
   stats.advice = advice(stats, water);
@@ -213,6 +256,12 @@ function advice(st: TankStats, water: number): string[] {
     if (w.filterDirt > 80)
       out.push("The filter is clogging — clean it, a little at a time.");
   }
+  // A living fish's worst reading outside its species' ideal band. Keys
+  // with their own hint above (chlorine, ammonia, nitrate) are skipped so
+  // two hints never say the same thing.
+  if (st.outOfBand && st.outOfBand.pct >= OUTSIDE_HINT_PCT &&
+      !OUTSIDE_DEDICATED.has(st.outOfBand.key))
+    out.push(outOfBandHint(st.outOfBand));
   // The sim refuses food at waterQuality <= QUALITY_SEEK — one shared
   // gate keeps the boundary from drifting between the three checks,
   // so the advice can't say "feed" where the fish won't eat.
@@ -238,6 +287,26 @@ function advice(st: TankStats, water: number): string[] {
   }
   if (!out.length) out.push("The tank is healthy — nothing needed.");
   return out.slice(0, 2);
+}
+
+/** Adjective by tolerance key and side, for the out-of-band hint. */
+const OUTSIDE_ADJ: Record<string, [string, string]> = {
+  temp: ["cold", "warm"],
+  pH: ["acidic", "alkaline"],
+  gH: ["soft", "hard"],
+  CO2: ["low in carbon dioxide", "high in carbon dioxide"],
+  mineral: ["low in minerals", "high in minerals"],
+};
+const OUTSIDE_UNIT: Record<string, string> = { temp: " °C", gH: " °dH" };
+
+/** "The water is too cold for Dizzy (18.0 °C)." — past the survivable edge
+ * (pct >= 100) it says so. */
+export function outOfBandHint(o: OutOfBand): string {
+  const adj = OUTSIDE_ADJ[o.key]?.[o.low ? 0 : 1] ?? o.key;
+  const v = o.key === "pH" ? o.value.toFixed(2) : o.value.toFixed(1);
+  const unit = o.key === "pH" ? "" : OUTSIDE_UNIT[o.key] ?? " mg/L";
+  return `The water is too ${adj} for ${o.name} (${v}${unit})` +
+    (o.pct >= 100 ? " — past what it can survive." : ".");
 }
 
 /** A paste-ready one-glance summary — the window's rows, compressed
