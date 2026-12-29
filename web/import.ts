@@ -1352,6 +1352,10 @@ export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
   function layout(): void {
     const narrow = !!ov && window.innerWidth < NARROW_W;
     card.classList.toggle("inarrow", narrow);
+    // The footer's buttons don't shrink; below ~360 px the three of
+    // them (Choose files…, Donate…, Add to Tank) run past the right
+    // edge, and Donate… — also in the Tank menu — gives way.
+    foot.classList.toggle("ifoot-tight", card.clientWidth < 360);
     if (narrow) {
       listHost.style.width = detail.style.left = pvBox.style.height = "";
       return;

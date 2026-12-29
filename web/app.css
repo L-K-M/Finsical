@@ -623,6 +623,9 @@ body.zen .nametag, body.zen #audio-hint {
    the host gave no pickFiles handler. */
 .ipick { flex: none; margin: 13px 12px 0 0; }
 .ipick[hidden] { display: none; }
+/* Too narrow for all three footer buttons: Donate… gives way (it is
+   also in the Tank menu). */
+.ifoot-tight .idonate { display: none; }
 /* A narrow overlay (on a small tank) stacks the details under the list
    and drops the preview, the credit and the count; a sound's Play
    button moves up beside its name. */
