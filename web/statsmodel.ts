@@ -214,11 +214,6 @@ export function curesFor(disease: number): string[] {
  *  fish to the remedy. Only when every cure is costly does the hint
  *  name them, with the oxygen warning. */
 function formatCures(cures: string[]): string {
-  if (cures.length === 0) return "no known cure";
-  // #595's rule (stacked on #562, which named the costly cure in a
-  // parenthetical): when a cheap cure exists, name only the cheap ones —
-  // naming Methylene Blue next to Green Remedy made obedient owners dose
-  // it and lose fish to the remedy's oxygen cost.
   const safe = cures.filter((c) => medicineO2Cost(c) < 1);
   if (safe.length > 0) return safe.join(" or ");
   return `${cures.join(" or ")} — uses up oxygen; keep the filter running`;
@@ -336,6 +331,20 @@ function sickHint(sick: { name: string; disease: number }[],
       `${names.length === 1 ? "has" : "have"} ${diseaseName(disease)}`);
   const who = parts.join("; ");
 
+  // An illness without a cure is said once, at the end: there is no
+  // medicine to wait for or to give next, and the rest of the hint
+  // belongs to the fish that can be helped.
+  const incurable = [...byDisease.keys()].filter((d) => !curesFor(d).length);
+  if (incurable.length === byDisease.size) return `${who} — no known cure.`;
+  for (const d of incurable) byDisease.delete(d);
+  const lost = incurable.map((d) => ` ${diseaseName(d)} has no known cure.`)
+    .join("");
+  return `${who} — ${treatment(byDisease, water)}${lost}`;
+}
+
+/** What to do about illnesses that all have a cure. */
+function treatment(byDisease: ReadonlyMap<number, string[]>,
+                   water: WaterStats | null): string {
   // dissolving medicines (kind 1) — water treatments don't act on fish
   const dissolving = (water?.doses ?? []).filter((d) => d.kind === 1);
 
@@ -361,7 +370,7 @@ function sickHint(sick: { name: string; disease: number }[],
       const redose = maxDoses > 1
         ? ` One dose isn't enough: give the next when this one has dissolved.`
         : "";
-      return `${who} — ${medNames} is in the water and working. ` +
+      return `${medNames} is in the water and working. ` +
         `${cap} until it has dissolved; wait, don't add more.${redose}`;
     }
 
@@ -374,15 +383,12 @@ function sickHint(sick: { name: string; disease: number }[],
       const single = byDisease.size === 1;
       const cureParts: string[] = [];
       for (const [disease] of byDisease) {
-        const cures = curesFor(disease);
-        const formatted = cures.length
-          ? formatCures(cures)
-          : "no known cure";
+        const formatted = formatCures(curesFor(disease));
         cureParts.push(single
           ? formatted
           : `${diseaseName(disease)}: ${formatted}`);
       }
-      return `${who} — ${medNames} is in the water, but it doesn't treat ` +
+      return `${medNames} is in the water, but it doesn't treat ` +
         `${diseaseNames}. Wait ${timeStr}, then use ` +
         `${cureParts.join("; ")}.`;
     }
@@ -390,15 +396,16 @@ function sickHint(sick: { name: string; disease: number }[],
     // Partial coverage: some diseases covered, some not.
     const uncovered = [...byDisease.keys()].filter((d) => !covered.has(d));
     const coveredNames = [...covered].map((d) => diseaseName(d)).join(" and ");
-    const uncoveredNames = uncovered.map((d) => diseaseName(d)).join(" and ");
-    const needed: string[] = [];
+    const byCure = new Map<string, string[]>();
     for (const d of uncovered) {
-      const cures = curesFor(d);
-      if (cures.length) needed.push(formatCures(cures));
+      const cure = formatCures(curesFor(d));
+      byCure.set(cure, [...byCure.get(cure) ?? [], diseaseName(d)]);
     }
-    return `${who} — ${medNames} is working on ${coveredNames} ` +
-      `(${timeStr} left). ${uncoveredNames} needs ${needed.join(" or ")}; ` +
-      `wait for it to finish first.`;
+    const needed = [...byCure].map(([cure, names]) =>
+      `${names.join(" and ")} ${names.length === 1 ? "needs" : "need"} ` +
+      cure).join("; ");
+    return `${medNames} is working on ${coveredNames} ` +
+      `(${timeStr} left). ${needed}; wait for it to finish first.`;
   }
 
   // No medicine dissolving: the #537 intersection logic.
@@ -413,20 +420,18 @@ function sickHint(sick: { name: string; disease: number }[],
     const redose = maxDoses > 1
       ? ` One dose isn't enough: give the next when this one has dissolved.`
       : "";
-    return `${who} — treat the tank with ${formatCures(common)}.${redose}`;
+    return `treat the tank with ${formatCures(common)}.${redose}`;
   }
 
   const cureParts: string[] = [];
   for (const [disease] of byDisease) {
-    const cures = curesFor(disease);
     const redose = dosesNeeded(disease) > 1
       ? " (one dose isn't enough; give the next when it has dissolved)"
       : "";
-    cureParts.push(cures.length
-      ? `${diseaseName(disease)}: ${formatCures(cures)}${redose}`
-      : `${diseaseName(disease)}: no known cure`);
+    cureParts.push(
+      `${diseaseName(disease)}: ${formatCures(curesFor(disease))}${redose}`);
   }
-  return `${who} — ${cureParts.join("; ")}.`;
+  return `${cureParts.join("; ")}.`;
 }
 /** Percentage of the way from the ideal edge to the survivable edge:
  *  0 at the ideal edge, 100 at the survivable edge. */
@@ -482,10 +487,11 @@ function advice(st: TankStats, water: number): string[] {
 
   // A dead fish fouls the water: a water problem, after chlorine and
   // oxygen.
-  if (st.dead)
-    waterProblems.push({ urgency: 2, hint:
-      `${st.dead > 1 ? `${st.dead} dead fish are` : "A dead fish is"} ` +
-      "fouling the water — remove it in Tank Overview." });
+  const deadHint = st.dead
+    ? `${st.dead > 1 ? `${st.dead} dead fish are` : "A dead fish is"} ` +
+      "fouling the water — remove it in Tank Overview."
+    : null;
+  if (deadHint) waterProblems.push({ urgency: 2, hint: deadHint });
 
   if (!canFeed)
     waterProblems.push({ urgency: 3, hint:
@@ -581,6 +587,11 @@ function advice(st: TankStats, water: number): string[] {
 
   const worstWater = waterProblems[0]!;
   const worstFish = fishProblems[0]!;
+  // The dead fish goes ahead of the fish's place: one click removes it
+  // and its hint. Chlorine, low oxygen and a fish under treatment stay
+  // for days and could fill both places while the body rots unseen.
+  if (deadHint && worstWater.hint !== deadHint)
+    return [worstWater.hint, deadHint];
   // Lower urgency wins; ties go to water — chemistry affects the
   // whole tank at once, and chlorine/oxygen kill within hours.
   if (worstWater.urgency <= worstFish.urgency)

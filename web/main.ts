@@ -7,7 +7,8 @@ import { FISH_CAP, HUNGER_SEEK, QUALITY_SEEK, TANK_SIZE }
 import { planFrame } from "../core/loop.js";
 import type { SavedAquarium } from "../core/aquarium/aquarium.js";
 import { waterReadings, worstOutsideIdeal } from "../core/aquarium/life.js";
-import { DEFAULT_CARE, sanitizeCare } from "../core/data/species.js";
+import { DEFAULT_CARE, sanitizeCare, tightestLimits }
+  from "../core/data/species.js";
 import type { SpeciesCare } from "../core/data/species.js";
 import { conditionLabel, causeName, diseaseName, eventText, isWeak,
          moodLine, noticeText, WEAK_HEALTH } from "./lifecopy.js";
@@ -2837,17 +2838,6 @@ const bus = openBus(onBusMessage);
  * as the original's water window showed them. */
 function aquariumState(): Record<string, unknown> {
   const a = sim.aquarium, w = a.water, L = w.litres;
-  // Tolerances of the most sensitive living fish, for the nitrate and
-  // ammonia hints of the stats window.
-  let nitrateIdealMax = 8, nitrateLiveMax = 40;
-  let ammoniaIdealMax = 2;
-  for (const f of sim.fish) {
-    if (f.life?.dead) continue;
-    const care = sim.careOf(f);
-    nitrateIdealMax = Math.min(nitrateIdealMax, care.tolerance.nitrate.idealMax);
-    nitrateLiveMax = Math.min(nitrateLiveMax, care.tolerance.nitrate.liveMax);
-    ammoniaIdealMax = Math.min(ammoniaIdealMax, care.tolerance.ammonia.idealMax);
-  }
   return {
     litres: L, temp: w.temp, pH: w.pH, gH: w.gH,
     o2: w.o2 / L, co2: w.co2 / L, nitrate: w.nitrate / L,
@@ -2858,8 +2848,10 @@ function aquariumState(): Record<string, unknown> {
     doses: a.doses.map((d) => ({ id: d.medicine, ml: d.ml })),
     speed: a.speed, days: a.minutes / 1440,
     change: waterChangeCfg,
-    nitrateIdealMax, nitrateLiveMax,
-    ammoniaIdealMax,
+    // The stats window's nitrate and ammonia hints follow the most
+    // sensitive living fish.
+    ...tightestLimits(sim.fish.filter((f) => !f.life?.dead)
+      .map((f) => sim.careOf(f))),
   };
 }
 
