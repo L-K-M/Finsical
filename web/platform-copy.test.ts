@@ -7,6 +7,9 @@ import { describe, expect, it } from "vitest";
 const glob = import.meta.glob<string>("./*.{ts,html}", {
   query: "?raw", import: "default", eager: true,
 });
+const readme = import.meta.glob<string>("../README.md", {
+  query: "?raw", import: "default", eager: true,
+})["../README.md"] ?? "";
 const src = (f: string): string =>
   (glob[`./${f}`] ?? "").replace(/\s+/g, " ");
 
@@ -31,5 +34,18 @@ describe("platform-neutral copy", () => {
 
   it("prefs.ts uses 'device's clock' for the light timer", () => {
     expect(src("prefs.ts")).toMatch(/the device's clock/);
+  });
+
+  it("index.html meta description names all three platforms", () => {
+    const s = src("index.html");
+    expect(s).toMatch(/for macOS, Linux and Android/);
+    // Must not say only "for macOS" without the other platforms.
+    expect(s).not.toMatch(/for macOS,(?! Linux)/);
+  });
+
+  it("README.md does not say 'your Mac's clock'", () => {
+    const s = readme.replace(/\s+/g, " ");
+    expect(s).not.toMatch(/your Mac's clock/);
+    expect(s).toMatch(/the device's clock/);
   });
 });
