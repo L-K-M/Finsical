@@ -17,6 +17,15 @@
   out of sight, and a fish's death notice broke off mid-word. Whenever
   the screen cannot hold a readable dialog, the alert now covers the
   window instead.
+- The tank keeps a diary you can read. Tank Stats gains a **Diary…**
+  button that opens the whole history, newest first: births, a fish
+  falling ill or recovering (by name, with the disease), each dose of
+  medicine, each water change, and deaths with their cause. Until now
+  the diary held three kinds of line, a death among them without the
+  fish's name or the cause, and Tank Stats showed a single line that
+  mostly said "Golden meal!". That line now shows the latest event of
+  note. The diary keeps 200 entries, where it kept 50; the entries of
+  older tanks read as before.
 ## 0.10.0 - 2026-12-27
 
 - Linux releases include an `.rpm` for Fedora and openSUSE. It is the

@@ -26,8 +26,25 @@ describe("deriveStats", () => {
       { date: "2026-10-03 12:00:00", event: "Golden meal!", fishId: 4 },
       null,
     ] as unknown as StatsInput["journal"];
-    expect(deriveStats({ ...base, journal }).latestMilestone)
+    expect(deriveStats({ ...base, journal }).latestDiary)
       .toBe("Golden meal!");
+  });
+
+  it("keeps a golden meal off the diary line when a death came before it", () => {
+    const journal = [
+      { date: "2026-10-03 12:00:00", event: "New fry: guppy", fishId: 9 },
+      { date: "2026-10-04 08:00:00", event: "Nemo has died. Cause: Old age.", fishId: 4 },
+      { date: "2026-10-04 09:00:00", event: "Golden meal!", fishId: 2 },
+    ];
+    const s = deriveStats({ ...base, journal });
+    expect(s.latestDiary).toBe("Nemo has died. Cause: Old age.");
+    // The window lists the diary newest first, corrupt entries gone.
+    expect(s.diary.map((e) => e.event)).toEqual([
+      "Golden meal!", "Nemo has died. Cause: Old age.", "New fry: guppy",
+    ]);
+    // Until the first entry, the tank-age milestone stands in.
+    expect(deriveStats(base).latestDiary).toBeNull();
+    expect(deriveStats(base).diary).toEqual([]);
   });
 
   it("averages hunger across fish and finds the hungriest", () => {

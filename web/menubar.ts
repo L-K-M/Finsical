@@ -5,13 +5,15 @@
  * kept one in the corner. This also fixes the browser's dead end:
  * Preferences and Tank Overview were native-menu-only before.
  */
-import { MENU_SEPARATOR, mountMenuBar, mountWindow, pushButton,
-         registerSprites } from "osmium-ui";
-import { focusReturn, trapTab } from "./focustrap.js";
+import { MENU_SEPARATOR, mountMenuBar, pushButton, registerSprites }
+  from "osmium-ui";
+import { closeDoc, docOpen, showDocWindow } from "./docwin.js";
 import { ICON_PALETTE, ICON_SPRITES, MENU_GLYPH } from "./icons.js";
 import { inNativeShell } from "./bus.js";
 import { clockLabel, msToNextSecond } from "../core/light.js";
 import type { Menu } from "osmium-ui";
+// The tank page asks whether a document window is open (main.ts).
+export { docOpen } from "./docwin.js";
 
 const DONATE_URL = "https://archive.org/donate";
 const AZ_ITEM_URL =
@@ -142,111 +144,7 @@ export function menuOpen(): boolean {
   return !!document.querySelector(".osm-menu");
 }
 
-// ---- little document windows (About, Shortcuts) ----------------------
-
-/** The open document window, if any — one at a time, like the OS. */
-let docWin: HTMLElement | null = null;
-
-/** True while a document window (About, Shortcuts) is open — bare
- * keys stand down behind its overlay, as they do for open menus. */
-export function docOpen(): boolean {
-  return docWin !== null;
-}
-
-/** A centered, closable Osmium window over a click-away layer, in the
- * same visual family as the add-on browser's overlay. */
-function showDocWindow(title: string,
-                       build: (content: HTMLElement) => void): void {
-  if (docWin) return; // already open — leave it where it is
-  const ov = document.createElement("div");
-  ov.className = "ov";
-  const win = document.createElement("div");
-  win.className = "iwin dbwin";
-  ov.append(win);
-  const { content } = mountWindow(win, {
-    title,
-    onClose: dismiss,
-    onDrag: (e) => dragDoc(win, e),
-  });
-  content.classList.add("dbdoc");
-  build(content);
-  document.body.append(ov);
-  placeDoc(win);
-
-  // Tab cycles inside the window while it is up, and closing hands
-  // focus back to whatever opened it (web/focustrap.ts).
-  const returnFocus = focusReturn();
-  returnFocus.capture();
-  const detachTrap = trapTab(win, () => docWin === win);
-
-  const onResize = () => placeDoc(win);
-  const onBackdrop = (e: Event) => { if (e.target === ov) dismiss(); };
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape" && !e.defaultPrevented) {
-      dismiss();
-      e.preventDefault();
-    }
-  };
-  window.addEventListener("resize", onResize);
-  ov.addEventListener("pointerdown", onBackdrop);
-  window.addEventListener("keydown", onKey);
-
-  function dismiss(): void {
-    window.removeEventListener("resize", onResize);
-    ov.removeEventListener("pointerdown", onBackdrop);
-    window.removeEventListener("keydown", onKey);
-    detachTrap();
-    ov.remove();
-    docWin = null;
-    returnFocus.restore();
-  }
-  docWin = win;
-  // A short window scrolls; begin at the document's heading while
-  // leaving Return on its default button.
-  content.querySelector<HTMLElement>(".osm-default")?.focus({ preventScroll: true });
-}
-
-/** Drag a document window by its title bar, whole pixels, kept on
- * screen (same clamps as the add-on overlay's drag). */
-/** The menu bar's box height, so windows clear its hit areas on touch
- * screens (the bar box grows there, app.css) — a no-op while the bar
- * is the plain 20px strip or absent (native shell, zen). */
-function barBoxH(): number {
-  return document.getElementById("menubar")?.offsetHeight ?? 0;
-}
-
-function dragDoc(win: HTMLElement, e: PointerEvent): void {
-  e.preventDefault();
-  const r = win.getBoundingClientRect();
-  const dx = e.clientX - r.left, dy = e.clientY - r.top;
-  const minTop = Math.max(24, barBoxH() + 4);
-  const move = (ev: PointerEvent) => {
-    if (ev.pointerId !== e.pointerId) return;
-    const x = Math.round(Math.min(window.innerWidth - 40,
-      Math.max(40 - r.width, ev.clientX - dx)));
-    const y = Math.round(Math.min(window.innerHeight - 20,
-      Math.max(minTop, ev.clientY - dy)));
-    win.style.left = `${x}px`;
-    win.style.top = `${y}px`;
-  };
-  const up = (ev: PointerEvent) => {
-    if (ev.pointerId !== e.pointerId) return;
-    window.removeEventListener("pointermove", move);
-    window.removeEventListener("pointerup", up);
-    window.removeEventListener("pointercancel", up);
-  };
-  window.addEventListener("pointermove", move);
-  window.addEventListener("pointerup", up);
-  window.addEventListener("pointercancel", up);
-}
-function placeDoc(win: HTMLElement): void {
-  const w = win.offsetWidth, h = win.offsetHeight;
-  win.style.left =
-    `${Math.max(8, Math.floor((window.innerWidth - w) / 2))}px`;
-  win.style.top =
-    `${Math.max(Math.max(28, barBoxH() + 8),
-                Math.floor((window.innerHeight - h) / 2))}px`;
-}
+// ---- About and Shortcuts (shown by web/docwin.ts) ----------------------
 
 function aboutContent(c: HTMLElement): void {
   c.classList.add("dbabout");
@@ -324,10 +222,6 @@ function shortcutsContent(c: HTMLElement): void {
   ok.textContent = "OK";
   pushButton(ok, () => closeDoc());
   c.append(ok);
-}
-
-function closeDoc(): void {
-  (docWin?.querySelector(".osm-close") as HTMLElement | null)?.click();
 }
 
 // ---- the bar -----------------------------------------------------------

@@ -244,6 +244,17 @@ body.crt canvas#tank { opacity: 0; }
   display: flex; justify-content: center; align-items: center; gap: 12px;
   margin-top: 12px;
 }
+/* The fish diary (web/stats.ts): a stamp and an entry to a line, the
+   entry on a hanging indent so a wrapped line stays under itself. */
+.dbdiary .dbdiaryrow { display: flex; gap: 10px; line-height: 13px; }
+/* paintDiary (web/stats.ts) sets the width to the widest stamp. */
+.dbdiary .dbdiarydate {
+  flex: none; width: var(--diary-date-w, auto); white-space: nowrap;
+}
+.dbdiary .dbdiaryevent { flex: 1; min-width: 0; }
+.dbdiary .dbdiaryempty { line-height: 15px; }
+/* Its OK at the bottom right, where a Mac OS 8 dialog keeps it. */
+.dbdiary .dbfoot { justify-content: flex-end; }
 .dbkeys .dbkeyrow { display: flex; margin-top: 6px; line-height: 15px; }
 .dbkeys .dbkey {
   flex: none; width: 92px; font: var(--osm-font-system); font-weight: bold;
@@ -490,6 +501,7 @@ body.crt canvas#tank { opacity: 0; }
 .spanel { box-sizing: border-box; height: 100%; padding: 10px 12px 0; overflow: hidden; }
 #sfoot { flex: none; display: flex; align-items: center; gap: 10px; padding: 10px 0; }
 #squiet[hidden] { display: none; }
+#scopymsg { min-width: 0; overflow: hidden; white-space: nowrap; }
 /* Bar, right-aligned percentage, trend arrow; the bar sits on rows
    1..14 of its 17px field row, centered on the text's cap height. */
 .smeter { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
