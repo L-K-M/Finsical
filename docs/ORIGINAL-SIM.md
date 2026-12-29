@@ -186,4 +186,7 @@ no depth, so Finsical seeds one by the art's height.
   no sex, and there are no couplings, eggs or pregnancies yet.
 - **Not yet reimplemented:** the rest of breeding (courtship, eggs,
   pregnancy, genetics), fighting, the auto feeder, sickness pictures
-  and the Mekasia story mail.
+  and the Mekasia story mail. Also the original's second inherited
+  trait (resilience/resistance): Finsical rolls it, saves it and wears
+  it down with sickness like `Start_New_Fish_Sick`/`Cure_Sick_Fish`
+  do, but no rule reads it yet, so it is currently unused (C25-16).

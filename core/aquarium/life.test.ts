@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { Cause, newLife, rescaleStomach, sanitizeLife, stepAge,
-         shock, stomachSize, susceptibleTo } from "./life.js";
+import { Cause, cure, newLife, rescaleStomach, sanitizeLife, startSickness,
+         stepAge, shock, stomachSize, susceptibleTo } from "./life.js";
+import { WHITE_SPOT } from "./disease.js";
 import { makeRng } from "../rng.js";
 import { DEFAULT_CARE } from "../data/species.js";
 import type { SpeciesCare } from "../data/species.js";
@@ -125,5 +126,25 @@ describe("shock", () => {
     expect(step).toBe("applied");       // the shock lands either way
     expect(life.sick).toBeNull();       // as damage, not as sickness
     expect(life.health).toBeLessThan(100);
+  });
+});
+
+describe("resilience (C25-16: documented unused, behavior pinned)", () => {
+  it("sickness wears it down by the severity % and cure restores part of it", () => {
+    const rand = makeRng(8);
+    const care = DEFAULT_CARE;
+    const life = newLife(rand, care, 1000);
+    life.resilience = 80;
+    const ctx = { rand, care, weight: 20,
+                  events: { died: () => {}, sick: () => {}, recovered: () => {} } };
+    // White Spot severity 18: 80 - trunc(80*18/100) = 66.
+    startSickness(life, WHITE_SPOT, ctx);
+    expect(life.resilience).toBe(66);
+    // No rule reads resilience; cure restores trunc(66*18/100) = 11.
+    cure(life, ctx);
+    expect(life.resilience).toBe(77);
+    // The save round-trip keeps it (the field stays, unused).
+    const back = sanitizeLife(life);
+    expect(back?.resilience).toBe(77);
   });
 });
