@@ -547,8 +547,14 @@ function downloadAnchor(href: string, name: string,
     setTimeout(() => URL.revokeObjectURL(href), revokeMs);
 }
 function exportTank(): void {
-  const blob = new Blob([JSON.stringify(tankSnapshot(), null, 2)],
-                        { type: "application/json" });
+  const json = JSON.stringify(tankSnapshot(), null, 2);
+  // WKWebView ignores <a download>: hand the JSON to the shell for a real
+  // NSSavePanel, as takePicture hands it the PNG.
+  if (inNativeShell()) {
+    bus.post({ op: "saveTank", name: "finsical-tank.fins", json });
+    return;
+  }
+  const blob = new Blob([json], { type: "application/json" });
   const href = URL.createObjectURL(blob);
   downloadAnchor(href, "finsical-tank.fins", "revoke", 10_000);
 }
@@ -3292,6 +3298,7 @@ function openImport(): void {
 // so keep the member list in sync by hand.
 const finsicalBridge = {
   feedFish, changeWater, toggleLights, takePicture,
+  exportTank, importTank,
   // Menu clicks land here via evaluateJavaScript — not always a
   // user activation, but unlock() is harmless if resume is blocked.
   toggleCrt: () => { audio.unlock(); setCrt(!crtOn); }, toggleMute,

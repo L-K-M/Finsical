@@ -533,12 +533,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
                 return
             }
             // WKWebView ignores <a download>: Take a Picture posts the
-            // PNG over the bus for a real NSSavePanel instead.
+            // PNG over the bus for a real NSSavePanel instead, and
+            // Export Tank the saved-tank JSON.
             if body["op"] as? String == "savePicture",
                message.webView === webView,
                let name = body["name"] as? String,
                let png = body["png"] as? String {
                 savePicturePng(png, suggestedName: name)
+                return
+            }
+            if body["op"] as? String == "saveTank",
+               message.webView === webView,
+               let name = body["name"] as? String,
+               let json = body["json"] as? String {
+                saveTankJson(json, suggestedName: name)
                 return
             }
             // Tank state carries the Tank menu's live toggles and the
@@ -662,9 +670,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         }
     }
 
-    /// Set while a Take a Picture save panel is up — repeated menu
-    /// clicks must not stack overlapping NSSavePanels.
-    private var picturePanelOpen = false
+    /// Largest Export Tank payload the shell writes out: the page
+    /// refuses to import more than 5 MB, so this only stops a runaway
+    /// post from filling the heap.
+    private static let maxTankExportBytes = 8 * 1024 * 1024
+
+    /// Set while a save panel (Take a Picture, Export Tank) is up —
+    /// repeated menu clicks must not stack overlapping NSSavePanels.
+    private var savePanelOpen = false
 
     /// Take a Picture's save: decode the base64 PNG the page posted and
     /// offer it to a real save panel (WKWebView ignores <a download>).
@@ -674,7 +687,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
             NSLog("Finsical: savePicture payload was not PNG data")
             return
         }
-        guard !picturePanelOpen else {
+        guard !savePanelOpen else {
             NSLog("Finsical: savePicture dropped — a save panel is open")
             return
         }
@@ -684,13 +697,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
             (suggestedName as NSString).lastPathComponent
         panel.allowedContentTypes = [.png]
         panel.canCreateDirectories = true
-        picturePanelOpen = true
+        savePanelOpen = true
         panel.begin { [self] response in
-            picturePanelOpen = false
+            savePanelOpen = false
             guard response == .OK, let url = panel.url else { return }
             do { try data.write(to: url, options: .atomic) }
             catch {
                 NSLog("Finsical: Take a Picture save failed: "
+                      + "\(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Export Tank's save: offer the page's saved-tank JSON to a real
+    /// save panel. .fins has no UTI, so the panel takes any type and the
+    /// suggested name survives as given.
+    private func saveTankJson(_ json: String, suggestedName: String) {
+        guard json.utf8.count <= Self.maxTankExportBytes else {
+            NSLog("Finsical: saveTank payload too large: "
+                  + "\(json.utf8.count) bytes")
+            return
+        }
+        guard !savePanelOpen else {
+            NSLog("Finsical: saveTank dropped — a save panel is open")
+            return
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue =
+            (suggestedName as NSString).lastPathComponent
+        panel.canCreateDirectories = true
+        savePanelOpen = true
+        panel.begin { [self] response in
+            savePanelOpen = false
+            guard response == .OK, let url = panel.url else { return }
+            do { try Data(json.utf8).write(to: url, options: .atomic) }
+            catch {
+                NSLog("Finsical: Export Tank save failed: "
                       + "\(error.localizedDescription)")
             }
         }
@@ -701,6 +743,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
                  " : (() => { throw new Error('window.finsical.takePicture missing') })()"
         webView?.evaluateJavaScript(js) { _, error in
             if let error { NSLog("Finsical: takePicture JS failed: \(error.localizedDescription)") }
+        }
+    }
+
+    /// Tank ▸ Export Tank…: the page posts the saved-tank JSON over the
+    /// bus (saveTank) for the save panel below. Tank ▸ Import Tank…:
+    /// the page's own file input, which WKWebView answers with an open
+    /// panel.
+    @objc func exportTank() {
+        let js = "window.finsical?.exportTank ? window.finsical.exportTank()" +
+                 " : (() => { throw new Error('window.finsical.exportTank missing') })()"
+        webView?.evaluateJavaScript(js) { _, error in
+            if let error { NSLog("Finsical: exportTank JS failed: \(error.localizedDescription)") }
+        }
+    }
+
+    @objc func importTank() {
+        let js = "window.finsical?.importTank ? window.finsical.importTank()" +
+                 " : (() => { throw new Error('window.finsical.importTank missing') })()"
+        webView?.evaluateJavaScript(js) { _, error in
+            if let error { NSLog("Finsical: importTank JS failed: \(error.localizedDescription)") }
         }
     }
 
@@ -1254,6 +1316,12 @@ enum FinsicalApp {
         delegate.setPauseMenuItem(pause)
         tankMenu.addItem(withTitle: "Take a Picture",
                          action: #selector(AppDelegate.takePicture),
+                         keyEquivalent: "")
+        tankMenu.addItem(withTitle: "Export Tank…",
+                         action: #selector(AppDelegate.exportTank),
+                         keyEquivalent: "")
+        tankMenu.addItem(withTitle: "Import Tank…",
+                         action: #selector(AppDelegate.importTank),
                          keyEquivalent: "")
         tankMenu.addItem(.separator())
         tankMenu.addItem(withTitle: "Support the Internet Archive",
