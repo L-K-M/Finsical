@@ -825,11 +825,11 @@ function onTankDown(e: PointerEvent): void {
 
 // ---- the strip's long press -------------------------------------------
 // A touch press on the thermometer strip defers the knock so a long
-// press can read the strip instead — the way #535's long press opens
-// Get Info on the water. If #535 lands, its touch deferral covers the
-// strip too: the strip check in onTankDown must stay first, so the
-// reading wins over the card (the strip is on the glass, in front of
-// every fish, as tipForPoint already rules).
+// press can read the strip instead, the way a held touch on a fish can
+// open Get Info. If the water gets such a gesture, the strip check in
+// onTankDown must stay first, so the reading wins over the card (the
+// strip is on the glass, in front of every fish, as tipForPoint
+// already rules).
 let thermoPress: { pointerId: number; x: number; y: number;
                    clientX: number; clientY: number; fired: boolean;
                    timer: ReturnType<typeof setTimeout> } | null = null;
@@ -844,7 +844,7 @@ function startThermoPress(e: PointerEvent,
   clearThermoPress();
   // Capture pointerId now: the event object may be recycled by the
   // time the timer fires, and a recycled event's pointerId can read
-  // as a different value (#535's wiring notes the same).
+  // as a different value.
   const pointerId = e.pointerId;
   const press = { pointerId, x: p.x, y: p.y, clientX: e.clientX,
                   clientY: e.clientY, fired: false,
