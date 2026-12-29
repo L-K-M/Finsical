@@ -568,13 +568,15 @@ tankFile.addEventListener("change", () => {
   const f = tankFile.files?.[0];
   tankFile.value = ""; // picking the same file twice must re-fire
   if (!f) return;
-  // A view-only copy must not close the picker without a word: say it,
-  // the way setArrange does.
+  // A view-only copy can't take an import — say so instead of dropping
+  // the picked file on the floor. Same words as #528's view-only tab.
   if (!tankOwner) {
-    showAlert({ icon: "caution",
-                text: "This copy of the tank is view only — an imported " +
-                      "tank would not be saved here.",
-                buttons: [{ title: "OK", default: true, cancel: true }] });
+    showAlert({
+      icon: "note",
+      text: "Finsical is already open in another window. This copy is " +
+            "view only — it can't import a tank.",
+      buttons: [{ title: "OK", default: true, cancel: true }],
+    });
     return;
   }
   // A saved tank is a few KB of JSON; anything bigger isn't one, and
