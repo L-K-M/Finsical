@@ -7,6 +7,8 @@ import { DAY_TICKS, Sim } from "../core/sim.js";
 import { hourLabel } from "../core/light.js";
 import { HUNGER_SEEK, QUALITY_SEEK } from "../core/tuning.js";
 import { MEDICINES } from "../core/aquarium/disease.js";
+import { DEFAULT_CARE, tightestLimits } from "../core/data/species.js";
+import type { SpeciesCare } from "../core/data/species.js";
 import type { StatsInput } from "./statsmodel.js";
 
 const base = {
@@ -928,6 +930,29 @@ describe("care from the life model", () => {
     expect(hint({ nitrate: 20 })).toMatch(/Nitrate/);
     // No hint at nitrate's ideal edge.
     expect(hint({ nitrate: 8 })).not.toMatch(/Nitrate/);
+  });
+
+  it("follows the most sensitive fish, hardy tanks included", () => {
+    const care = (ammonia: number, nitrate: [number, number]) => ({
+      ...DEFAULT_CARE, tolerance: { ...DEFAULT_CARE.tolerance,
+        ammonia: { ...DEFAULT_CARE.tolerance.ammonia, idealMax: ammonia },
+        nitrate: { ...DEFAULT_CARE.tolerance.nitrate, idealMax: nitrate[0],
+                   liveMax: nitrate[1] } } });
+    const catfish = care(7, [400, 700]); // the Leopard Catfish's own limits
+    const hint = (cares: SpeciesCare[], a: object): string =>
+      deriveStats({ ...base, aquarium: { ...water, ...a,
+        ...tightestLimits(cares) } }).advice.join(" ");
+    // A tank of hardy fish hears nothing inside their ideal range.
+    expect(hint([catfish], { ammonia: 6.9 })).not.toMatch(/Ammonia/);
+    expect(hint([catfish], { ammonia: 7 })).toMatch(/Ammonia/);
+    expect(hint([catfish], { nitrate: 512 })).not.toMatch(/Nitrate/);
+    expect(hint([catfish], { nitrate: 513 })).toMatch(/Nitrate/);
+    // One ordinary fish among them sets the limit.
+    expect(hint([catfish, DEFAULT_CARE], { ammonia: 2 })).toMatch(/Ammonia/);
+    expect(hint([catfish, DEFAULT_CARE], { nitrate: 20 })).toMatch(/Nitrate/);
+    // Without a living fish the default fish's limits stand.
+    expect(hint([], { ammonia: 1.9 })).not.toMatch(/Ammonia/);
+    expect(hint([], { ammonia: 2 })).toMatch(/Ammonia/);
   });
 
   it("knows which medicines cure what", () => {
