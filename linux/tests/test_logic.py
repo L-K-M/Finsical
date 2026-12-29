@@ -786,6 +786,16 @@ class TestStatePushes(unittest.TestCase):
         self.assertEqual(logic.update_status(s, {}), s)
         self.assertEqual(logic.update_status(s, {"arrange": "yes"}), s)
 
+    def test_update_status_autofeed(self):
+        s = logic.update_status(logic.TankStatus(), {"autoFeed": True})
+        self.assertEqual(s, logic.TankStatus(auto_feed=True))
+        s = logic.update_status(s, {"autoFeed": False})
+        self.assertFalse(s.auto_feed)
+        # Absent or non-boolean values keep the flag.
+        s = logic.update_status(s, {"autoFeed": True})
+        self.assertEqual(logic.update_status(s, {}), s)
+        self.assertEqual(logic.update_status(s, {"autoFeed": "yes"}), s)
+
     def test_pause_label(self):
         self.assertEqual(logic.pause_label(False), "Pause Simulation")
         self.assertEqual(logic.pause_label(True), "Resume Simulation")
@@ -824,6 +834,12 @@ class TestScripts(unittest.TestCase):
             " : (() => { throw new Error("
             "'window.finsical.toggleArrange missing') })()",
         )
+
+    def test_the_feeder_and_the_tank_file_are_callable(self):
+        for function in ("toggleAutoFeed", "exportTankText", "importTankText"):
+            self.assertIn(function, logic.TANK_FUNCTIONS)
+            self.assertIn(f"window.finsical.{function}()",
+                          logic.tank_call_script(function))
 
     def test_scripts_have_balanced_brackets(self):
         scripts = [
@@ -1140,6 +1156,46 @@ class TestPicture(unittest.TestCase):
                 logic.write_file_atomic(
                     os.path.join(d, "missing", "x.png"), b"x"
                 )
+
+
+class TestTankFile(unittest.TestCase):
+    def test_file_text_is_the_files_utf8(self):
+        self.assertEqual(
+            logic.tank_file_text('{"v": 2}'.encode("utf-8")), '{"v": 2}'
+        )
+        self.assertEqual(logic.tank_file_text("Nemo\n".encode()), "Nemo\n")
+
+    def test_file_text_is_empty_for_anything_but_a_small_utf8_file(self):
+        # Empty text gets the page's "isn't a tank" note.
+        too_big = b"x" * (logic.TANK_FILE_MAX_BYTES + 1)
+        for data in (None, "", 5, b"\xff\xfe\x00x", too_big):
+            self.assertEqual(logic.tank_file_text(data), "")
+
+    def test_import_script_carries_the_text_as_a_string_literal(self):
+        text = '{"v": 2, "name": "N\u00e9mo"}'
+        self.assertEqual(
+            logic.tank_import_script(text),
+            "window.finsical?.importTankText"
+            " ? window.finsical.importTankText("
+            + json.dumps(text)
+            + ") : (() => { throw new Error("
+            "'window.finsical.importTankText missing') })()",
+        )
+        for text in (
+            'a "quoted" \\ backslash',
+            "line\u2028separators\u2029 and \u2028marks",
+            "N\u00e9m\u00f6 \U0001f420",
+            "",
+            "'; drop table; //",
+            "a \u0000 nul",
+        ):
+            with self.subTest(text=text):
+                script = logic.tank_import_script(text)
+                literal = re.search(
+                    r"importTankText\((.*)\) : \(\(\) =>", script
+                ).group(1)
+                self.assertEqual(json.loads(literal), text)
+                self.assertTrue(script.isascii())
 
 
 class TestCrashLimiter(unittest.TestCase):

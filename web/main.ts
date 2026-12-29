@@ -54,7 +54,7 @@ import { placeholderFrames } from "./placeholder.js";
 import { corpseSprite } from "./corpse.js";
 import { needsCleanPicture } from "./picture.js";
 import { capRefusal, entryKey, entryOfSlot, entryStem, legacyEntries,
-         partName, restoredFish, savedFish } from "./tankmodel.js";
+         partName, readTankText, restoredFish, savedFish } from "./tankmodel.js";
 import { nextNotice, noticePoint } from "./curiosity.js";
 import type { Notice } from "./curiosity.js";
 import { laserAim } from "./laser.js";
@@ -547,10 +547,15 @@ function downloadAnchor(href: string, name: string,
     setTimeout(() => URL.revokeObjectURL(href), revokeMs);
 }
 function exportTank(): void {
-  const blob = new Blob([JSON.stringify(tankSnapshot(), null, 2)],
-                        { type: "application/json" });
+  const blob = new Blob([exportTankText()], { type: "application/json" });
   const href = URL.createObjectURL(blob);
   downloadAnchor(href, "finsical-tank.fins", "revoke", 10_000);
+}
+/** The tank as the text of a `.fins` file: for the browser's download
+ *  (exportTank) and for the Mac and Linux shells' save panels
+ *  (finsicalBridge), which read it through the bridge. */
+function exportTankText(): string {
+  return JSON.stringify(tankSnapshot(), null, 2);
 }
 
 const tankFile = document.createElement("input");
@@ -561,53 +566,75 @@ document.body.appendChild(tankFile);
 tankFile.addEventListener("change", () => {
   const f = tankFile.files?.[0];
   tankFile.value = ""; // picking the same file twice must re-fire
-  if (!f || !tankOwner) return;
-  // A saved tank is a few KB of JSON; anything bigger isn't one, and
-  // a huge file would freeze the tab in JSON.parse before parseTank
-  // ever saw it.
-  if (f.size > 5_000_000) {
-    showAlert({ icon: "caution",
-                text: "That file is too big to be a Finsical tank.",
-                buttons: [{ title: "OK", default: true, cancel: true }] });
-    return;
-  }
-  void f.text().then((text) => {
-    const parsed = parseTank(JSON.parse(text));
-    if (!parsed) {
-      showAlert({ icon: "caution",
-                  text: "That file isn't a Finsical tank.",
-                  buttons: [{ title: "OK", default: true, cancel: true }] });
-      return;
-    }
-    // The launch path does the rest: roster, add-ons, scenery. Write
-    // and reload rather than swap a live tank out from under the sim.
-    try {
-      // Keep the outgoing tank recoverable — import has no confirm.
-      // Skip the write when there's nothing to back up: an empty
-      // string isn't valid JSON and would need special-casing later.
-      try {
-        const prior = localStorage.getItem(SAVE_KEY);
-        if (prior !== null)
-          localStorage.setItem(SAVE_KEY + ".bak", prior);
-      } catch { /* backup is best-effort */ }
-      localStorage.setItem(SAVE_KEY, JSON.stringify(parsed));
-    } catch {
-      showAlert({ icon: "caution",
-                  text: "The tank couldn't be saved — storage is " +
-                        "unavailable.",
-                  buttons: [{ title: "OK", default: true, cancel: true }] });
-      return;
-    }
-    // Reload fires pagehide/visibilitychange, whose saveTank calls
-    // would overwrite the import with a snapshot of the old tank.
-    suppressSave = true;
-    location.reload();
-  }).catch(() => {
-    showAlert({ icon: "caution",
-                text: "That file couldn't be read as a tank.",
-                buttons: [{ title: "OK", default: true, cancel: true }] });
-  });
+  if (!f) return;
+  // installTankText owns the size limit and the view-only answer.
+  void f.text().then(importTankText, () => showAlert({
+    icon: "caution",
+    text: "That file couldn't be read as a tank.",
+    buttons: [{ title: "OK", default: true, cancel: true }],
+  }));
 });
+
+/** What became of a tank file offered as text (installTankText). */
+type TankImport = "ok" | "too big" | "not a tank" | "not saved" |
+                  "view only";
+
+/** Make the tank in `text` this page's tank: Import Tank's file picker
+ *  and the Mac and Linux shells' open panels both end here, so the
+ *  checks, the backup and the wording cannot drift apart. Returns
+ *  "ok" once the tank is written; the page then reloads into it, and
+ *  the launch path does the rest (roster, add-ons, scenery) rather than
+ *  swap a live tank out from under the sim. */
+function installTankText(text: unknown): TankImport {
+  // A view-only copy owns nothing to write. Say so here: its picker
+  // closed without an answer otherwise.
+  if (!tankOwner) return "view only";
+  const read = typeof text === "string" ? readTankText(text) : "not a tank";
+  if (typeof read === "string") return read;
+  const parsed = parseTank(read.raw);
+  if (!parsed) return "not a tank";
+  try {
+    // Keep the outgoing tank recoverable — import has no confirm.
+    // Skip the write when there's nothing to back up: an empty
+    // string isn't valid JSON and would need special-casing later.
+    try {
+      const prior = localStorage.getItem(SAVE_KEY);
+      if (prior !== null)
+        localStorage.setItem(SAVE_KEY + ".bak", prior);
+    } catch { /* backup is best-effort */ }
+    localStorage.setItem(SAVE_KEY, JSON.stringify(parsed));
+  } catch { return "not saved"; }
+  // Reload fires pagehide/visibilitychange, whose saveTank calls
+  // would overwrite the import with a snapshot of the old tank.
+  suppressSave = true;
+  location.reload();
+  return "ok";
+}
+
+/** Why a tank file was not installed, in the note that says it. */
+function tankImportNote(result: Exclude<TankImport, "ok">): string {
+  switch (result) {
+    case "too big": return "That file is too big to be a Finsical tank.";
+    case "not a tank": return "That file isn't a Finsical tank.";
+    case "not saved":
+      return "The tank couldn't be saved — storage is unavailable.";
+    case "view only":
+      return "This copy of the tank is view only, so it can't take " +
+             "another tank.";
+  }
+}
+
+/** Import a tank from text: the picker's file, or one a shell read and
+ *  hands over (finsicalBridge). A refused file gets its note here, so
+ *  every path answers; the result goes back to the shell for its log. */
+function importTankText(text: unknown): TankImport {
+  const result = installTankText(text);
+  if (result !== "ok")
+    showAlert({ icon: "caution", text: tankImportNote(result),
+                buttons: [{ title: "OK", default: true, cancel: true }] });
+  return result;
+}
+
 function importTank(): void { tankFile.click(); }
 
 window.addEventListener("pagehide", saveTank);
@@ -2034,6 +2061,7 @@ function sendState(): void {
     op: "state",
     boot,
     paused,
+    autoFeed,
     names: namesOn,
     arrange: arranging,
     // The native shell retunes the window's aspect to the machine's
@@ -3131,11 +3159,14 @@ function feedFish(): void {
   audio.feed(panFor(x, TANK.width));
   requestPaint();
 }
-function toggleAutoFeed(): void {
+/** Switch the feeder and return whether it is now on, so the native
+ *  menus' checkmarks are right before the next state push. */
+function toggleAutoFeed(): boolean {
   audio.unlock(); // Tank ▸ Auto-Feed can be the first gesture
   autoFeed = !autoFeed;
   savePreference(AUTOFEED_KEY, autoFeed ? "1" : "0");
   postState();
+  return autoFeed;
 }
 function feederDrop(): void {
   const x = 30 + Math.random() * (TANK.width - 60);
@@ -3285,13 +3316,19 @@ function openImport(): void {
   if (zen) setZen(false);
   importPanel.open();
 }
-// Only what the native menu actually calls — Swift's Import Add-ons
-// opens its own window, and Auto Feed, Degauss and Zen have no menu
-// item to reach them through here. The type documents the bridge shape
-// for this side only: Swift's evaluateJavaScript strings are untyped,
-// so keep the member list in sync by hand.
+// Only what the native menus actually call — Swift's Import Add-ons
+// opens its own window, and Degauss and Zen have no menu item to reach
+// them through here. The type documents the bridge shape for this side
+// only: Swift's evaluateJavaScript strings are untyped, and the Linux
+// shell's TANK_FUNCTIONS names them again, so keep the member list in
+// sync by hand.
 const finsicalBridge = {
   feedFish, changeWater, toggleLights, takePicture,
+  // Returns the new flag, like togglePause.
+  toggleAutoFeed,
+  // The tank as .fins text for the shells' save panels, and a file's
+  // text from their open panels (see importTankText).
+  exportTankText, importTankText,
   // Menu clicks land here via evaluateJavaScript — not always a
   // user activation, but unlock() is harmless if resume is blocked.
   toggleCrt: () => { audio.unlock(); setCrt(!crtOn); }, toggleMute,

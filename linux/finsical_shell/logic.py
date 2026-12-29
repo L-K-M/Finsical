@@ -867,6 +867,7 @@ class TankStatus:
     muted: bool = False
     paused: bool = False
     arrange_on: bool = False
+    auto_feed: bool = False
 
 
 def update_status(status: TankStatus, state: dict) -> TankStatus:
@@ -887,6 +888,8 @@ def update_status(status: TankStatus, state: dict) -> TankStatus:
         status = replace(status, paused=state["paused"])
     if isinstance(state.get("arrange"), bool):
         status = replace(status, arrange_on=state["arrange"])
+    if isinstance(state.get("autoFeed"), bool):
+        status = replace(status, auto_feed=state["autoFeed"])
     return status
 
 
@@ -910,6 +913,9 @@ TANK_FUNCTIONS = frozenset(
         "togglePause",
         "takePicture",
         "save",
+        "toggleAutoFeed",
+        "exportTankText",
+        "importTankText",
     }
 )
 
@@ -1121,6 +1127,47 @@ def decode_picture(png_base64: Any) -> Optional[bytes]:
     return data if data.startswith(PNG_SIGNATURE) else None
 
 
+# ---------------------------------------------------------------------------
+# Export Tank and Import Tank (macos/Finsical.swift exportTank and
+# importTank). The page owns the file format: it hands the tank over as
+# the text of a .fins file, and installs a tank from that text (it
+# keeps the current tank as a backup, reloads into the new one, or
+# shows why it refused the file).
+
+# The page's own limit on a tank file (web/tankmodel.ts
+# TANK_FILE_MAX_CHARS): a saved tank is a few KB of JSON, so a bigger
+# file is not read at all.
+TANK_FILE_MAX_BYTES = 5_000_000
+DEFAULT_TANK_NAME = "finsical-tank.fins"
+
+
+def tank_file_text(data: Optional[bytes]) -> str:
+    """The text to hand the page for a tank file holding `data`: its
+    UTF-8, or "" when there are no bytes, too many, or not UTF-8. Empty
+    text gets the page's "isn't a tank" note, which is also true of
+    such a file, so the answer is the same on every path."""
+    if not isinstance(data, bytes) or len(data) > TANK_FILE_MAX_BYTES:
+        return ""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return ""
+
+
+def tank_import_script(text: str) -> str:
+    """Call window.finsical.importTankText with a tank file's text: it
+    installs the tank (and reloads) or shows its refusal, and answers
+    with the outcome. The text goes in as a JSON string literal with
+    every non-ASCII character escaped, which is a JavaScript string
+    literal too whatever the file holds."""
+    return (
+        "window.finsical?.importTankText"
+        f" ? window.finsical.importTankText({json.dumps(text)})"
+        " : (() => { throw new Error('window.finsical.importTankText"
+        " missing') })()"
+    )
+
+
 def picture_file_name(suggested: Any) -> str:
     """The page's suggested file name without any directory parts."""
     if not isinstance(suggested, str):
@@ -1256,6 +1303,7 @@ APP_MENU: tuple[Optional[MenuEntry], ...] = (
     MenuEntry("prefs", "Preferences\u2026", ("<Control>comma",)),
     None,
     MenuEntry("feed", "Feed Fish", ("<Control>f",)),
+    MenuEntry("autofeed", "Auto-Feed"),
     MenuEntry("water", "Change Water"),
     MenuEntry("crt", "CRT Effect", ("<Control>r",)),
     MenuEntry("lamp", "Lamp On", ("<Control>l",)),
@@ -1263,6 +1311,8 @@ APP_MENU: tuple[Optional[MenuEntry], ...] = (
     MenuEntry("mute", "Mute Sound", ("<Control><Alt>s",)),
     MenuEntry("pause", pause_label(False), ("<Control>p",)),
     MenuEntry("picture", "Take a Picture"),
+    MenuEntry("export", "Export Tank\u2026"),
+    MenuEntry("import-tank", "Import Tank\u2026"),
     None,
     MenuEntry(
         "larger",
@@ -1306,6 +1356,7 @@ MENU_BAR: tuple[MenuBarMenu, ...] = (
             "import",
             None,
             "feed",
+            "autofeed",
             "water",
             "crt",
             "lamp",
@@ -1313,6 +1364,8 @@ MENU_BAR: tuple[MenuBarMenu, ...] = (
             "mute",
             "pause",
             "picture",
+            "export",
+            "import-tank",
             None,
             "donate",
         ),

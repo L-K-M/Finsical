@@ -44,6 +44,44 @@ export function capRefusal(have: number, adding: number,
          `${room} more. Release ${adding - room} from Tank Overview first.`;
 }
 
+/** Most characters a tank file may hold. A saved tank is a few KB of
+ *  JSON; anything bigger isn't one, and a huge file would freeze the
+ *  tab in JSON.parse. */
+export const TANK_FILE_MAX_CHARS = 5_000_000;
+
+/** The shape every tank file has, whatever else it carries: its save
+ *  version and the two lists the tank is rebuilt from. */
+export interface TankFile {
+  v: 1 | 2;
+  fish: unknown[];
+  addons: unknown[];
+  [key: string]: unknown;
+}
+
+/** Why a text is no tank file. */
+export type TankTextProblem = "too big" | "not a tank";
+
+/** A tank file's JSON, or why the text cannot be one: too long, not
+ *  JSON, or JSON without a tank's shape. The per-add-on checks stay
+ *  with the tank page's parseTank, which needs the import listing's
+ *  rules. The file picker and the Mac and Linux shells, which hand
+ *  over a file's text, both come through here. */
+export function readTankText(text: string,
+                             maxChars = TANK_FILE_MAX_CHARS):
+    { raw: TankFile } | TankTextProblem {
+  if (text.length > maxChars) return "too big";
+  // A byte-order mark that a shell's decoding left behind (an editor
+  // on Windows writes one); JSON.parse does not skip it.
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  let raw: unknown;
+  try { raw = JSON.parse(text); } catch { return "not a tank"; }
+  const s = raw as Partial<TankFile> | null;
+  if ((s?.v !== 1 && s?.v !== 2) || !Array.isArray(s.fish) ||
+      !Array.isArray(s.addons))
+    return "not a tank";
+  return { raw: s as TankFile };
+}
+
 /** sheetByEntry's key: an add-on URL and one of its entries. URLs can
  * hold '#' (zip fragments) but never a newline. */
 export const entryKey = (url: string, entry: string): string =>

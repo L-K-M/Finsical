@@ -9,6 +9,7 @@ Import only after app.py has chosen the GDK backend.
 from __future__ import annotations
 
 import enum
+import json
 from typing import Any, Optional
 
 from gi.repository import GLib
@@ -31,6 +32,10 @@ HANG_POLICY = logic.HangPolicy(interval_s=1, timeout_s=6.0)
 # Blocks the tank's main thread for good once the evaluation returns,
 # as a deadlock in WebKit (bug 330031) did.
 HANG_SCRIPT = "setTimeout(() => { for (;;) {} }, 0)"
+# The IMPORT step imports the exported tank with this tick count: a
+# value no naturally running tank has reached, so the reloaded page's
+# first state proves the import (the count only grows from there).
+IMPORTED_TICKS = 7_654_321
 
 
 class Step(enum.Enum):
@@ -62,6 +67,16 @@ class Step(enum.Enum):
     )
     MENU_CALL = ("the menu's Pause Simulation reaches the tank and back", 10)
     PICTURE = ("the menu's Take a Picture hands the shell a PNG", 15)
+    EXPORT = (
+        "the menu's Export Tank hands the shell the tank as a .fins"
+        " file's text",
+        15,
+    )
+    IMPORT = (
+        "the menu's Import Tank installs a tank and the tank page comes"
+        " back with it",
+        30,
+    )
     HANG = (
         "a tank that stops answering has its web process ended and comes"
         " back",
@@ -93,6 +108,9 @@ class SmokeTest(Observer):
         self._boot: Any = None
         self._hung_boot: Any = None
         self._watchdog_fired = False
+        # The boot id of the page the IMPORT step's import replaces.
+        self._import_boot: Any = None
+        self._import_text: Optional[str] = None
 
     # -- Observer ------------------------------------------------------------
 
@@ -125,6 +143,13 @@ class SmokeTest(Observer):
             self._begin(Step.PICTURE)
             self._app.activate_action("picture", None)
         elif (
+            self._step is Step.IMPORT
+            and msg.get("boot") != self._import_boot
+            and isinstance(msg.get("tickCount"), int)
+            and IMPORTED_TICKS <= msg["tickCount"] < IMPORTED_TICKS + 300
+        ):
+            self._freeze_tank()
+        elif (
             self._step is Step.HANG
             and self._watchdog_fired
             and self._boot != self._hung_boot
@@ -148,8 +173,36 @@ class SmokeTest(Observer):
         if not name.endswith(".png"):
             self._fail(f"the picture's suggested name {name!r} is not .png")
             return True
-        self._freeze_tank()
+        self._begin(Step.EXPORT)
+        self._app.activate_action("export", None)
         return True  # no save dialog in a test run
+
+    def tank_file_offered(self, name: str, text: str) -> bool:
+        if self._step is not Step.EXPORT:
+            return False
+        assert self._app is not None
+        if not name.endswith(".fins"):
+            self._fail(f"the tank file's suggested name {name!r} is not .fins")
+            return True
+        try:
+            tank = json.loads(text)
+            fish = tank["fish"]
+        except (ValueError, KeyError, TypeError) as e:
+            self._fail(f"the tank file is not one ({e}): {text[:80]!r}")
+            return True
+        if tank.get("v") not in (1, 2) or not isinstance(fish, list):
+            self._fail(f"the tank file has no tank in it: {text[:80]!r}")
+            return True
+        # The same tank comes back in with a tick count of its own.
+        tank["tickCount"] = IMPORTED_TICKS
+        self._import_text = json.dumps(tank)
+        self._import_boot = self._boot
+        self._begin(Step.IMPORT)
+        self._app.activate_action("import-tank", None)
+        return True  # no save dialog in a test run
+
+    def tank_text_to_import(self) -> Optional[str]:
+        return self._import_text
 
     def client_posted(
         self, client: ClientWindow, handler: str, msg: Any

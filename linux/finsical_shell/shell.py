@@ -73,6 +73,16 @@ class Observer:
         dialog)."""
         return False
 
+    def tank_file_offered(self, name: str, text: str) -> bool:
+        """Export Tank delivered the tank as a .fins file's text; True
+        means handled (no save dialog)."""
+        return False
+
+    def tank_text_to_import(self) -> Optional[str]:
+        """Import Tank is about to ask for a file; text here is imported
+        instead (a test run)."""
+        return None
+
     def quit_finished(self, via_timeout: bool) -> None:
         pass
 
@@ -106,8 +116,8 @@ class FinsicalApp(Gtk.Application):
         self._save_source = 0
         self._quitting = False
         self._about: Optional[Gtk.AboutDialog] = None
-        # Take a Picture's save dialog while it is up: repeated clicks
-        # must not stack dialogs.
+        # Take a Picture's or Export Tank's save dialog while it is up:
+        # repeated clicks must not stack dialogs.
         self._picture_dialog: Optional[Gtk.FileDialog] = None
         self.tank: Optional[TankWindow] = None
         self.clients: Optional[ClientHost] = None
@@ -316,6 +326,8 @@ class FinsicalApp(Gtk.Application):
             "water": lambda: self._call_tank("changeWater"),
             "pause": self._toggle_pause,
             "picture": lambda: self._call_tank("takePicture"),
+            "export": self._export_tank,
+            "import-tank": self._import_tank,
             "larger": lambda: self._step_tank(logic.SizeStep.LARGER),
             "smaller": lambda: self._step_tank(logic.SizeStep.SMALLER),
             "donate": lambda: open_in_browser(logic.DONATE_URL),
@@ -340,6 +352,7 @@ class FinsicalApp(Gtk.Application):
                 self._status.arrange_on,
                 lambda: self._call_tank("toggleArrange"),
             ),
+            "autofeed": (self._status.auto_feed, self._toggle_autofeed),
             "float-above": (
                 self._settings.get(WindowPref.FLOAT_ABOVE),
                 lambda: self._toggle_pref(WindowPref.FLOAT_ABOVE),
@@ -441,6 +454,7 @@ class FinsicalApp(Gtk.Application):
             ("lamp", s.lamp_on),
             ("mute", s.muted),
             ("arrange", s.arrange_on),
+            ("autofeed", s.auto_feed),
         ):
             self._action(name).set_state(GLib.Variant.new_boolean(on))
         self._action("crt").set_enabled(s.crt_available)
@@ -474,6 +488,144 @@ class FinsicalApp(Gtk.Application):
             self._menu_changed()
 
         self._call_tank("togglePause", paused)
+
+    def _toggle_autofeed(self) -> None:
+        # toggleAutoFeed returns the new flag: check the item at once
+        # rather than wait for the state push.
+        def on(value: Any) -> None:
+            if value is None or not value.is_boolean():
+                log.warning("toggleAutoFeed returned a non-boolean result")
+                return
+            self._status = logic.update_status(
+                self._status, {"autoFeed": value.to_boolean()}
+            )
+            self._sync_status_actions()
+
+        self._call_tank("toggleAutoFeed", on)
+
+    def _export_tank(self) -> None:
+        def got(value: Any, error: Optional[GLib.Error]) -> None:
+            if error is not None:
+                log.warning("exportTankText failed: %s", error.message)
+                return
+            if value is None or not value.is_string():
+                log.warning("exportTankText returned no text")
+                return
+            self._save_tank_file(value.to_string())
+
+        self._call_tank("exportTankText", got)
+
+    @staticmethod
+    def _tank_filter() -> Gtk.FileFilter:
+        tank_filter = Gtk.FileFilter()
+        tank_filter.set_name("Finsical tank")
+        tank_filter.add_pattern("*.fins")
+        tank_filter.add_mime_type("application/json")
+        return tank_filter
+
+    def _save_tank_file(self, text: str) -> None:
+        """Offer the tank to a save dialog as a .fins file, as Take a
+        Picture offers its PNG."""
+        if self._observer.tank_file_offered(logic.DEFAULT_TANK_NAME, text):
+            return
+        if self._picture_dialog is not None:
+            log.info("Export Tank dropped: a save dialog is open")
+            return
+        assert self.tank is not None
+        tank_filter = self._tank_filter()
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(tank_filter)
+        # Asks before overwriting; in a sandbox it is the portal's dialog.
+        dialog = Gtk.FileDialog(
+            title="Export Tank",
+            initial_name=logic.DEFAULT_TANK_NAME,
+            filters=filters,
+            default_filter=tank_filter,
+        )
+
+        def saved(d: Gtk.FileDialog, result: Gio.AsyncResult) -> None:
+            self._picture_dialog = None
+            try:
+                file = d.save_finish(result)
+            except GLib.Error as e:
+                dismissed = e.matches(
+                    Gtk.DialogError.quark(), Gtk.DialogError.DISMISSED
+                )
+                if not dismissed:
+                    log.warning(
+                        "Export Tank: the save dialog failed: %s", e.message
+                    )
+                return
+            path = file.get_path() if file is not None else None
+            if path is None:
+                log.warning("Export Tank: the chosen file has no path")
+                return
+            try:
+                logic.write_file_atomic(
+                    path, text.encode("utf-8"), 0o666
+                )
+            except OSError as e:
+                log.warning("Export Tank: could not save %s: %s", path, e)
+
+        self._picture_dialog = dialog
+        dialog.save(self.tank.window, None, saved)
+
+    def _import_tank(self) -> None:
+        if self.tank is None:
+            log.warning("Import Tank skipped: no tank")
+            return
+        text = self._observer.tank_text_to_import()
+        if text is not None:
+            self._send_tank_text(text)
+            return
+        tank_filter = self._tank_filter()
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(tank_filter)
+        dialog = Gtk.FileDialog(
+            title="Import Tank", filters=filters, default_filter=tank_filter
+        )
+
+        def opened(d: Gtk.FileDialog, result: Gio.AsyncResult) -> None:
+            try:
+                file = d.open_finish(result)
+            except GLib.Error as e:
+                dismissed = e.matches(
+                    Gtk.DialogError.quark(), Gtk.DialogError.DISMISSED
+                )
+                if not dismissed:
+                    log.warning(
+                        "Import Tank: the open dialog failed: %s", e.message
+                    )
+                return
+            if file is None:
+                return
+            try:
+                _ok, contents, _etag = file.load_contents(None)
+            except GLib.Error as e:
+                log.warning(
+                    "Import Tank: could not read the file: %s", e.message
+                )
+                return
+            self._send_tank_text(logic.tank_file_text(contents))
+
+        dialog.open(self.tank.window, None, opened)
+
+    def _send_tank_text(self, text: str) -> None:
+        if self.tank is None:
+            return
+
+        def done(value: Any, error: Optional[GLib.Error]) -> None:
+            if error is not None:
+                log.warning("importTankText failed: %s", error.message)
+            elif (
+                value is not None
+                and value.is_string()
+                and value.to_string() != "ok"
+            ):
+                # The page has said why in its own note.
+                log.info("Import Tank: %s", value.to_string())
+
+        self.tank.page.evaluate(logic.tank_import_script(text), done)
 
     def _step_tank(self, step: logic.SizeStep) -> None:
         if self.tank is not None:

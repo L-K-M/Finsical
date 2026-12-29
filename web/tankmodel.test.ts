@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { capRefusal, entryKey, entryOfSlot, entryStem, legacyEntries,
-         partName, restoredFish, savedFish } from "./tankmodel.js";
+         partName, readTankText, restoredFish, savedFish,
+         TANK_FILE_MAX_CHARS } from "./tankmodel.js";
 import type { Fish } from "../core/sim.js";
 import { Sim } from "../core/sim.js";
 import { newLife } from "../core/aquarium/life.js";
@@ -53,6 +54,38 @@ describe("capRefusal", () => {
     expect(capRefusal(11, 2, 12)).toBe(
       "This add-on brings 2 fish, and the tank has room for 1 more. " +
       "Release 1 from Tank Overview first.");
+  });
+});
+
+describe("readTankText", () => {
+  const tank = { v: 2, tickCount: 5, waterQuality: 1, fish: [], addons: [],
+                 journal: [{ date: "2026-12-29", event: "Golden meal!" }] };
+
+  it("reads a tank file's JSON, whatever else it carries", () => {
+    expect(readTankText(JSON.stringify(tank))).toEqual({ raw: tank });
+    expect(readTankText('{ "v": 1, "fish": [{}], "addons": [], "x": 1 }'))
+      .toEqual({ raw: { v: 1, fish: [{}], addons: [], x: 1 } });
+    // A file with a BOM or surrounding whitespace is still the file.
+    expect(readTankText("\ufeff" + JSON.stringify(tank) + "\n"))
+      .toEqual({ raw: tank });
+  });
+
+  it("refuses a file over the limit before parsing it", () => {
+    expect(readTankText("[]", 1)).toBe("too big");
+    expect(readTankText("x".repeat(TANK_FILE_MAX_CHARS + 1)))
+      .toBe("too big");
+    // Not JSON either way: the size answer comes first.
+    expect(readTankText('{', 0)).toBe("too big");
+  });
+
+  it("refuses text that is not JSON, or JSON without a tank's shape", () => {
+    for (const text of ["", "{", "not json"])
+      expect(readTankText(text)).toBe("not a tank");
+    for (const bad of [null, 5, "tank", [], {},
+                      { v: 3, fish: [], addons: [] },
+                      { v: 2, fish: {}, addons: [] },
+                      { v: 2, fish: [], addons: null }])
+      expect(readTankText(JSON.stringify(bad))).toBe("not a tank");
   });
 });
 

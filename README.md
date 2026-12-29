@@ -234,6 +234,11 @@ and has the controls to keep it on its Keeping tab:
   Frozen stops aging, hunger, water simulation and medicine dissolving,
   but fish keep swimming. It stays with an exported tank.
   **Pause Simulation** also stops swimming and feeding.
+- **Auto-Feed** (the Tank menu, checked while on): drops a pellet every
+  45 minutes of tank time, so a tank that stays on screen is fed while
+  you are away from the desk. It stops with the tank: a paused or
+  hidden tank is not fed, and it waits while four pellets are still
+  uneaten.
 
 Fish fall sick when poor water, hunger or shocks wear their health
 down, and a sick fish can pass its disease to the weakest fish in the
@@ -252,6 +257,7 @@ Menu commands in the app:
 | Tank Stats | Tank | Shift-Cmd-S |
 | Import Add-ons… | Tank | Cmd-I |
 | Feed Fish | Tank | Cmd-F |
+| Auto-Feed (checked while on) | Tank | |
 | Change Water (the last change set in Tank Stats) | Tank | |
 | CRT Effect (checked while on) | Tank | Cmd-R |
 | Lamp On (checked while on) | Tank | Cmd-L |
@@ -259,6 +265,8 @@ Menu commands in the app:
 | Arrange Decorations (checked while on) | Tank | |
 | Mute Sound (checked while muted) | Tank | Option-Cmd-S |
 | Pause Simulation, Resume Simulation | Tank | Cmd-P |
+| Take a Picture | Tank | |
+| Export Tank…, Import Tank… | Tank | |
 | Clean Up (browser build only; the fish line up in a grid for a few seconds) | Tank | |
 | Support the Internet Archive | Tank | (opens archive.org/donate in your browser) |
 | Close, Minimize | Window | Cmd-W, Cmd-M |
@@ -437,6 +445,14 @@ which uninstalling deletes. Android's cloud backup covers it only while
 the app's data stays under Android's 25 MB limit, and the add-on cache
 usually grows past that, so don't count on a restore bringing back your
 tank; Export Tank saves a copy you can import again.
+
+**Export Tank…** saves a tank as a `.fins` file and **Import Tank…**
+opens one, from the Tank menu on macOS and Linux and from the tank
+page's menu bar in a browser and on Android. That is how a tank moves
+to another computer, or survives a cleared profile. The file names each
+installed add-on by its address, so the add-ons are fetched again when
+the imported tank first opens; files you dropped onto the tank are not
+in it.
 
 The only network host Finsical contacts is archive.org, for add-on listings
 and downloads. Other web links open in your default browser.

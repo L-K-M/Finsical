@@ -561,6 +561,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
                 if let p = body["paused"] as? Bool {
                     syncPauseMenu(paused: p)
                 }
+                if let af = body["autoFeed"] as? Bool {
+                    autoFeedOn = af
+                }
                 if let n = body["names"] as? Bool {
                     namesOn = n
                 }
@@ -662,8 +665,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         }
     }
 
-    /// Set while a Take a Picture save panel is up — repeated menu
-    /// clicks must not stack overlapping NSSavePanels.
+    /// Set while a Take a Picture or Export Tank save panel is up —
+    /// repeated menu clicks must not stack overlapping NSSavePanels.
     private var picturePanelOpen = false
 
     /// Take a Picture's save: decode the base64 PNG the page posted and
@@ -702,6 +705,115 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         webView?.evaluateJavaScript(js) { _, error in
             if let error { NSLog("Finsical: takePicture JS failed: \(error.localizedDescription)") }
         }
+    }
+
+    /// Tank ▸ Auto-Feed. The page owns the switch; the bridge answers
+    /// with the new state, so the checkmark is right before the next push.
+    @objc func toggleAutoFeed() {
+        let js = "window.finsical?.toggleAutoFeed ? window.finsical.toggleAutoFeed()" +
+                 " : (() => { throw new Error('window.finsical.toggleAutoFeed missing') })()"
+        webView?.evaluateJavaScript(js) { result, error in
+            if let error {
+                NSLog("Finsical: toggleAutoFeed JS failed: \(error.localizedDescription)")
+                return
+            }
+            if let on = result as? Bool { self.autoFeedOn = on }
+        }
+    }
+
+    /// A Finsical tank file (.fins): the app's own type, declared in
+    /// Info.plist, so the panels keep the extension. JSON is the
+    /// fallback for a system that has not registered the declaration.
+    private static let tankFileType = UTType("ch.lkmc.Finsical.tank")
+        ?? UTType(filenameExtension: "fins") ?? .json
+    private static let tankFileName = "finsical-tank.fins"
+
+    /// Tank ▸ Export Tank…. WKWebView ignores <a download>, as it does
+    /// for Take a Picture: the page hands over the tank as the text of
+    /// a .fins file, and a real save panel puts it where the user asks.
+    @objc func exportTank() {
+        let js = "window.finsical?.exportTankText ? window.finsical.exportTankText()" +
+                 " : (() => { throw new Error('window.finsical.exportTankText missing') })()"
+        webView?.evaluateJavaScript(js) { result, error in
+            if let error {
+                NSLog("Finsical: exportTank JS failed: \(error.localizedDescription)")
+                return
+            }
+            guard let text = result as? String else {
+                NSLog("Finsical: exportTank returned no text")
+                return
+            }
+            self.saveTankText(text)
+        }
+    }
+
+    private func saveTankText(_ text: String) {
+        guard !picturePanelOpen else {
+            NSLog("Finsical: Export Tank dropped — a save panel is open")
+            return
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = Self.tankFileName
+        panel.allowedContentTypes = [Self.tankFileType]
+        panel.canCreateDirectories = true
+        picturePanelOpen = true
+        panel.begin { [self] response in
+            picturePanelOpen = false
+            guard response == .OK, let url = panel.url else { return }
+            do { try Data(text.utf8).write(to: url, options: .atomic) }
+            catch {
+                NSLog("Finsical: Export Tank save failed: "
+                      + "\(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Tank ▸ Import Tank…. The page checks the file, keeps the current
+    /// tank as its backup and reloads into the new one, or says why it
+    /// refused it, so both desktops and the browser answer the same way.
+    @objc func importTank() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [Self.tankFileType, .json]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.begin { [self] response in
+            guard response == .OK, let url = panel.url else { return }
+            // A saved tank is a few KB: do not read a huge file at all.
+            // Empty text gets the page's "isn't a tank" note, which is
+            // also true of a file that is not UTF-8.
+            let limit = 5_000_000
+            let text: String
+            if let data = try? Data(contentsOf: url),
+               data.count <= limit,
+               let read = String(data: data, encoding: .utf8) {
+                text = read
+            } else {
+                text = ""
+            }
+            webView?.evaluateJavaScript(Self.importTankScript(text)) {
+                result, error in
+                if let error {
+                    NSLog("Finsical: importTank JS failed: \(error.localizedDescription)")
+                } else if let result = result as? String, result != "ok" {
+                    NSLog("Finsical: Import Tank: %@", result)
+                }
+            }
+        }
+    }
+
+    /// The script that hands the page a tank file's text: `text` as a
+    /// JavaScript string literal (JSONSerialization's quoting, with
+    /// U+2028/29 escaped as the bus relay escapes them).
+    private static func importTankScript(_ text: String) -> String {
+        var literal = "\"\""
+        if let data = try? JSONSerialization.data(withJSONObject: [text]),
+           let json = String(data: data, encoding: .utf8), json.count >= 2 {
+            literal = String(json.dropFirst().dropLast())
+                .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+                .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+        }
+        return "window.finsical?.importTankText ? window.finsical.importTankText(\(literal))" +
+               " : (() => { throw new Error('window.finsical.importTankText missing') })()"
     }
 
     @objc func toggleLights() {
@@ -799,8 +911,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
     }
 
-    /// The tank's live CRT, lamp and sound state, from its last state
-    /// push. Until the first push the CRT item stays disabled.
+    /// The tank's live CRT, lamp, sound and feeder state, from its
+    /// last state push. Until the first push the CRT item stays disabled.
+    private var autoFeedOn = false
     private var crtOn = false
     private var crtAvailable = false
     private var lampOn = true
@@ -854,6 +967,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
             menuItem.state = lampOn ? .on : .off
         case #selector(toggleMute):
             menuItem.state = soundMuted ? .on : .off
+        case #selector(toggleAutoFeed):
+            menuItem.state = autoFeedOn ? .on : .off
         case #selector(toggleNames):
             menuItem.state = namesOn ? .on : .off
         case #selector(toggleArrange):
@@ -1228,6 +1343,10 @@ enum FinsicalApp {
         tankMenu.addItem(withTitle: "Feed Fish",
                          action: #selector(AppDelegate.feedFish),
                          keyEquivalent: "f")
+        // No key equivalent: ⌘A is Select All.
+        tankMenu.addItem(withTitle: "Auto-Feed",
+                         action: #selector(AppDelegate.toggleAutoFeed),
+                         keyEquivalent: "")
         tankMenu.addItem(withTitle: "Change Water",
                          action: #selector(AppDelegate.changeWater),
                          keyEquivalent: "")
@@ -1254,6 +1373,12 @@ enum FinsicalApp {
         delegate.setPauseMenuItem(pause)
         tankMenu.addItem(withTitle: "Take a Picture",
                          action: #selector(AppDelegate.takePicture),
+                         keyEquivalent: "")
+        tankMenu.addItem(withTitle: "Export Tank…",
+                         action: #selector(AppDelegate.exportTank),
+                         keyEquivalent: "")
+        tankMenu.addItem(withTitle: "Import Tank…",
+                         action: #selector(AppDelegate.importTank),
                          keyEquivalent: "")
         tankMenu.addItem(.separator())
         tankMenu.addItem(withTitle: "Support the Internet Archive",

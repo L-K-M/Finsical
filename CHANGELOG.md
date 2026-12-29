@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- The Mac and Linux apps' Tank menu gains **Auto-Feed**, **Export
+  Tank…** and **Import Tank…**. Until now only a browser or Android
+  could reach them, through the tank page's own menu bar: a tank on the
+  desktop could not be saved to a file or moved to another computer,
+  and there was no way to have the fish fed while you were away.
+  Auto-Feed is checked while it is on. Export Tank asks where to save
+  the `.fins` file and Import Tank which one to open. A view-only copy
+  of the tank now says why it can't take an imported tank, where it
+  used to do nothing.
 ## 0.10.0 - 2026-12-27
 
 - Linux releases include an `.rpm` for Fedora and openSUSE. It is the
