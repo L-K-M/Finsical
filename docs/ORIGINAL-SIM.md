@@ -184,6 +184,11 @@ no depth, so Finsical seeds one by the art's height.
   Finsical rolls the same odds once a tank day for each species with a
   healthy pair of breeding age, and the fry arrives at once: fish have
   no sex, and there are no couplings, eggs or pregnancies yet.
+- **Auto Feed uses the visual tank clock.** The persisted Auto Feed setting
+  drops a pinch every 45 tank minutes while the tank is open, capped at four
+  uneaten pellets; pause, an empty tank or a pile-up skips a drop. It does
+  not yet follow Aquarium speed or biological catch-up (`web/main.ts`).
 - **Not yet reimplemented:** the rest of breeding (courtship, eggs,
-  pregnancy, genetics), fighting, the auto feeder, sickness pictures
-  and the Mekasia story mail.
+  pregnancy, genetics), fighting, the original's sickness picture set and
+  the Mekasia story mail. Sick fish do have Finsical's own pallor, sneeze and
+  event notices; those are not the original picture set.

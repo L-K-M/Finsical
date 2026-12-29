@@ -371,14 +371,17 @@ AquaZone did:
 | A backdrop, gravel, plant or accessory goes in | A bigger splash |
 | You remove a fish | Water running out |
 | Change Water | The water change |
+| The Auto Feed timer trips | The timer chime, when that sound is installed |
+| A fish becomes hungry enough to beg | The timer chime as a dinner bell |
+| A fish is born, dies, falls sick or recovers | The corresponding life-event sound and a notice |
 | The lamp goes on or off | The light switch |
 | An alert opens (the tap sign, a refused feed, a tank-file problem) | The game's caution sound (pipopa) when the sound set carries it; otherwise, a synthesized classic Mac beep |
 
 The game has no sound for a single rising bubble, so **Bubble sounds**
 plays a soft synthesized bloop now and then; a short sound you add
 with "bubble" in its name plays instead.
-Timers and the rest of the game's dialog sounds have no matching
-feature in Finsical yet.
+The remaining timer and dialog sounds have no matching feature in Finsical
+yet.
 
 **Fish music** (Preferences, Sound) turns the tank into a small desk
 instrument: each fish plays one soft plucked note as it turns, from a
