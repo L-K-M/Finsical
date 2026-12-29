@@ -62,6 +62,21 @@ body.dragging #screen::after {
    display:none region that pops in already-populated isn't reliably
    announced. dropSay clears the text when the chip hides. */
 #dropmsg[hidden] { display: block; opacity: 0; }
+/* The empty-tank hint (web/emptyhint.ts, syncEmptyHint): a quiet line
+   centered on the glass when the tank holds no fish and no real fish
+   has ever been added. Same chip style as the drop result, but
+   persistent — it stays until the first fish arrives. */
+#emptyhint {
+  position: absolute; left: 50%; top: 50%; z-index: 3;
+  transform: translate(-50%, -50%);
+  max-width: calc(100% - 40px); box-sizing: border-box;
+  padding: 4px 10px; border-radius: 4px;
+  border: 1px solid rgba(255,255,255,.85);
+  background: rgba(0,0,80,.78);
+  font: var(--osm-font-small); color: rgba(255,255,255,.95);
+  text-align: center; pointer-events: none; line-height: 1.4;
+}
+#emptyhint[hidden] { display: none; }
 /* Arrange Decorations speaks from the top: the floor is where the
    pieces it describes stand. */
 #dropmsg.top { bottom: auto; top: 10px; }
