@@ -96,6 +96,10 @@ export class Aquarium {
   private rand: () => number;
   private carry = 0;
   private clocks = { filter: 0, food: 0, waste: 0 };
+  /** The minute a visit began at: a death inside the visit is stamped
+   * here, not at the chunk's end, so a catch-up gap that ends right
+   * after the death still reads as "died a while ago" (C25-13). */
+  private visitStart = 0;
 
   constructor(rand: () => number, water?: Water) {
     this.rand = rand;
@@ -132,6 +136,7 @@ export class Aquarium {
 
   /** One pass over every routine, `m` more minutes accumulated. */
   private visit(m: number, fish: readonly Resident[], catchUp: boolean): void {
+    this.visitStart = this.minutes;
     this.minutes += m;
     const w = this.water;
     // Chlorine gasses off: 1.1 mg/L over 4 days lit, 7 dark.
@@ -337,7 +342,10 @@ export class Aquarium {
       care: r.care, rand: this.rand, weight: r.weight,
       events: {
         died: (cause) => {
-          if (r.life.dead) r.life.dead.at = this.minutes;
+          // Stamp the visit's start: in a six-hour catch-up chunk the
+          // death lands somewhere inside, and the chunk's end would
+          // read as "just died" when the tank is saved right after.
+          if (r.life.dead) r.life.dead.at = this.visitStart;
           this.events.push({ kind: "died", fish: r.id, cause });
         },
         sick: (disease) => this.events.push({ kind: "sick", fish: r.id, disease }),

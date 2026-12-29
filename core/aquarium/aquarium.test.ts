@@ -483,3 +483,33 @@ describe("time", () => {
     expect(b.doses).toEqual([]);
   });
 });
+
+describe("death timestamps (C25-13)", () => {
+  it("stamps a catch-up death at the chunk's start, not its end", () => {
+    const a = new Aquarium(makeRng(34));
+    const r = resident(1, makeRng(34));
+    a.filter.power = 0;          // no aeration
+    a.water.o2 = 0;               // suffocates inside the chunk
+    a.advanceMinutes(360, [r]);   // one catch-up chunk
+    expect(r.life.dead?.cause).toBe(Cause.oxygen);
+    expect(a.minutes).toBe(360);
+    // The death happened somewhere inside the 360-minute chunk. Stamped
+    // at the chunk's end, a save written right after the gap reads
+    // "just died" (minutes - at == 0) and sim.syncLife shows the corpse
+    // rising instead of found sunk on the gravel.
+    expect(r.life.dead!.at).toBe(0);
+    expect(a.minutes - r.life.dead!.at).toBeGreaterThan(60);
+  });
+
+  it("stamps a live death within a minute of the visit", () => {
+    const a = new Aquarium(makeRng(35));
+    const r = resident(1, makeRng(35));
+    a.filter.power = 0;
+    a.water.o2 = 0;
+    // One-minute live visits, stopping at the death: a live death is
+    // stamped inside its own one-minute visit, not at a chunk's end.
+    for (let i = 0; i < 200 && !r.life.dead; i++) a.advanceMinutes(1, [r]);
+    expect(r.life.dead).not.toBeNull();
+    expect(a.minutes - r.life.dead!.at).toBeLessThanOrEqual(1);
+  });
+});
