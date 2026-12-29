@@ -2040,6 +2040,7 @@ function sendState(): void {
     op: "state",
     boot,
     paused,
+    autoFeed,
     names: namesOn,
     arrange: arranging,
     // The native shell retunes the window's aspect to the machine's
@@ -3137,11 +3138,22 @@ function feedFish(): void {
   audio.feed(panFor(x, TANK.width));
   requestPaint();
 }
-function toggleAutoFeed(): void {
+/** Switch the feeder and return whether it is now on, so the native
+ *  menus' checkmark is right before the next state push. */
+function toggleAutoFeed(): boolean {
   audio.unlock(); // Tank ▸ Auto-Feed can be the first gesture
   autoFeed = !autoFeed;
   savePreference(AUTOFEED_KEY, autoFeed ? "1" : "0");
   postState();
+  return autoFeed;
+}
+/** The shell's Export Tank write failed: say so to the owner, who is
+ *  looking at the tank, not at the console where the shell logged it. */
+function saveFailed(reason: string): void {
+  showAlert({ icon: "caution",
+              text: "The tank couldn't be saved to that file" +
+                    (reason ? " — " + reason : "."),
+              buttons: [{ title: "OK", default: true, cancel: true }] });
 }
 function feederDrop(): void {
   const x = 30 + Math.random() * (TANK.width - 60);
@@ -3299,6 +3311,10 @@ function openImport(): void {
 const finsicalBridge = {
   feedFish, changeWater, toggleLights, takePicture,
   exportTank, importTank,
+  // Returns the new flag, like togglePause.
+  toggleAutoFeed,
+  // The shell reports a failed Export Tank write here.
+  saveFailed,
   // Menu clicks land here via evaluateJavaScript — not always a
   // user activation, but unlock() is harmless if resume is blocked.
   toggleCrt: () => { audio.unlock(); setCrt(!crtOn); }, toggleMute,
