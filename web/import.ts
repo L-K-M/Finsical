@@ -332,16 +332,26 @@ async function fetchTimed<T>(url: string,
 /** Most bytes one archive body may hold. The cache keeps at most
  * ZIP_CACHE_BYTES resolved zips, but that cap counts only what landed —
  * an in-flight body is streamed whole into memory with no limit, so a
- * hostile or misbehaving server could pin gigabytes. Outer zips in the
- * wild run to tens of MB; 512 MB leaves a wide margin. */
+ * hostile or misbehaving server could pin gigabytes. Largest known
+ * importable body today (per ANALYSIS-HISTORY.md / FOLLOW-UPS.md): the
+ * US fish collection zips at 115.7 MB of entries, with all collections
+ * together at about 161 MB (JPN fish 39.5 MB, bonus zip 5.6 MB) —
+ * 512 MB leaves >3x headroom over the largest whole-body import. The
+ * single largest item on archive.org, the Deluxe II hybrid ISO at
+ * 541,442,048 bytes, is read entry-by-entry via Range, never as one
+ * body, so it is not a body case. */
 const MAX_BODY_BYTES = 512 << 20;
 /** Listing pages are HTML: a few MB at most. */
 const MAX_PAGE_BYTES = 4 << 20;
 /** Total decompressed bytes one add-on URL may pull out of its archives.
  * Each zip entry is capped at MAX_ENTRY, but many entries each near
  * that cap would still add up without bound — a crafted zip could ask
- * for 128 MB per pack entry. The real collections decompress to a few
- * tens of MB; 512 MB is a wide margin. */
+ * for 128 MB per pack entry. Largest known real case (per
+ * ANALYSIS-HISTORY.md): all of today's collections together decompress
+ * to about 161 MB (US fish zips 115.7 MB, JPN fish 39.5 MB, bonus zip
+ * 5.6 MB); the largest single collection is the US fish zip set at
+ * 115.7 MB. 512 MB leaves >3x headroom over the largest known entry
+ * total, so nothing importable today is refused. */
 const ZIP_ENTRY_BUDGET = 512 << 20;
 /** Body bytes via a reader so each arrived chunk can kick the stall
  * clock — `r.arrayBuffer()` would give no progress signal. `maxBytes`
@@ -356,9 +366,13 @@ export async function readBody(url: string, r: Response, kick: () => void,
     new Error(`${url}: too large (over ${maxBytes} bytes)`);
   const rd = r.body?.getReader();
   if (!rd) {
-    // No stream to count through: the Content-Length header pre-checks
-    // when there is one; otherwise read and check (a body-less
-    // Response is rare in practice).
+    // No stream to count through. The Content-Length header pre-checks
+    // when there is one; with neither a stream nor a usable
+    // Content-Length there is no better way with the fetch API —
+    // arrayBuffer() materializes the whole body in memory before any
+    // limit can be looked at, so the check below runs after the
+    // allocation. Rare in practice: fetch() bodies are streams unless
+    // the shell hands over a body-less Response.
     const declared = Number(r.headers?.get("content-length") ?? 0);
     if (declared > maxBytes) throw tooLarge();
     const buf = new Uint8Array(await r.arrayBuffer().catch(lost));
@@ -704,8 +718,22 @@ export async function fetchInnerBlobs(url: string,
   }
   // No fragments: every pack entry in the zip (multi-fish inner zips).
   const packs: RawBlob[] = [];
-  for (const e of zipEntries(z)) {
-    if (!PACK_EXT.test(e.name) || budget <= 0) continue;
+  const entries = zipEntries(z);
+  let packEntries = 0;
+  for (const e of entries) {
+    if (!PACK_EXT.test(e.name)) continue;
+    packEntries++;
+    if (budget <= 0) {
+      // Refuse the archive rather than install a silent subset: the
+      // owner would see a collection with fewer fish than it has and
+      // no reason. Say how many packs were left out, for the log and
+      // the panel message.
+      const left = entries.filter((x) => PACK_EXT.test(x.name)).length -
+        packEntries + 1;
+      throw new Error(`${url}: too large ` +
+        `(archive entries over ${ZIP_ENTRY_BUDGET} bytes; ` +
+        `${left} more pack${left === 1 ? "" : "s"} left out)`);
+    }
     const d = await readEntry(e);
     // Legacy-format files travel too — importAddon says what they are
     // instead of letting the zip look empty.
@@ -1275,6 +1303,12 @@ export function loadProblem(e: unknown): string {
     return "archive.org sent an empty file. Try again later.";
   if (msg.endsWith(": entry missing"))
     return "The download is missing the add-on's file.";
+  // An archive past its byte budget is refused whole; when the error
+  // says how many packs were left out, the panel says so too.
+  const leftOut = /; (\d+) more packs? left out/.exec(msg);
+  if (leftOut)
+    return `The download is too big for Finsical — ${leftOut[1]} ` +
+      `${leftOut[1] === "1" ? "pack" : "packs"} in it left out.`;
   // A body or archive past its byte cap: deterministic, not a hiccup
   // (transientFailure leaves it alone, so no Try Again).
   if (/: too large/.test(msg))
@@ -1306,7 +1340,7 @@ export function transientFailure(e: unknown): boolean {
 export function installProblem(e: unknown): string {
   const msg = e instanceof Error ? e.message : String(e);
   return transientFailure(msg) || msg === "no pack inside" ||
-    UNREADABLE.has(msg) ? loadProblem(msg) : msg;
+    /: too large/.test(msg) || UNREADABLE.has(msg) ? loadProblem(msg) : msg;
 }
 
 /** Why an in-flight install must not continue, or null when it may.
