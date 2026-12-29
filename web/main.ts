@@ -36,6 +36,9 @@ import { pushButton } from "osmium-ui";
 import { alertBoxIn, alertOpen, alertWidth, setAlertBounds, setAlertSound,
          showAlert } from "./alert.js";
 import { swallowContextMenu } from "./contextmenu.js";
+import { LONG_PRESS_MS, touchDecision, touchStart }
+  from "./touchgesture.js";
+import type { TouchGesture } from "./touchgesture.js";
 import { recentTaps, shouldScold } from "./scold.js";
 import { DROP_SOUNDS_MAX, importTankDecision } from "./dropcap.js";
 import { backfillStarterSounds, launchOffer, showWelcome }
@@ -913,28 +916,29 @@ function syncFeedHover(): void {
 
 // The tank's pointer handlers listen on #tank and on #crt, which
 // covers the glass while the tube draws.
-function onTankDown(e: PointerEvent): void {
-  if (bootT0 !== null) { skipBoot(); return; } // a click skips the boot
-  if (e.button !== 0) return; // ignore right/middle clicks
-  const p = tankPoint(e.clientX, e.clientY);
-  if (!p) return; // letterbox bar
-  if (alertOpen()) return; // the alert's scrim covers the tank anyway
-  audio.unlock(); // an ⌥-click is a gesture too
-  if (e.altKey) {
-    // ⌥-click is "Get Info": open the card on the fish under the
-    // pointer, or dismiss it when the water is empty.
-    const f = fishAtPoint(p);
-    if (f) openInfo(f); else closeInfo();
-    return;
-  }
-  // Arranging owns the press: it picks up a piece or does nothing, and
-  // runs paused too, since a piece's place is not sim time.
-  if (arranging) { grabDecor(e, p); return; }
-  // A paused tank ignores knocks and feeding — the ripples, splashes
-  // and pellets would freeze mid-animation and fire all at once on
-  // resume. ⌥-click Get Info above still works: the card reads the
-  // frozen sim fine.
-  if (paused) return;
+// ---- touch long-press for Get Info -------------------------------------
+// On touch screens there is no Alt key, so a long press on the water
+// opens the Get Info card the way Option-click does with a mouse. The
+// decision logic is pure (web/touchgesture.ts); this section wires the
+// pointer events to it. A short tap still knocks or feeds; a long
+// press opens the card instead; a press that moves too far is
+// cancelled. Mouse pointers are unaffected — they act on pointerdown
+// as before.
+let touchGesture: TouchGesture | null = null;
+let touchPointerId: number | null = null;
+let touchTimer: ReturnType<typeof setTimeout> | null = null;
+let touchStartPoint: { x: number; y: number } | null = null;
+
+function clearTouchGesture(): void {
+  if (touchTimer !== null) { clearTimeout(touchTimer); touchTimer = null; }
+  touchGesture = null;
+  touchPointerId = null;
+  touchStartPoint = null;
+}
+
+/** The feed-or-knock action, shared by mouse pointerdown and touch
+ * pointerup. `p` is in tank coordinates. */
+function doTankAction(p: { x: number; y: number }): void {
   if (isFeedZone(p.x, p.y, waterline)) {
     const pellet = sim.dropFood(p.x);
     if (pellet) {
@@ -966,6 +970,85 @@ function onTankDown(e: PointerEvent): void {
   }
   requestPaint();
 }
+
+function onTankDown(e: PointerEvent): void {
+  if (bootT0 !== null) { skipBoot(); return; } // a click skips the boot
+  if (e.button !== 0) return; // ignore right/middle clicks
+  const p = tankPoint(e.clientX, e.clientY);
+  if (!p) return; // letterbox bar
+  if (alertOpen()) return; // the alert's scrim covers the tank anyway
+  audio.unlock(); // an ⌥-click is a gesture too
+  if (e.altKey) {
+    // ⌥-click is "Get Info": open the card on the fish under the
+    // pointer, or dismiss it when the water is empty.
+    const f = fishAtPoint(p);
+    if (f) openInfo(f); else closeInfo();
+    return;
+  }
+  // Arranging owns the press: it picks up a piece or does nothing, and
+  // runs paused too, since a piece's place is not sim time.
+  if (arranging) { grabDecor(e, p); return; }
+  // A paused tank ignores knocks and feeding — the ripples, splashes
+  // and pellets would freeze mid-animation and fire all at once on
+  // resume. ⌥-click Get Info above still works: the card reads the
+  // frozen sim fine.
+  if (paused) return;
+  // Touch: defer the action to pointerup so a long press can open
+  // Get Info instead of knocking. The timer fires the long press;
+  // pointerup decides between tap (act) and cancelled (stand down).
+  if (e.pointerType === "touch") {
+    clearTouchGesture();
+    // Capture pointerId now: the event object may be recycled by the
+    // time the timer fires, and a recycled event's pointerId can read
+    // as a different value.
+    const pointerId = e.pointerId;
+    touchGesture = touchStart(p.x, p.y, performance.now());
+    touchPointerId = pointerId;
+    touchStartPoint = p;
+    touchTimer = setTimeout(() => {
+      if (!touchGesture || touchPointerId !== pointerId ||
+          !touchStartPoint) return;
+      const r = touchDecision(touchGesture, "timeout",
+        touchStartPoint.x, touchStartPoint.y, performance.now());
+      touchGesture = r.next;
+      if (r.decision === "long-press") {
+        const f = fishAtPoint(touchStartPoint);
+        if (f) openInfo(f); else closeInfo();
+      }
+    }, LONG_PRESS_MS);
+    return;
+  }
+  doTankAction(p);
+}
+
+// Touch gesture tracking: movement beyond the tolerance cancels the
+// press (a drag, not a tap); pointerup decides tap vs cancelled.
+window.addEventListener("pointermove", (e) => {
+  if (e.pointerType !== "touch" || e.pointerId !== touchPointerId ||
+      !touchGesture || !touchStartPoint) return;
+  const p = tankPoint(e.clientX, e.clientY);
+  if (!p) return;
+  const r = touchDecision(touchGesture, "move", p.x, p.y,
+                          performance.now());
+  touchGesture = r.next;
+  if (r.decision === "cancelled") clearTouchGesture();
+});
+window.addEventListener("pointerup", (e) => {
+  if (e.pointerType !== "touch" || e.pointerId !== touchPointerId ||
+      !touchGesture || !touchStartPoint) return;
+  const p = tankPoint(e.clientX, e.clientY) ?? touchStartPoint;
+  const r = touchDecision(touchGesture, "up", p.x, p.y,
+                          performance.now());
+  const start = touchStartPoint;
+  clearTouchGesture();
+  // A tap acts at the press point (where the finger landed), not the
+  // lift point — they can differ by the movement tolerance.
+  if (r.decision === "tap" && !paused && !arranging && !alertOpen())
+    doTankAction(start);
+});
+window.addEventListener("pointercancel", (e) => {
+  if (e.pointerId === touchPointerId) clearTouchGesture();
+});
 // The nearest calm fish notices the hovering pointer and drifts over
 // to look — hunger and panic still outrank curiosity in the sim. The
 // pointer's last real move is kept here: a resting pointer loses the
