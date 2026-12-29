@@ -40,7 +40,7 @@ import { DROP_SOUNDS_MAX, importTankDecision } from "./dropcap.js";
 import { backfillStarterSounds, launchOffer, showWelcome }
   from "./welcome.js";
 import { clampDecorCopies, decorCopyRoom, decorRefusal, fetchAddon,
-         importAddon, installProblem,
+         importAddon, installCancelReason, installProblem,
          mountImportPanel, orphanedSounds, recordAddon,
          qualifySoundItemName, isListed, isSavedAddon, sceneryFix,
          usablePacks,
@@ -2502,6 +2502,11 @@ const droppedInFlight = new Map<string, number>();
 /** How often Remove has deleted a dropped file's bytes, by url: an
  * install that read them before the delete must not record them. */
 const bytesDeleted = new Map<string, number>();
+/** Per-URL install generation: Remove bumps it, and an in-flight
+ * install (downloadAddon) that started before the bump must not apply
+ * or record its add-on. Like bytesDeleted but for archive add-ons,
+ * whose Remove leaves no byte deletion to notice. */
+const installGen = new Map<string, number>();
 
 /** Uninstall an add-on: drops it from the saved list (it won't restore
  * next launch) and clears this session's contributions — its fish, its
@@ -2511,6 +2516,14 @@ const bytesDeleted = new Map<string, number>();
 function removeAddon(url: string,
                      opts: { persist?: boolean; keepBytes?: boolean } = {}):
     void {
+  // Cancel any in-flight install for this url: a download that started
+  // before the Remove must not apply or record the add-on afterwards.
+  // Done before the unknown-add-on early return — an install in flight
+  // means the add-on is not in the saved list yet, and the Remove still
+  // wins. Clearing the slot lets a fresh install start cleanly instead
+  // of riding the cancelled run.
+  installGen.set(url, (installGen.get(url) ?? 0) + 1);
+  installsInFlight.delete(url);
   const persist = opts.persist !== false;
   const gone = installedAddons.filter((a) => a.url === url);
   // Unknown add-on — no teardown or persist, but push fresh state so a
@@ -2761,12 +2774,13 @@ function installAddon(it: Importable, again: boolean): Promise<void> {
 }
 
 async function downloadAddon(it: Importable): Promise<void> {
-  const epoch = tankEpoch;
+  const start = { epoch: tankEpoch, gen: installGen.get(it.url) ?? 0 };
   const rs = await fetchAddon(it.url);
-  // The tank was emptied while this pack was fetching — applying
-  // it now would repopulate the tank the user just cleared.
-  if (epoch !== tankEpoch)
-    throw new Error("cancelled — the tank was emptied mid-install");
+  // The tank was emptied or the add-on removed while this pack was
+  // fetching — applying it now would undo the user's action.
+  let reason = installCancelReason(start,
+    { epoch: tankEpoch, gen: installGen.get(it.url) ?? 0 });
+  if (reason) throw new Error(reason);
   const usable = usablePacks(rs, it.section);
   if (!usable.length) throw new Error(usableProblem(it.section));
   const parts = usable.filter((r) => r.sheets.size).length;
@@ -2796,10 +2810,11 @@ async function downloadAddon(it: Importable): Promise<void> {
       // claim provenance over records never written.
       .then(() => { storedNames = sounds.map((s) => s.name); })
       .catch((e) => console.warn("sound install skipped:", e));
-  // Re-check after the awaits: a wipe during sound decode would
-  // otherwise record an add-on whose fish are already gone.
-  if (epoch !== tankEpoch)
-    throw new Error("cancelled — the tank was emptied mid-install");
+  // Re-check after the awaits: a wipe or removal during sound decode
+  // would otherwise record an add-on whose fish are already gone.
+  reason = installCancelReason(start,
+    { epoch: tankEpoch, gen: installGen.get(it.url) ?? 0 });
+  if (reason) throw new Error(reason);
   recordInstall(it, storedNames); // saveTank() inside pushes fresh state
 }
 
