@@ -638,27 +638,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         if note.object as? NSWindow === window { NSApp.terminate(nil) }
     }
 
-    @objc func feedFish() {
-        let js = "window.finsical?.feedFish ? window.finsical.feedFish()" +
-                 " : (() => { throw new Error('window.finsical.feedFish missing') })()"
-        webView?.evaluateJavaScript(js) { _, error in
-            if let error { NSLog("Finsical: feedFish JS failed: \(error.localizedDescription)") }
+    /// Run `window.finsical.<name>()` in the tank. The page owns the
+    /// action; `onReply` reads the call's return value — the toggles
+    /// return their new flag, so a menu checkmark is right at once
+    /// instead of waiting for the next state push. A missing bridge or
+    /// webview only logs: there is nothing to act on yet.
+    private func callTank(_ name: String, onReply: ((Any?) -> Void)? = nil) {
+        guard let webView else {
+            NSLog("Finsical: \(name) skipped — webView unavailable")
+            return
+        }
+        let js = "window.finsical?.\(name) ? window.finsical.\(name)()" +
+                 " : (() => { throw new Error('window.finsical.\(name) missing') })()"
+        webView.evaluateJavaScript(js) { result, error in
+            if let error {
+                NSLog("Finsical: \(name) JS failed: \(error.localizedDescription)")
+                return
+            }
+            onReply?(result)
         }
     }
 
-    @objc func changeWater() {
-        let js = "window.finsical?.changeWater ? window.finsical.changeWater()" +
-                 " : (() => { throw new Error('window.finsical.changeWater missing') })()"
-        webView?.evaluateJavaScript(js) { _, error in
-            if let error { NSLog("Finsical: changeWater JS failed: \(error.localizedDescription)") }
-        }
-    }
+    @objc func feedFish() { callTank("feedFish") }
+
+    @objc func changeWater() { callTank("changeWater") }
 
     @objc func toggleCrt() {
-        let js = "window.finsical?.toggleCrt ? window.finsical.toggleCrt()" +
-                 " : (() => { throw new Error('window.finsical.toggleCrt missing') })()"
-        webView?.evaluateJavaScript(js) { _, error in
-            if let error { NSLog("Finsical: toggleCrt JS failed: \(error.localizedDescription)") }
+        callTank("toggleCrt") { result in
+            if let on = result as? Bool { self.crtOn = on }
         }
     }
 
@@ -696,13 +703,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         }
     }
 
-    @objc func takePicture() {
-        let js = "window.finsical?.takePicture ? window.finsical.takePicture()" +
-                 " : (() => { throw new Error('window.finsical.takePicture missing') })()"
-        webView?.evaluateJavaScript(js) { _, error in
-            if let error { NSLog("Finsical: takePicture JS failed: \(error.localizedDescription)") }
-        }
-    }
+    @objc func takePicture() { callTank("takePicture") }
 
     /// Tank ▸ Revert to…: the page opens its autosave sheet over the tank.
     @objc func revertTank() {
@@ -714,63 +715,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
     }
 
     @objc func toggleLights() {
-        let js = "window.finsical?.toggleLights ? window.finsical.toggleLights()" +
-                 " : (() => { throw new Error('window.finsical.toggleLights missing') })()"
-        webView?.evaluateJavaScript(js) { _, error in
-            if let error { NSLog("Finsical: toggleLights JS failed: \(error.localizedDescription)") }
+        callTank("toggleLights") { result in
+            if let on = result as? Bool { self.lampOn = on }
         }
     }
 
     @objc func toggleMute() {
-        let js = "window.finsical?.toggleMute ? window.finsical.toggleMute()" +
-                 " : (() => { throw new Error('window.finsical.toggleMute missing') })()"
-        webView?.evaluateJavaScript(js) { _, error in
-            if let error { NSLog("Finsical: toggleMute JS failed: \(error.localizedDescription)") }
+        callTank("toggleMute") { result in
+            if let muted = result as? Bool { self.soundMuted = muted }
         }
     }
 
     @objc func toggleNames() {
-        let js = "window.finsical?.toggleNames ? window.finsical.toggleNames()" +
-                 " : (() => { throw new Error('window.finsical.toggleNames missing') })()"
-        webView?.evaluateJavaScript(js) { result, error in
-            if let error {
-                NSLog("Finsical: toggleNames JS failed: \(error.localizedDescription)")
-                return
-            }
-            // toggleNames returns the new flag: the checkmark is right
-            // even before the state push lands.
+        callTank("toggleNames") { result in
             if let on = result as? Bool { self.namesOn = on }
         }
     }
 
     @objc func toggleArrange() {
-        let js = "window.finsical?.toggleArrange ? window.finsical.toggleArrange()" +
-                 " : (() => { throw new Error('window.finsical.toggleArrange missing') })()"
-        webView?.evaluateJavaScript(js) { result, error in
-            if let error {
-                NSLog("Finsical: toggleArrange JS failed: \(error.localizedDescription)")
-                return
-            }
-            // toggleArrange returns the new flag: the checkmark is right
-            // even before the state push lands.
+        callTank("toggleArrange") { result in
             if let on = result as? Bool { self.arrangeOn = on }
         }
     }
 
     @objc func togglePause() {
-        let js = "window.finsical?.togglePause ? window.finsical.togglePause()" +
-                 " : (() => { throw new Error('window.finsical.togglePause missing') })()"
-        guard let webView else {
-            NSLog("Finsical: togglePause skipped — webView unavailable")
-            return
-        }
-        webView.evaluateJavaScript(js) { result, error in
-            if let error {
-                NSLog("Finsical: togglePause JS failed: \(error.localizedDescription)")
-                return
-            }
-            // togglePause returns the new paused flag — sync the menu now
-            // so the label is correct even if the state push races this handler.
+        callTank("togglePause") { result in
+            // The reply is the new paused flag — sync the menu now so the
+            // label is correct even if the state push races this handler.
             if let paused = result as? Bool {
                 self.syncPauseMenu(paused: paused)
             } else {
@@ -816,6 +787,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
     private var soundMuted = false
     private var namesOn = false
     private var arrangeOn = false
+    /// The tank page finished its first load, so window.finsical exists.
+    private var tankReady = false
 
     /// UserDefaults keys for the tank's Window-menu toggles. Both
     /// default on, which is how the tank behaved before they existed.
@@ -852,27 +825,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
     }
 
     /// Checkmarks for the toggles. CRT Effect is disabled where the
-    /// tank has no WebGL; every other item of ours is always enabled.
+    /// tank has no WebGL; the bridge-backed Tank items are disabled until
+    /// the tank page has loaded (window.finsical must exist for them).
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         let defaults = UserDefaults.standard
         switch menuItem.action {
         case #selector(toggleCrt):
             menuItem.state = crtOn ? .on : .off
-            return crtAvailable
+            return tankReady && crtAvailable
         case #selector(toggleLights):
             menuItem.state = lampOn ? .on : .off
+            return tankReady
         case #selector(toggleMute):
             menuItem.state = soundMuted ? .on : .off
+            return tankReady
         case #selector(toggleNames):
             menuItem.state = namesOn ? .on : .off
+            return tankReady
         case #selector(toggleArrange):
             menuItem.state = arrangeOn ? .on : .off
+            return tankReady
         case #selector(toggleFloat):
             menuItem.state = defaults.bool(forKey: WindowPref.float)
                 ? .on : .off
         case #selector(toggleAllSpaces):
             menuItem.state = defaults.bool(forKey: WindowPref.allSpaces)
                 ? .on : .off
+        case #selector(feedFish), #selector(changeWater),
+             #selector(takePicture), #selector(togglePause):
+            return tankReady
         default:
             break
         }
@@ -973,6 +954,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
     /// script ran (the native menu's entry points exist) and the case
     /// art went in, then exit with the verdict.
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        // The tank page ran its script, so window.finsical exists and the
+        // Tank menu's bridge-backed items can act (validateMenuItem).
+        if navigation === tankLoad { tankReady = true }
         guard smokeTest, navigation === tankLoad else { return }
         let js = "typeof window.finsical?.feedFish === 'function' && " +
                  "!!document.querySelector('#shell > *')"
