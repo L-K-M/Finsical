@@ -222,7 +222,8 @@ const PANES: { id: PaneId; label: string; icon: string; hint: string;
 ];
 const PANE_KEY = "finsical:prefsPane";
 
-interface CrtSnap { available?: boolean; on?: boolean; cfg?: unknown }
+interface CrtSnap { available?: boolean; on?: boolean; cfg?: unknown;
+                     picture?: boolean }
 let cfg: CrtConfig = { ...CRT_DEFAULTS };
 let greeted = false;
 // Sliders being dragged ignore state echoes so a push can't tug the
@@ -272,6 +273,14 @@ const onBox = document.getElementById("crt-on") as HTMLInputElement;
 // in the Monitor pane but carries a sound setting, and syncEnabled —
 // which runs before the Sound section — dims it with the tube.
 const flybackBox = document.getElementById("crt-flyback") as HTMLInputElement;
+// The Monitor pane's "CRT effect in pictures" checkbox, under the
+// switch and the whine: a capture preference, not a shader uniform,
+// so it travels beside the CRT snap rather than inside CrtConfig.
+// Latched like the master switch so a stale echo mid-toggle can't
+// flip it back.
+const crtPictureBox = document.getElementById("crt-picture") as HTMLInputElement;
+let crtPictureTouched = false;
+let crtPictureTimer: ReturnType<typeof setTimeout> | undefined;
 const warnEl = document.getElementById("crt-warn")!;
 const descEl = document.getElementById("pfdesc")!;
 const defaultsBtn = document.getElementById("pfdefaults") as HTMLButtonElement;
@@ -288,6 +297,12 @@ const bus = openBus((m) => {
     onTouched = false;
     onBox.checked = crt.on === true;
     syncEnabled();
+  }
+  if (crt.picture !== undefined &&
+      (firstState || !crtPictureTouched ||
+       (crt.picture === true) === crtPictureBox.checked)) {
+    crtPictureTouched = false;
+    crtPictureBox.checked = crt.picture === true;
   }
   // Only warn when the tank explicitly reports the effect can't run —
   // a missing field just means an older page build.
@@ -703,6 +718,8 @@ function syncEnabled(): void {
   for (const input of sliders.values()) setEnabled(input, live);
   // The whine is the tube's: nothing to sing while the CRT is off.
   setEnabled(flybackBox, live);
+  // The picture capture through the tube needs the tube running.
+  setEnabled(crtPictureBox, live);
   if (maskBtn) maskBtn.disabled = !live;
   for (const btn of presetBtns) btn.disabled = !live;
   // Defaults only resets CRT sliders — dim it where none are live
@@ -726,6 +743,12 @@ onBox.addEventListener("change", () => {
   // state push resync rather than staying optimistic forever.
   onTouchTimer = setTimeout(() => { onTouched = false; }, 1500);
   bus.post({ op: "crtEnabled", on: onBox.checked });
+});
+crtPictureBox.addEventListener("change", () => {
+  crtPictureTouched = true;
+  clearTimeout(crtPictureTimer);
+  crtPictureTimer = setTimeout(() => { crtPictureTouched = false; }, 1500);
+  bus.post({ op: "crtPicture", on: crtPictureBox.checked });
 });
 
 // ---- lighting pane -------------------------------------------------------
@@ -1000,6 +1023,17 @@ flybackBox.addEventListener("change", () =>
   postSound({ flyback: flybackBox.checked }));
 for (const id of ["pfmute", "pfbubbles", "pfambient", "pfmusic", "pfflyback"])
   trackHighlight(document.getElementById(id)!);
+// The Monitor pane's capture checkbox, captioned here because the
+// captioned() helper reads Sound-pane state (volInput, volDragging)
+// that is only defined by this point in the module.
+captioned({ label: "CRT effect in pictures", input: crtPictureBox,
+            value: () => crtPictureBox.checked ? "On" : "Off",
+            blurb: "Take a Picture saves the tank as seen through the " +
+              "tube — scanlines, curvature and all — instead of the " +
+              "clean 2D pixels. Needs Simulate a CRT monitor on; the " +
+              "clean capture stays the default." },
+          document.getElementById("pfcrtpicture")!);
+trackHighlight(document.getElementById("pfcrtpicture")!);
 syncSound();
 
 // ---- the Effects pane ---------------------------------------------------

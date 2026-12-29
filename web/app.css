@@ -331,6 +331,10 @@ body.crt canvas#tank { opacity: 0; }
 /* 24, as on the Monitor pane: at 30 the third group's bottom ran into
    the caption's separator once the Vertical skew row joined it. */
 #pfpicture .pfgroup + .pfgroup { margin-top: 24px; }
+/* The capture checkbox lives on the Monitor pane under the CRT switch
+   and the whine, its fellow tube-dependent options; 6 px apart, the
+   Sound pane's checkbox rhythm. */
+#pfcrtpicture { display: flex; width: max-content; margin-top: 6px; }
 .pfrow { display: flex; gap: 20px; }
 .pfrow + .pfrow { margin-top: 6px; }
 .pfslider { flex: none; width: 125px; }
