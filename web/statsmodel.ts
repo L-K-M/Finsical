@@ -20,6 +20,8 @@ export interface StatsFish {
   health?: number;        // 0..100
   sick?: number | null;   // disease index
   dead?: number | null;   // cause of death
+  age?: number;           // simulated minutes
+  lifeSpan?: number;      // species life span in simulated minutes
 }
 
 /** The tank page's aquariumState() payload: water per litre and the
@@ -79,6 +81,9 @@ export interface TankStats {
   advice: string[];
   /** Names and diseases of the sick fish, and the count of bodies. */
   sick: { name: string; disease: number }[];
+  /** Old fish (past 80% of life span) with low health — their "Weak"
+   *  reading is old age, not a problem to fix. */
+  old: { name: string }[];
   dead: number;
   water: WaterStats | null;
 }
@@ -196,6 +201,11 @@ export function deriveStats(s: StatsInput): TankStats {
     advice: [],
     sick: fish.filter((f) => Number.isInteger(f.sick))
       .map((f) => ({ name: fishLabel(f), disease: f.sick! })),
+    old: fish.filter((f) =>
+      typeof f.health === "number" && f.health < 30 &&
+      typeof f.age === "number" && typeof f.lifeSpan === "number" &&
+      f.lifeSpan > 0 && f.age > f.lifeSpan * 0.8)
+      .map((f) => ({ name: fishLabel(f) })),
     dead: all.filter(isDead).length,
     water: deriveWater(s.aquarium),
   };
@@ -413,6 +423,17 @@ function advice(st: TankStats, water: number): string[] {
     fishProblems.push({ urgency: 5, hint:
       "Uneaten food is rotting on the gravel — " +
       "feed a little less at a time." });
+
+  // Old age: a fish past 80% of its life span with low health reads
+  // "Old" in Get Info, not "Weak". The care hint reassures the owner
+  // that nothing is wrong — low health here is old age, not a water
+  // problem to fix. Low urgency: it yields to anything actionable.
+  if (st.old.length > 0) {
+    const names = st.old.map((f) => f.name);
+    fishProblems.push({ urgency: 6, hint:
+      `${formatNames(names)} ${names.length === 1 ? "is" : "are"} old — ` +
+      "nothing is wrong; this is old age." });
+  }
 
   // ---- Empty tank ----
   if (!st.fishCount && !st.dead)

@@ -850,10 +850,14 @@ const fishTipLabel = (f: Fish): string =>
   (f.life?.dead || f.life?.sick ? ` — ${conditionLabel(conditionOf(f))}`
     : f.state === "drift" ? "" : ` — ${stateLabel(f.state)}`);
 function conditionOf(f: Fish): { health?: number; sick?: number | null;
-                                dead?: number | null } {
+                                dead?: number | null; age?: number;
+                                lifeSpan?: number } {
   const l = f.life;
-  return l ? { health: l.health, sick: l.sick?.disease ?? null,
-               dead: l.dead?.cause ?? null } : {};
+  if (!l) return {};
+  const care = sim.careOf(f);
+  return { health: l.health, sick: l.sick?.disease ?? null,
+           dead: l.dead?.cause ?? null, age: l.age,
+           lifeSpan: care?.lifeSpan };
 }
 // Tank coords of the last hover — the frame loop re-checks it so the
 // tip doesn't linger when the fish swims away from a parked cursor.
@@ -2049,8 +2053,10 @@ function sendState(): void {
     scenery: { backdrop: backdropSrc, gravel: gravelSrc },
     // `pack` lets the panel tell pack-bound fish from loose ones —
     // a fish add-on with a living fish doesn't repeat in Add-ons.
-    fish: sim.fish.map(({ id, species, name, hunger, state, pack, life }) =>
-      ({ id, species, hunger, state,
+    fish: sim.fish.map((f) => {
+      const { id, species, name, hunger, state, pack, life } = f;
+      const care = life ? sim.careOf(f) : undefined;
+      return { id, species, hunger, state,
          ...(name ? { name } : {}),
          // Starter stand-ins read as such in the Overview — they
          // leave when real fish arrive.
@@ -2058,7 +2064,10 @@ function sendState(): void {
          ...(pack !== undefined ? { pack } : {}),
          ...(life ? { health: life.health,
                       sick: life.sick?.disease ?? null,
-                      dead: life.dead?.cause ?? null } : {}) })),
+                      dead: life.dead?.cause ?? null,
+                      age: life.age,
+                      lifeSpan: care?.lifeSpan } : {}) };
+    }),
     waterQuality: sim.waterQuality,
     aquarium: aquariumState(),
     tickCount: sim.tickCount,
