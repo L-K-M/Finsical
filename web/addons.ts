@@ -2,8 +2,8 @@ import { answerBook } from "./answers.js";
 import { openBus, TANK_QUIET_MS } from "./bus.js";
 import { qualifySoundNames } from "../core/data/snd.js";
 import { showAlert } from "./alert.js";
-import { BACKDROP_MIN, hfsUnreadableNote, sortClientDrop, unpackHfsImage }
-  from "./drop.js";
+import { BACKDROP_MIN, hfsImageNote, hfsLeftOutNote, hfsUnreadableNote,
+         sortClientDrop, unpackHfsImage } from "./drop.js";
 import { isHfsImageHead } from "../core/data/hfs.js";
 import { mountImportPanel } from "./import.js";
 import { previewOf } from "./render.js";
@@ -79,23 +79,38 @@ window.addEventListener("drop", (e) => {
     const files: { name: string; data: Uint8Array }[] = [];
     const imageNotes: string[] = [];
     for (const file of Array.from(e.dataTransfer?.files ?? [])) {
-      // A disc image with an HFS partition is unpacked through
-      // Blob.slice — the image itself is too big for the cap below,
-      // and it never loads whole: only the files the decoders can
-      // draw come out, keyed under the image's name.
-      const sniff = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
-      if (isHfsImageHead(sniff)) {
+      // A disc image with an HFS side is unpacked through Blob.slice —
+      // the image itself is too big for the cap below, and it never
+      // loads whole: only the files the decoders can draw come out,
+      // keyed under the image's name.
+      const head = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
+      if (isHfsImageHead(head)) {
         const r = await unpackHfsImage(file);
         if (r) {
           for (const f of r.files)
             files.push({ name: `${file.name}/${f.name}`, data: f.data });
           if (r.unreadable.length)
             imageNotes.push(hfsUnreadableNote(file.name, r.unreadable));
+          if (r.leftOut.length)
+            imageNotes.push(hfsLeftOutNote(file.name, r.files.length,
+              r.files.length + r.unreadable.length + r.leftOut.length,
+              r.leftOut.length, r.leftOutReason ?? "bytes", r.totalBytes));
           console.info(`drop: ${file.name}: HFS volume “${r.volume}” — ` +
             `${r.files.length} files taken, ${r.unreadable.length} not ` +
-            `readable, ${r.bytesRead} bytes read`);
+            `readable, ${r.leftOut.length} left out by a limit, ` +
+            `${r.bytesRead} bytes read`);
           continue;
         }
+        // An HFS+ volume or a compressed .dmg gets its own sentence.
+        const note = hfsImageNote(file.name, head, new Uint8Array(
+          await file.slice(Math.max(0, file.size - 512)).arrayBuffer()));
+        if (note) { imageNotes.push(note); continue; }
+        // damaged HFS: falls through to the ordinary handling below
+      } else {
+        const tail = new Uint8Array(await file.slice(
+          Math.max(0, file.size - 512), file.size).arrayBuffer());
+        const note = hfsImageNote(file.name, head, tail);
+        if (note) { imageNotes.push(note); continue; }
       }
       if (file.size > 32 * 1024 * 1024) { // same cap as the tank
         console.warn("drop skip (too large):", file.name);
@@ -160,7 +175,9 @@ window.addEventListener("drop", (e) => {
       notes.push(`Couldn't save ${unsaved > 1 ? "those pictures"
         : "the dropped picture"}. If storage is full, remove some add-ons ` +
         "to make room.");
-    // What a dropped disc image held but Finsical can't read yet.
+    // What dropped disc images held but Finsical couldn't take: files
+    // it can't read yet, files a limit left out, and image formats
+    // (compressed .dmg, HFS+) with their own sentence.
     if (imageNotes.length) notes.push(imageNotes.join(" "));
     if (notes.length)
       showNote(notes.join(" "), failed.length || unheard.length || refused ||

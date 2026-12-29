@@ -14,7 +14,8 @@ import { hasMacPictures, isPictFile, macPictures }
 import { fileSoundRecords } from "../core/data/snd.js";
 import { isPict } from "../core/data/pict.js";
 import { openFork } from "../core/data/resfork.js";
-import { isHfsImageHead, openHfs } from "../core/data/hfs.js";
+import { HfsBudgetError, HFS_READ_CAP, isHfsImageHead, isHfsPlusImageHead,
+         isKolyTrailer, openHfs } from "../core/data/hfs.js";
 import type { ByteSource, HfsEntry } from "../core/data/hfs.js";
 import { TANK_SIZE } from "../core/tuning.js";
 import { isGravelImage } from "./render.js";
@@ -183,22 +184,29 @@ export interface HfsDrop {
    *  present decoders can draw (backdrops and gravels first) — ready
    *  for sortClientDrop or a File. */
   files: { name: string; data: Uint8Array }[];
-  /** Paths in the image that are there but not yet readable. */
+  /** Paths in the image that are there but the decoders can't draw. */
   unreadable: string[];
+  /** Paths left out because a limit stopped the extraction — a
+   *  different sentence than unreadable: these were never looked at. */
+  leftOut: string[];
+  /** Which limit stopped the extraction, when leftOut is not empty. */
+  leftOutReason: "files" | "bytes" | null;
   /** Deleted records seen: listed by the reader, never readable. */
   deleted: number;
   /** Bytes pulled from the image through Blob.slice — the measure of
    *  "the 541 MB never loaded at once". */
   bytesRead: number;
-  /** True when the caps below stopped the extraction early. */
+  /** File bytes extracted — the extraction side of HFS_READ_CAP. */
+  totalBytes: number;
+  /** True when a limit stopped the extraction early. */
   truncated: boolean;
 }
 
-// Same per-file cap as a direct drop (32 MB); a whole image's readable
-// files are bounded too, so a huge CD isn't unpacked into memory.
+// Same per-file cap as a direct drop (32 MB); a whole image is bounded
+// by the one shared limit, HFS_READ_CAP, so a huge CD isn't unpacked
+// into memory.
 const HFS_FORK_CAP = 32 * 1024 * 1024;
 const HFS_FILES_MAX = 512;
-const HFS_TOTAL_CAP = 160 * 1024 * 1024;
 
 // Extensions the decoders draw, in the order an image is unpacked:
 // backdrops and gravels first, fish and tank files after, sounds last.
@@ -216,6 +224,20 @@ function hfsRank(name: string): number {
   return HFS_RANK[ext] ?? 5;
 }
 
+/** One path component as shown to the owner or used as a file name:
+ *  control characters out, a path-like name keeps only its last part
+ *  ("../../x" shows as "x"), and the length is capped. */
+const NAME_MAX = 64;
+function safeName(n: string): string {
+  const clean = [...n].filter((c) => {
+    const cp = c.codePointAt(0)!;
+    return cp >= 0x20 && cp !== 0x7f;
+  }).join("");
+  const last = clean.split("/").at(-1) ?? "";
+  const s = last === "" || last === "." || last === ".." ? "untitled" : last;
+  return s.length > NAME_MAX ? `${s.slice(0, NAME_MAX - 1)}…` : s;
+}
+
 /** Full path of an entry inside the image, from its parent chain. */
 function hfsPaths(entries: HfsEntry[]): Map<HfsEntry, string> {
   const byCnid = new Map(entries.filter((e) => e.cnid !== 0)
@@ -227,11 +249,14 @@ function hfsPaths(entries: HfsEntry[]): Map<HfsEntry, string> {
     let cur: HfsEntry | undefined = e;
     while (cur && cur.parent !== 2 && !seen.has(cur.cnid)) {
       seen.add(cur.cnid);
-      parts.unshift(cur.name);
+      parts.unshift(safeName(cur.name));
       cur = byCnid.get(cur.parent);
     }
-    if (cur) parts.unshift(cur.name); // the top folder under the root
-    paths.set(e, parts.join("/") || e.name);
+    // The top folder under the root — only when the chain really ended
+    // there, not in a parent cycle (a folder that is its own parent
+    // must not double its name).
+    if (cur && cur.parent === 2) parts.unshift(safeName(cur.name));
+    paths.set(e, parts.join("/") || safeName(e.name));
   }
   return paths;
 }
@@ -245,14 +270,61 @@ function hfsClaimed(name: string, d: Uint8Array): boolean {
   catch { return false; }
 }
 
-/** The note the Import Add-ons window shows for what an image holds
- *  but Finsical can't read yet. */
+const fmtMB = (n: number): string => {
+  const mb = n / (1 << 20);
+  return `${mb >= 10 ? Math.round(mb) : mb.toFixed(1)} MB`;
+};
+
+/** A path shown inside a note is clipped, so a deep tree can't flood
+ *  the message. */
+const clipPath = (p: string): string =>
+  p.length > 100 ? `${p.slice(0, 99)}…` : p;
+
+/** The note for what an image holds but Finsical can't read yet. */
 export function hfsUnreadableNote(imageName: string,
                                   unreadable: string[]): string {
   const n = unreadable.length;
-  const shown = unreadable.slice(0, 5).map((p) => `“${p}”`).join(", ");
+  const shown = unreadable.slice(0, 5).map((p) => `“${clipPath(p)}”`)
+    .join(", ");
   return `${n} file${n === 1 ? " is" : "s are"} in ${imageName} but ` +
     `not readable yet (${shown}${n > 5 ? ", …" : ""}).`;
+}
+
+/** The note for files a limit left out. Not the same sentence as
+ *  unreadable: these were never looked at. Dropping the image again
+ *  would hit the same limit, so the note says with numbers what was
+ *  taken and what stayed in the image. */
+export function hfsLeftOutNote(imageName: string, taken: number,
+                               considered: number, leftOut: number,
+                               reason: "files" | "bytes",
+                               takenBytes: number): string {
+  const cap = reason === "files"
+    ? `at most ${HFS_FILES_MAX} files`
+    : `at most ${fmtMB(HFS_READ_CAP)} of file bytes`;
+  const what = reason === "files"
+    ? `${taken} of ${considered} files`
+    : `${fmtMB(takenBytes)} in ${taken} file${taken === 1 ? "" : "s"}`;
+  return `One drop takes ${cap}: ${what} in ${imageName} were taken, ` +
+    `${leftOut} more ${leftOut === 1 ? "was" : "were"} left out in the ` +
+    `image.`;
+}
+
+/** What to tell the owner about a dropped file that is a Mac disc
+ *  image Finsical can't take: a compressed .dmg (UDIF "koly" trailer)
+ *  or an HFS+ volume. Null when the file is neither. The Disk Utility
+ *  steps are Apple's own menu words (Images > Convert, Image Format
+ *  "DVD/CD master", Save). */
+export function hfsImageNote(name: string, head: Uint8Array,
+                             tail: Uint8Array): string | null {
+  if (isKolyTrailer(tail))
+    return `“${name}” is a compressed disk image; Finsical reads raw ` +
+      `images only. On a Mac, open Disk Utility and choose ` +
+      `Images ▸ Convert…, pick this file, set Image Format to ` +
+      `“DVD/CD master”, then click Save, and drop the image it writes.`;
+  if (isHfsPlusImageHead(head))
+    return `“${name}” is an HFS+ (Mac OS Extended) volume; Finsical ` +
+      `reads HFS (Mac OS Standard) images only.`;
+  return null;
 }
 
 /** Sniff and open a dropped disc image and take over what the present
@@ -270,24 +342,37 @@ export async function unpackHfsImage(src: ByteSource):
     const paths = hfsPaths(entries);
     const files: { name: string; data: Uint8Array }[] = [];
     const unreadable: string[] = [];
-    let deleted = 0, total = 0, truncated = false;
+    const leftOut: string[] = [];
+    let leftOutReason: "files" | "bytes" | null = null;
+    let deleted = 0, total = 0;
     const ranked = entries.filter((e) => !e.isDir)
       .sort((a, b) =>
         hfsRank(paths.get(a) ?? a.name) - hfsRank(paths.get(b) ?? b.name));
     for (const e of ranked) {
       const path = paths.get(e) ?? e.name;
       if (e.deleted) { deleted++; continue; }
-      if (files.length >= HFS_FILES_MAX || total >= HFS_TOTAL_CAP) {
-        unreadable.push(path);
-        truncated = true;
+      if (files.length >= HFS_FILES_MAX) {
+        leftOut.push(path);
+        leftOutReason ??= "files";
         continue;
       }
-      let taken = false;
+      if (total >= HFS_READ_CAP) {
+        leftOut.push(path);
+        leftOutReason ??= "bytes";
+        continue;
+      }
+      let taken = false, budget = false;
       for (const fork of ["data", "resource"] as const) {
         const size = fork === "data" ? e.dataSize : e.rsrcSize;
         if (!size || size > HFS_FORK_CAP) continue;
-        const bytes = await vol.readFork(e, fork, HFS_FORK_CAP)
-          .catch(() => null);
+        let bytes: Uint8Array | null = null;
+        try { bytes = await vol.readFork(e, fork, HFS_FORK_CAP); }
+        catch (err) {
+          // The one byte limit stopped this read: the rest of the image
+          // is left out, not unreadable.
+          if (err instanceof HfsBudgetError) budget = true;
+        }
+        if (budget) break;
         if (bytes && hfsClaimed(path, bytes)) {
           files.push({ name: path, data: bytes });
           total += bytes.length;
@@ -295,10 +380,14 @@ export async function unpackHfsImage(src: ByteSource):
           break;
         }
       }
-      if (!taken) unreadable.push(path);
+      if (budget) {
+        leftOut.push(path);
+        leftOutReason ??= "bytes";
+      } else if (!taken) unreadable.push(path);
     }
-    return { volume: vol.name, files, unreadable, deleted,
-             bytesRead: vol.bytesRead, truncated };
+    return { volume: vol.name, files, unreadable, leftOut, leftOutReason,
+             deleted, bytesRead: vol.bytesRead, totalBytes: total,
+             truncated: leftOut.length > 0 };
   } catch (e) {
     console.warn("drop: HFS image won't unpack:", e);
     return null;

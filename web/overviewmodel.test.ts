@@ -112,6 +112,48 @@ describe("itemsOf", () => {
     expect(kelp).toBeDefined();
     expect(kelp?.use).toBeUndefined();
   });
+
+  it("groups a dropped folder's or disc image's files under one row", () => {
+    // 300 pictures unpacked from Test.dmg all sit under local:Test.dmg/:
+    // the list gets one row for the image, and its Remove takes them
+    // all in one step (the trailing-slash url is the group marker).
+    const fromImage = Array.from({ length: 300 }, (_, i) => ({
+      section: "backgrounds" as const, inner: `b${i}.bmp`,
+      url: `local:Test.dmg/Backdrops/b${i}.bmp`,
+    }));
+    const items = itemsOf({ ...STATE, addons: [
+      ...fromImage,
+      { section: "fish", inner: "Guppy.fsh",
+        url: "local:Test.dmg/fish/Guppy.fsh" },
+      { section: "gravel", inner: "Blue.grv", url: "u:blue" },
+      { section: "fish", inner: "tang.fsh", url: "u:tang" },
+      { section: "backgrounds", inner: "loose.bmp", url: "local:loose.bmp" },
+    ] });
+    const group = items.find((i) => i.name === "Test.dmg");
+    expect(group).toBeDefined();
+    expect(group!.kind).toBe("Disc image");
+    expect(group!.status).toBe("301 files");
+    expect(group!.remove).toEqual({ op: "removeAddon", url: "local:Test.dmg/" });
+    // Single dropped files (no slash) stay their own rows.
+    expect(items.some((i) => i.name === "loose.bmp" &&
+      i.remove.op === "removeAddon" && i.remove.url === "local:loose.bmp"))
+      .toBe(true);
+    // Remote add-ons never group.
+    expect(items.filter((i) => i.remove.url === "u:blue")).toHaveLength(1);
+    // 300 image files + the fish pack count as one row, plus the rest.
+    expect(items.filter((i) => i.remove.op === "removeAddon")).toHaveLength(4);
+  });
+
+  it("calls a dropped folder's group row a Folder, not a Disc image", () => {
+    const items = itemsOf({ ...STATE, addons: [
+      { section: "fish", inner: "a.fsh", url: "local:My Packs/a.fsh" },
+      { section: "fish", inner: "b.fsh", url: "local:My Packs/b.fsh" },
+    ] });
+    const g = items.find((i) => i.name === "My Packs");
+    expect(g!.kind).toBe("Folder");
+    expect(g!.status).toBe("2 files");
+    expect(g!.remove).toEqual({ op: "removeAddon", url: "local:My Packs/" });
+  });
 });
 
 describe("sortItems", () => {

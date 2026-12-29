@@ -17,8 +17,8 @@ import { hasMacPictures } from "../core/data/macpics.js";
 import { isPict } from "../core/data/pict.js";
 import { isHfsImageHead } from "../core/data/hfs.js";
 import { ownBytes } from "../core/data/bytes.js";
-import { BACKDROP_MIN, decodeDroppedPack, hfsUnreadableNote,
-         isRefusedPicture, unpackHfsImage } from "./drop.js";
+import { BACKDROP_MIN, decodeDroppedPack, hfsImageNote, hfsLeftOutNote,
+         hfsUnreadableNote, isRefusedPicture, unpackHfsImage } from "./drop.js";
 import { decorFrame, decorPhase, decorPhaseFrac, keyToZero }
   from "../core/data/decor.js";
 import { decorDepth, drawOrder } from "../core/depth.js";
@@ -2336,7 +2336,14 @@ function removeAddon(url: string,
                      opts: { persist?: boolean; keepBytes?: boolean } = {}):
     void {
   const persist = opts.persist !== false;
-  const gone = installedAddons.filter((a) => a.url === url);
+  // A url ending in "/" names a group: every add-on dropped under that
+  // folder or disc image (local:<name>/…) goes with one Remove, as a
+  // dropped .azpack folder does. No real url ends in "/", so the two
+  // never mix.
+  const group = url.endsWith("/");
+  const hit = (u: string | undefined): boolean =>
+    u !== undefined && (group ? u.startsWith(url) : u === url);
+  const gone = installedAddons.filter((a) => hit(a.url));
   // Unknown add-on — no teardown or persist, but push fresh state so a
   // stale panel resyncs now instead of waiting for the heartbeat.
   if (!gone.length) {
@@ -2344,39 +2351,41 @@ function removeAddon(url: string,
     return;
   }
   for (let i = installedAddons.length - 1; i >= 0; i--)
-    if (installedAddons[i]!.url === url) installedAddons.splice(i, 1);
+    if (hit(installedAddons[i]!.url)) installedAddons.splice(i, 1);
   // Species no remaining installed pack still provides — legacy fish
   // (no pack url) only drop when theirs is truly orphaned.
   const species = new Set(gone.map((a) => a.inner));
   const orphaned = new Set([...species].filter((s) =>
     !installedAddons.some((a) => a.section === "fish" && a.inner === s)));
   for (const f of [...sim.fish])
-    if (f.pack === url || (f.pack === undefined &&
-        f.species && orphaned.has(f.species)))
+    if ((f.pack !== undefined && hit(f.pack)) ||
+        (f.pack === undefined && f.species && orphaned.has(f.species)))
       sim.removeFish(f.id);
   for (let i = decors.length - 1; i >= 0; i--)
-    if (decors[i]!.pack === url) decors.splice(i, 1);
+    if (hit(decors[i]!.pack)) decors.splice(i, 1);
   syncCover();
   // A piece in hand may just have left; with none left, so does the mode.
   if (arrangeDrag && !decors.includes(arrangeDrag.d)) endArrangeDrag(false);
   if (arranging && !decors.length) setArrange(false);
-  gravelByPack.delete(url);
-  backdropByPack.delete(url);
+  for (const k of [...gravelByPack.keys()])
+    if (hit(k)) gravelByPack.delete(k);
+  for (const k of [...backdropByPack.keys()])
+    if (hit(k)) backdropByPack.delete(k);
   // Fall back to the most recent remaining pack's art — Map order is
   // insertion order, so the last key is the newest survivor.
-  if (gravelSrc === url) {
+  if (hit(gravelSrc)) {
     const prev = [...gravelByPack.keys()].pop();
     gravelCv = prev !== undefined ? gravelByPack.get(prev)! : null;
     gravelSrc = prev ?? "";
   }
-  if (backdropSrc === url) {
+  if (hit(backdropSrc)) {
     const prev = [...backdropByPack.keys()].pop();
     backdropCv = prev !== undefined ? backdropByPack.get(prev)! : null;
     backdropSrc = prev ?? "";
   }
   // Removing the chosen pack makes its stand-in the choice.
-  if (sceneryChoice.gravel === url) chooseScenery("gravel", gravelSrc);
-  if (sceneryChoice.backdrop === url) chooseScenery("backdrop", backdropSrc);
+  if (hit(sceneryChoice.gravel)) chooseScenery("gravel", gravelSrc);
+  if (hit(sceneryChoice.backdrop)) chooseScenery("backdrop", backdropSrc);
   // Sounds this add-on put in the bank leave it — unless a surviving
   // add-on claims the same record name.
   const dropSnds = orphanedSounds(gone, installedAddons);
@@ -2387,24 +2396,32 @@ function removeAddon(url: string,
   }
   for (const s of orphaned) sheetBySpecies.delete(s);
   for (const k of [...sheetByEntry.keys()])
-    if (k.startsWith(`${url}\n`)) sheetByEntry.delete(k);
+    if (group ? k.startsWith(url) : k.startsWith(`${url}\n`))
+      sheetByEntry.delete(k);
   // Drop every reverse entry still naming this pack — whole-pack and
   // entry slots alike. A slot a rebind handed to another pack maps to
   // that URL instead and is left alone.
   for (const [k, v] of packBySheet)
-    if (v === url) packBySheet.delete(k);
-  sheetByPack.delete(url);
-  wholePackUrls.delete(url);
+    if (hit(v)) packBySheet.delete(k);
+  for (const k of [...sheetByPack.keys()])
+    if (hit(k)) sheetByPack.delete(k);
+  for (const k of [...wholePackUrls])
+    if (hit(k)) wholePackUrls.delete(k);
   // A dropped pack's stored bytes are the only copy — uninstall
   // deletes them (archive packs keep their cache entries).
-  if (isLocalPack(url) && !opts.keepBytes) {
-    bytesDeleted.set(url, (bytesDeleted.get(url) ?? 0) + 1);
-    void packDelete(url).catch((e) => console.warn("pack delete failed:", e));
-  }
+  if (!opts.keepBytes)
+    for (const a of gone)
+      if (isLocalPack(a.url)) {
+        bytesDeleted.set(a.url, (bytesDeleted.get(a.url) ?? 0) + 1);
+        void packDelete(a.url)
+          .catch((e) => console.warn("pack delete failed:", e));
+      }
   // Drop thumb state that can only rot: this pack's own memo and any
   // queued ask, plus entries for fish that no longer exist anywhere.
-  thumbMemo.delete(`a:${url}`);
-  pendingThumbs.delete(`a:${url}`);
+  for (const a of gone) {
+    thumbMemo.delete(`a:${a.url}`);
+    pendingThumbs.delete(`a:${a.url}`);
+  }
   sweepThumbs();
   if (persist) saveTank(); // persists and pushes fresh state to the panel
   requestPaint(); // removed fish and decor vanish at once
@@ -3704,28 +3721,6 @@ window.addEventListener("drop", (e) => {
       console.warn("drop: nothing readable in the drop");
       return;
     }
-    // A dropped disc image with an HFS partition (the AquaZone CD's
-    // image, say) is unpacked through Blob.slice — the image never
-    // loads whole — into the files the decoders can draw, keyed under
-    // the image's name like a dropped folder's contents.
-    const imageNotes: string[] = [];
-    for (const [name, f] of [...files]) {
-      const sniff = new Uint8Array(await f.slice(0, 65536).arrayBuffer());
-      if (!isHfsImageHead(sniff)) continue;
-      const r = await unpackHfsImage(f);
-      if (!r) continue; // damaged: stays, the pass below can't use it
-      files.delete(name);
-      for (const file of r.files)
-        files.set(`${name}/${file.name}`,
-                  new File([ownBytes(file.data)],
-                           file.name.split("/").at(-1)!));
-      if (r.unreadable.length)
-        imageNotes.push(hfsUnreadableNote(name, r.unreadable));
-      console.info(`drop: ${name}: HFS volume “${r.volume}” — ` +
-        `${r.files.length} files taken, ${r.unreadable.length} not ` +
-        `readable, ${r.bytesRead} bytes read` +
-        `${r.truncated ? " (capped)" : ""}`);
-    }
     // Strip a shared top-level folder so manifest.json sits at the root.
     const first = [...files.keys()][0] ?? "";
     let flat = new Map(files);
@@ -3733,6 +3728,47 @@ window.addEventListener("drop", (e) => {
       const root = first.slice(0, first.indexOf("/") + 1);
       if (root && [...flat.keys()].every((p) => p.startsWith(root)))
         flat = new Map([...flat].map(([p, f]) => [p.slice(root.length), f]));
+    }
+    // A dropped disc image with an HFS side (the AquaZone CD's image,
+    // say) is unpacked through Blob.slice — the image never loads whole —
+    // into the files the decoders can draw, keyed under the image's name
+    // like a dropped folder's contents, so the Overview lists them as
+    // one row under the image and Remove takes them in one step. This
+    // runs after the folder strip, so a lone image keeps its name as
+    // the key prefix.
+    const imageNotes: string[] = [];
+    for (const [name, f] of [...flat]) {
+      const head = new Uint8Array(await f.slice(0, 65536).arrayBuffer());
+      if (isHfsImageHead(head)) {
+        const r = await unpackHfsImage(f);
+        if (r) {
+          flat.delete(name);
+          for (const file of r.files)
+            flat.set(`${name}/${file.name}`,
+                     new File([ownBytes(file.data)],
+                              file.name.split("/").at(-1)!));
+          if (r.unreadable.length)
+            imageNotes.push(hfsUnreadableNote(name, r.unreadable));
+          if (r.leftOut.length)
+            imageNotes.push(hfsLeftOutNote(name, r.files.length,
+              r.files.length + r.unreadable.length + r.leftOut.length,
+              r.leftOut.length, r.leftOutReason ?? "bytes", r.totalBytes));
+          console.info(`drop: ${name}: HFS volume “${r.volume}” — ` +
+            `${r.files.length} files taken, ${r.unreadable.length} not ` +
+            `readable, ${r.leftOut.length} left out by a limit, ` +
+            `${r.bytesRead} bytes read`);
+          continue;
+        }
+        // An HFS+ volume or a compressed .dmg gets its own sentence.
+        const note = hfsImageNote(name, head, new Uint8Array(
+          await f.slice(Math.max(0, f.size - 512)).arrayBuffer()));
+        if (note) { flat.delete(name); imageNotes.push(note); }
+        continue; // damaged HFS: stays, the generic pass refuses it
+      }
+      const tail = new Uint8Array(
+        await f.slice(Math.max(0, f.size - 512), f.size).arrayBuffer());
+      const note = hfsImageNote(name, head, tail);
+      if (note) { flat.delete(name); imageNotes.push(note); }
     }
     const readFile = async (p: string) => {
       const f = flat.get(p);
@@ -3928,7 +3964,9 @@ window.addEventListener("drop", (e) => {
       notes.push(`Finsical can't use ${badPictures > 1 ? "those pictures"
         : "that picture"}. Drop a PICT or a 256-color BMP of at ` +
         `least ${BACKDROP_MIN.w} by ${BACKDROP_MIN.h} pixels.`);
-    // What a dropped disc image held but couldn't be read.
+    // What dropped disc images held but Finsical couldn't take: files
+    // it can't read yet, files a limit left out, and image formats
+    // (compressed .dmg, HFS+) with their own sentence.
     if (imageNotes.length) notes.push(imageNotes.join(" "));
     if (notes.length) dropSay(notes.join(" "));
     // Sounds push a note on either outcome, so nothing said yet means

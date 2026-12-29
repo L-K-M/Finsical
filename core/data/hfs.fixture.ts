@@ -46,6 +46,9 @@ export interface FixtureFile {
    *  reads as zeros from a SparseSource, so a test can claim a huge
    *  fork without holding it. */
   dataLen?: number;
+  /** Write the leaf's catalog name as this raw string, whatever the
+   *  path says — HFS names may contain "/", which a path can't. */
+  rawName?: string;
 }
 
 export interface HfsImage {
@@ -260,7 +263,8 @@ export function buildHfsImage(files: FixtureFile[],
       parent = cnid;
       prefix = dirPath;
     }
-    nodes.push({ name: parts[parts.length - 1]!, cnid: nextCnid++, parent,
+    nodes.push({ name: f.rawName ?? parts[parts.length - 1]!,
+                 cnid: nextCnid++, parent,
                  isDir: false, file: f,
                  dataLen: f.dataLen ?? f.data?.length ?? 0, dataPhys: 0,
                  rsrcLen: f.rsrc?.length ?? 0, rsrcPhys: 0 });
