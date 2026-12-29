@@ -774,8 +774,14 @@ function downloadAnchor(href: string, name: string,
     setTimeout(() => URL.revokeObjectURL(href), revokeMs);
 }
 function exportTank(): void {
-  const blob = new Blob([JSON.stringify(tankSnapshot(), null, 2)],
-                        { type: "application/json" });
+  const json = JSON.stringify(tankSnapshot(), null, 2);
+  // WKWebView ignores <a download>: hand the JSON to the shell for a real
+  // NSSavePanel, as takePicture hands it the PNG.
+  if (inNativeShell()) {
+    bus.post({ op: "saveTank", name: "finsical-tank.fins", json });
+    return;
+  }
+  const blob = new Blob([json], { type: "application/json" });
   const href = URL.createObjectURL(blob);
   downloadAnchor(href, "finsical-tank.fins", "revoke", 10_000);
 }
@@ -2537,6 +2543,7 @@ function sendState(): void {
     op: "state",
     boot,
     paused,
+    autoFeed,
     names: namesOn,
     arrange: arranging,
     // The native shell retunes the window's aspect to the machine's
@@ -3703,12 +3710,23 @@ function feedFish(): void {
   audio.feed(panFor(x, TANK.width));
   requestPaint();
 }
-function toggleAutoFeed(): void {
+/** Switch the feeder and return whether it is now on, so the native
+ *  menus' checkmark is right before the next state push. */
+function toggleAutoFeed(): boolean {
   audio.unlock(); // Tank ▸ Auto-Feed can be the first gesture
   autoFeed = !autoFeed;
   savePreference(AUTOFEED_KEY, autoFeed ? "1" : "0");
   postState();
   say(autoFeed ? "Auto-feeder on." : "Auto-feeder off.");
+  return autoFeed;
+}
+/** The shell's Export Tank write failed: say so to the owner, who is
+ *  looking at the tank, not at the console where the shell logged it. */
+function saveFailed(reason: string): void {
+  showAlert({ icon: "caution",
+              text: "The tank couldn't be saved to that file" +
+                    (reason ? " — " + reason : "."),
+              buttons: [{ title: "OK", default: true, cancel: true }] });
 }
 function feederDrop(): void {
   const x = 30 + Math.random() * (TANK.width - 60);
@@ -3897,6 +3915,11 @@ function openImport(): void {
 // so keep the member list in sync by hand.
 const finsicalBridge = {
   feedFish, changeWater, toggleLights, takePicture,
+  exportTank, importTank,
+  // Returns the new flag, like togglePause.
+  toggleAutoFeed,
+  // The shell reports a failed Export Tank write here.
+  saveFailed,
   // Menu clicks land here via evaluateJavaScript — not always a
   // user activation, but unlock() is harmless if resume is blocked.
   // The toggles return their new flag, so the native menu's checkmark is

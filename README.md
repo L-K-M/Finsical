@@ -252,6 +252,7 @@ Menu commands in the app:
 | Tank Stats | Tank | Shift-Cmd-S |
 | Import Add-ons… | Tank | Cmd-I |
 | Feed Fish | Tank | Cmd-F |
+| Auto-Feed (checked while on) | Tank | |
 | Change Water (the last change set in Tank Stats) | Tank | |
 | CRT Effect (checked while on) | Tank | Cmd-R |
 | Lamp On (checked while on) | Tank | Cmd-L |
@@ -260,6 +261,8 @@ Menu commands in the app:
 | Mute Sound (checked while muted) | Tank | Option-Cmd-S |
 | Pause Simulation, Resume Simulation | Tank | Cmd-P |
 | Clean Up (browser build only; the fish line up in a grid for a few seconds) | Tank | |
+| Export Tank… (saves the tank as a .fins file) | Tank | |
+| Import Tank… (opens a .fins file) | Tank | |
 | Support the Internet Archive | Tank | (opens archive.org/donate in your browser) |
 | Close, Minimize | Window | Cmd-W, Cmd-M |
 | Float Above Other Windows, Show on All Desktops | Window | (on by default, remembered) |
