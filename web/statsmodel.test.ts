@@ -6,6 +6,7 @@ import { curesFor, deriveStats, deriveWater, hungerLabel,
 import { DAY_TICKS, Sim } from "../core/sim.js";
 import { hourLabel } from "../core/light.js";
 import { HUNGER_SEEK, QUALITY_SEEK } from "../core/tuning.js";
+import { REFUSE_ORGANICS } from "../core/sim.js";
 import type { StatsInput } from "./statsmodel.js";
 
 const base = {
@@ -95,6 +96,22 @@ describe("deriveStats", () => {
       fish: [{ hunger: 0.9, state: "seek" }] });
     expect(ok.advice.join(" ")).toMatch(/hungry/);
     expect(ok.advice.join(" ")).toMatch(/rotting/);
+  });
+
+  it("follows REFUSE_ORGANICS when the aquarium payload is present", () => {
+    // With the aquarium in the payload the advice gate is the organics
+    // limit the sim's foodFor uses: 3.0 mg/L is murky (quality clamps to
+    // 0 on the 1.2 murk scale) but the fish still eat, so the advice must
+    // not say "won't eat" yet; 3.6 mg/L is past the limit.
+    const murky = deriveStats({ ...base, waterQuality: 0, foodSettled: 2,
+      aquarium: { litres: 100, protein: (REFUSE_ORGANICS - 0.5) * 100 },
+      fish: [{ hunger: 0.9, state: "seek" }] });
+    expect(murky.advice.join(" ")).not.toMatch(/won't eat|Stop feeding/);
+    expect(murky.advice.join(" ")).toMatch(/rotting/);
+    const refused = deriveStats({ ...base, waterQuality: 0,
+      aquarium: { litres: 100, protein: (REFUSE_ORGANICS + 0.1) * 100 },
+      fish: [{ hunger: 0.9, state: "seek" }] });
+    expect(refused.advice.join(" ")).toMatch(/won't eat/);
   });
 
   it("advises feeding when the tank is hungry", () => {

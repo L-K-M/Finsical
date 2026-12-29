@@ -205,11 +205,20 @@ const DEFAULT_WEIGHT = 20;
 /** Dissolved organics (mg/L) at which the water reads fully fouled:
  * uneaten food clouds it until the filter traps it. Measured reachable
  * range (90-day runs, see Finsical-checks/living-water.txt): a kept tank
- * sits at 0–0.05 mg/L, sustained overfeeding reaches 3.6–33 mg/L — so 2.5
- * puts "full murk" inside the overfeeding range (the 24-fish auto-feeder
- * tank fouls to 4.8 mg/L within 90 days) while a kept tank stays clear
- * (C25-10). */
-const MURK_ORGANICS = 2.5;
+ * sits at 0–0.05 mg/L, a week of auto-feeding fouls a small tank past
+ * 29 mg/L, and the 24-fish feeder tank reaches 3.6 mg/L within 90 days —
+ * so 1.2 puts "full murk" early inside the overfeeding range and the
+ * cloud warns weeks before the refusal limit below (C25-10, variant D). */
+const MURK_ORGANICS = 1.2;
+/** Dissolved organics (mg/L) at which fish stop seeking food. Today this
+ * is what `waterQuality <= QUALITY_SEEK` meant at MURK_ORGANICS 5
+ * (quality 0.3 ⇔ 3.5 mg/L): the lethal half of fouling stays where it was,
+ * so a rescaled murk render can only warn, not starve (C25-10, variant D). */
+export const REFUSE_ORGANICS = 3.5;
+/** Whether the water is fouled enough that fish refuse food. */
+export function foodRefused(a: Aquarium): boolean {
+  return a.organics() >= REFUSE_ORGANICS;
+}
 /** Corpse drift, px/tick: rising belly-up, then sinking. */
 const CORPSE_RISE = 0.25;
 const CORPSE_SINK = 0.5;
@@ -1650,7 +1659,7 @@ export class Sim {
 
   /** The pellet this fish goes for this tick, if any. */
   private foodFor(f: Fish): Food | null {
-    if (f.hunger <= HUNGER_SNACK || this.waterQuality <= QUALITY_SEEK)
+    if (f.hunger <= HUNGER_SNACK || foodRefused(this.aquarium))
       return null;
     // A hungry fish goes looking, and weighs the roll; a peckish one
     // only snaps up whatever drifts within reach.

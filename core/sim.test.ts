@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { gridSlot, BAND_HALF, BEDTIME_MIN, BEDTIME_SPREAD, BOTTOM_PAD, DAY_TICKS,
-         FOOD_ROT_TICKS, LIE_IN_MIN, LIE_IN_SPREAD, MARGIN, MAX_UNEATEN,
-         NOTICE_RADIUS, PELLET_UNITS, pushRestPrint, REST_PRINTS_MAX, Sim,
+         FOOD_ROT_TICKS, foodRefused, LIE_IN_MIN, LIE_IN_SPREAD, MARGIN,
+         MAX_UNEATEN, NOTICE_RADIUS, PELLET_UNITS, pushRestPrint,
+         REFUSE_ORGANICS, REST_PRINTS_MAX, Sim,
          SLEEP_LIGHT, SURFACE, TURN_TICKS, WAKE_LIGHT } from "./sim.js";
-import { FISH_CAP, HUNGER_SEEK, QUALITY_SEEK, SPAWN_HUNGER }
-  from "./tuning.js";
+import { FISH_CAP, HUNGER_SEEK, SPAWN_HUNGER } from "./tuning.js";
 import { CLOCK_NIGHT_LIGHT } from "./light.js";
 import { pitch } from "./pose.js";
 import { DEFAULT_CARE } from "./data/species.js";
@@ -514,9 +514,9 @@ describe("Sim", () => {
     sim.aquarium.water.protein = 400;         // 4 mg/L of organics
     sim.changeWater(0.5, 26);
     expect(sim.aquarium.water.protein).toBeCloseTo(200);
-    // 2 mg/L organics left after the change: quality 1 − 2/2.5 = 0.2 at
-    // the rescaled MURK_ORGANICS (2.5 mg/L), where it read 0.6 at 5.
-    expect(sim.waterQuality).toBeCloseTo(0.2, 5);
+    // 2 mg/L organics left after the change: past the rescaled
+    // MURK_ORGANICS (1.2 mg/L), so fully fouled — it read 0.6 at 5.
+    expect(sim.waterQuality).toBeCloseTo(0, 5);
     expect(sim.food.length).toBe(0);          // siphoned
   });
 
@@ -548,7 +548,10 @@ describe("Sim", () => {
   it("fish lose their appetite in foul water", () => {
     const sim = new Sim({ width: 200, height: 100 }, 5);
     const f = sim.addFish({ x: 40, y: 50, hunger: 0.9 });
-    sim.waterQuality = 0.1; // below QUALITY_SEEK even after filtration drift
+    // Past the refusal limit (REFUSE_ORGANICS = 3.5 mg/L at 100 L), even
+    // with waterQuality pinned low by the murk scale.
+    sim.aquarium.water.protein = REFUSE_ORGANICS * 100;
+    sim.waterQuality = 0.1;
     sim.dropFood(120);
     for (let i = 0; i < 600; i++) sim.tick();
     expect(IDLE_STATES).toContain(f.state); // never seeks
@@ -1354,26 +1357,28 @@ describe("Sim", () => {
     sim.dropFood(200);
     sim.tick();
     expect(f.state).toBe("seek");
-    // Just under the appetite threshold.
-    sim.waterQuality = Math.max(0, QUALITY_SEEK - 0.05);
+    // Past the refusal limit (today's waterQuality <= QUALITY_SEEK edge at
+    // MURK_ORGANICS 5): 3.5 mg/L of organics at 100 L.
+    sim.aquarium.water.protein = REFUSE_ORGANICS * 100;
     sim.tick();
     expect(f.state).not.toBe("seek");
   });
 
-  it("refuses food at exactly QUALITY_SEEK, not one step above", () => {
+  it("refuses food at exactly REFUSE_ORGANICS, not a hair below", () => {
     // statsmodel.ts's advice gates mirror this edge — at the boundary
     // the fish won't take a pellet, so the advice can't invite one.
     const sim = new Sim({ width: 300, height: 100 }, 11);
     const f = sim.addFish({ x: 50, y: 50, facing: 1, heading: 0,
                           hunger: 0.9 });
     sim.dropFood(200);
-    sim.waterQuality = QUALITY_SEEK;
+    sim.aquarium.water.protein = REFUSE_ORGANICS * 100; // exactly the limit
     sim.tick();
     expect(f.state).not.toBe("seek");
-    expect(sim.isBegging(f)).toBe(false);
-    sim.waterQuality = QUALITY_SEEK + 0.01;
+    expect(foodRefused(sim.aquarium)).toBe(true);
+    sim.aquarium.water.protein = (REFUSE_ORGANICS - 0.01) * 100;
     sim.tick();
     expect(f.state).toBe("seek");
+    expect(foodRefused(sim.aquarium)).toBe(false);
   });
 
   it("stops seeking once another fish ate the pellet", () => {
@@ -2039,29 +2044,39 @@ describe("rest prints", () => {
   });
 });
 
-describe("murk scaling (C25-10)", () => {
-  it("sustained overfeeding fouls the water; a kept tank stays clear", () => {
-    // 2.5 mg/L dissolved organics — sustained overfeeding (a 24-fish
-    // auto-feeder tank reaches 3.6 mg/L within 90 days on main; see
-    // Finsical-checks/living-water.txt).
+describe("murk scaling and the refusal limit (C25-10, variant D)", () => {
+  it("overfeeding clouds the water early but refuses food only at 3.5 mg/L", () => {
+    // 1.2 mg/L dissolved organics — about a day of the auto-feeder on a
+    // small tank (measured 29-33 mg/L within weeks): fully fouled on the
+    // rescaled murk scale, so the cloud warns weeks before anything
+    // lethal (see Finsical-checks/living-water.txt).
     const foul = new Sim({ width: 320, height: 200 }, 1);
     foul.fish.length = 0;
-    foul.aquarium.water.protein = 250;
+    foul.aquarium.water.protein = 120; // 1.2 mg/L at 100 L
     foul.advanceLife(60);
-    // The murk render starts at quality 0.7 and food refusal at 0.3:
-    // both must be reachable from sustained overfeeding.
-    expect(foul.waterQuality).toBeLessThanOrEqual(0.3);
-    // Half-fouled at half the constant.
-    const half = new Sim({ width: 320, height: 200 }, 1);
-    half.fish.length = 0;
-    half.aquarium.water.protein = 125; // 1.25 mg/L
-    half.advanceLife(60);
-    expect(half.waterQuality).toBeCloseTo(0.5, 1);
-    // A well-kept tank's organics (0.25 mg/L) must stay clear.
+    expect(foul.waterQuality).toBeLessThanOrEqual(0.3); // murk + gasp live
+    expect(foodRefused(foul.aquarium)).toBe(false);     // fish still eat
+    // 3.0 mg/L: waterQuality clamps to 0, yet the fish still seek…
+    const murky = new Sim({ width: 320, height: 200 }, 1);
+    murky.fish.length = 0;
+    murky.aquarium.water.protein = 300;
+    murky.advanceLife(60);
+    expect(murky.waterQuality).toBe(0);
+    expect(foodRefused(murky.aquarium)).toBe(false);
+    // …and 3.6 mg/L, just past REFUSE_ORGANICS = 3.5 (today's
+    // waterQuality <= QUALITY_SEEK edge at MURK_ORGANICS 5), is where
+    // they stop.
+    const refused = new Sim({ width: 320, height: 200 }, 1);
+    refused.fish.length = 0;
+    refused.aquarium.water.protein = 360;
+    refused.advanceLife(60);
+    expect(foodRefused(refused.aquarium)).toBe(true);
+    // A well-kept tank's organics (0.25 mg/L) stay clear of the murk
+    // render (quality > 0.7).
     const kept = new Sim({ width: 320, height: 200 }, 1);
     kept.fish.length = 0;
     kept.aquarium.water.protein = 25;
     kept.advanceLife(60);
-    expect(kept.waterQuality).toBeGreaterThan(0.85);
+    expect(kept.waterQuality).toBeGreaterThan(0.7);
   });
 });

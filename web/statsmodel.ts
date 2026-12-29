@@ -6,6 +6,7 @@
  * advice tracks what the sim actually does.
  */
 import { DUSK_LIGHT, hourLabel, sanitizeLighting } from "../core/light.js";
+import { REFUSE_ORGANICS } from "../core/sim.js";
 import { HUNGER_SEEK, QUALITY_SEEK } from "../core/tuning.js";
 import { MEDICINES } from "../core/aquarium/disease.js";
 import { diseaseName } from "./lifecopy.js";
@@ -28,6 +29,7 @@ export interface AquariumInput {
   litres?: number; temp?: number; pH?: number; gH?: number;
   o2?: number; co2?: number; nitrate?: number; ammonia?: number;
   chlorine?: number; oxygenSat?: number;
+  protein?: number; carbohydrate?: number; fat?: number; vitamin?: number;
   heaterTarget?: number; heaterMin?: number; heaterMax?: number;
   filterDirt?: number; doses?: { id?: number; ml?: number }[];
   speed?: number; days?: number;
@@ -51,6 +53,9 @@ export interface WaterStats {
   oxygenPct: number; co2: number; nitrate: number; ammonia: number;
   chlorine: number; heaterTarget: number; heaterMin: number;
   heaterMax: number; filterDirt: number; speed: number; days: number;
+  /** Dissolved organics (mg/L) — what clouds the water and, past
+   * REFUSE_ORGANICS, what stops the fish eating. */
+  organics: number;
   doses: { name: string; ml: number }[];
   change: { fraction: number; temp: number };
 }
@@ -109,6 +114,8 @@ export function deriveWater(a: AquariumInput | undefined): WaterStats | null {
     heaterMin: n(a.heaterMin, 16), heaterMax: n(a.heaterMax, 36),
     filterDirt: Math.min(100, Math.max(0, n(a.filterDirt))),
     speed: n(a.speed, 1), days: Math.max(0, n(a.days)),
+    organics: (n(a.protein) + n(a.carbohydrate) + n(a.fat) + n(a.vitamin))
+      / n(a.litres, 100),
     doses: doses.flatMap((d) => {
       const m = MEDICINES.find((x) => x.id === d?.id);
       return m ? [{ name: m.name, ml: Math.round(n(d.ml)) }] : [];
@@ -213,10 +220,12 @@ function advice(st: TankStats, water: number): string[] {
     if (w.filterDirt > 80)
       out.push("The filter is clogging — clean it, a little at a time.");
   }
-  // The sim refuses food at waterQuality <= QUALITY_SEEK — one shared
-  // gate keeps the boundary from drifting between the three checks,
-  // so the advice can't say "feed" where the fish won't eat.
-  const canFeed = water > QUALITY_SEEK;
+  // The sim refuses food past REFUSE_ORGANICS (core/sim.ts foodFor) —
+  // one shared limit keeps the boundary from drifting between the sim
+  // and this advice, so it can't say "feed" where the fish won't eat.
+  // Without an aquarium payload (old window, new tank) fall back to the
+  // waterQuality gate.
+  const canFeed = w ? w.organics < REFUSE_ORGANICS : water > QUALITY_SEEK;
   if (!canFeed) {
     out.push("Water is foul — fish won't eat until it clears. " +
              "Stop feeding and change some water, or let the filter " +
