@@ -334,6 +334,15 @@ body.crt canvas#tank { opacity: 0; }
 .pfrow { display: flex; gap: 20px; }
 .pfrow + .pfrow { margin-top: 6px; }
 .pfslider { flex: none; width: 125px; }
+/* Two 125px sliders plus the 20px gap need 270px; the pane's content
+   area at a 340px window is ~232px (window minus the 80px pane strip
+   and 28px pane padding), so the second slider ran past the right
+   edge and its caption was cut off. Below 400px, tighten the gap and
+   the sliders so the pair fits: 2×100 + 8 = 208px. */
+@media (max-width: 400px) {
+  .pfrow { gap: 8px; }
+  .pfslider { width: 100px; }
+}
 /* A disabled slider dims its track and thumb (osmium.css) but left
    its ticks at full strength, which read as half-on under a gray
    track. The upstream fix belongs in osmium-ui; until the pin moves,
