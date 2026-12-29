@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeRng } from "../core/rng.js";
-import { armHolds, declutterTags, pruneHolds, TAG_CLEARANCE, TAG_HOLD_MS,
-         tagSides } from "./nametags.js";
+import { armHolds, declutterTags, mountNameTags, pruneHolds,
+         TAG_CLEARANCE, TAG_HOLD_MS, tagSides } from "./nametags.js";
 import type { TagCandidate, TagChoice } from "./nametags.js";
 
 // Tags are laid out in client px: main.ts maps every fish through the
@@ -188,5 +188,111 @@ describe("tag holds", () => {
     expect(held.size).toBe(2); // still running
     pruneHolds(held, new Set([1]), 1000 + TAG_HOLD_MS);
     expect([...held.keys()]).toEqual([]); // 1 expired, 2's fish is gone
+  });
+});
+
+// ---- the DOM layer -------------------------------------------------------
+// mountNameTags writes style properties on every painted frame; these
+// tests pin that it writes only what changed. The document is stubbed
+// the way corpse.test.ts stubs it, with elements whose style setters
+// count writes.
+
+class FakeStyle {
+  private vals: Record<string, string> = {};
+  writes = 0;
+  get visibility(): string { return this.vals.visibility ?? ""; }
+  set visibility(v: string) { this.writes++; this.vals.visibility = v; }
+  get left(): string { return this.vals.left ?? ""; }
+  set left(v: string) { this.writes++; this.vals.left = v; }
+  get top(): string { return this.vals.top ?? ""; }
+  set top(v: string) { this.writes++; this.vals.top = v; }
+}
+
+class FakeEl {
+  className = "";
+  textContent = "";
+  readonly style = new FakeStyle();
+  removed = false;
+  private reads = 0;
+  get offsetWidth(): number { this.reads++; return 40; }
+  get offsetHeight(): number { return 12; }
+  get measureReads(): number { return this.reads; }
+  remove(): void { this.removed = true; }
+}
+
+const DOM_BOUNDS = { left: 0, top: 0, right: 660, bottom: 420 };
+const DOM_SURF = 32;
+const FISH = { id: 1, label: "Fish", x: 210, top: 190, bottom: 230 };
+
+function domFixture() {
+  const made: FakeEl[] = [];
+  vi.stubGlobal("document", {
+    createElement: () => {
+      const el = new FakeEl();
+      made.push(el);
+      return el;
+    },
+  });
+  const host = { appendChild: (el: FakeEl) => el } as unknown as HTMLElement;
+  return { made, tags: mountNameTags(host) };
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("mountNameTags DOM writes", () => {
+  it("writes a new tag's styles once, then nothing while nothing changes", () => {
+    const { made, tags } = domFixture();
+    tags.sync([FISH], DOM_BOUNDS, DOM_SURF);
+    const el = made[0]!;
+    expect(el.style.writes).toBe(3); // visibility, left, top
+    expect(el.style.left).toBe("190px");
+    tags.sync([FISH], DOM_BOUNDS, DOM_SURF); // an identical frame
+    expect(el.style.writes).toBe(3);         // not 6: no rewrite
+  });
+
+  it("writes only the properties that moved", () => {
+    const { made, tags } = domFixture();
+    tags.sync([FISH], DOM_BOUNDS, DOM_SURF);
+    const el = made[0]!;
+    tags.sync([{ ...FISH, x: 220, top: 200, bottom: 240 }],
+              DOM_BOUNDS, DOM_SURF);
+    expect(el.style.writes).toBe(3 + 2); // left and top moved; visibility did not
+    expect(el.style.left).toBe("200px");
+    expect(el.style.top).toBe("186px");
+  });
+
+  it("writes a hidden tag's visibility once, not every frame", () => {
+    const { made, tags } = domFixture();
+    // Three fish in one spot: the third tag has no free side.
+    const crowd = [FISH, { ...FISH, id: 2 }, { ...FISH, id: 3 }];
+    tags.sync(crowd, DOM_BOUNDS, DOM_SURF);
+    const hidden = made[2]!;
+    expect(hidden.style.visibility).toBe("hidden");
+    expect(hidden.style.left).toBe(""); // never positioned while hidden
+    const before = hidden.style.writes;
+    tags.sync(crowd, DOM_BOUNDS, DOM_SURF);
+    expect(hidden.style.writes).toBe(before);
+  });
+
+  it("remeasures when the label changes, and not otherwise", () => {
+    const { made, tags } = domFixture();
+    tags.sync([FISH], DOM_BOUNDS, DOM_SURF);
+    const el = made[0]!;
+    expect(el.measureReads).toBe(1);
+    tags.sync([FISH], DOM_BOUNDS, DOM_SURF);
+    expect(el.measureReads).toBe(1);
+    tags.sync([{ ...FISH, label: "Bubbles" }], DOM_BOUNDS, DOM_SURF);
+    expect(el.textContent).toBe("Bubbles");
+    expect(el.measureReads).toBe(2);
+  });
+
+  it("clear() removes every tag and the next sync starts fresh", () => {
+    const { made, tags } = domFixture();
+    tags.sync([FISH], DOM_BOUNDS, DOM_SURF);
+    tags.clear();
+    expect(made[0]!.removed).toBe(true);
+    tags.sync([FISH], DOM_BOUNDS, DOM_SURF);
+    expect(made.length).toBe(2);
+    expect(made[1]!.style.writes).toBe(3);
   });
 });
