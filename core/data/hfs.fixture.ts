@@ -238,17 +238,24 @@ export function buildHfsImage(files: FixtureFile[],
   const allocStart = 3 + Math.max(1, Math.ceil(volumeBlocks / 4096));
 
   const leafCap = 4;
+  const idxCap = 11; // index record: 38-byte key + 4-byte child pointer
   const nRecs = nodes.filter((n) => n.isDir).length * 2 +
     nodes.filter((n) => !n.isDir).length;
   const leafCount = Math.max(1, Math.ceil(nRecs / leafCap));
-  const hasIndex = leafCount > 1;
-  const catNodeCount = 1 + leafCount + (hasIndex ? 1 : 0);
+  // Index levels above the leaves, until one root node remains, so a
+  // big catalog is a real multi-level B*-tree.
+  const indexLevels: number[] = [];
+  for (let above = leafCount; above > 1;)
+    indexLevels.push(above = Math.ceil(above / idxCap));
+  const catNodeCount = 1 + leafCount + indexLevels.reduce((s, n) => s + n, 0);
 
   let nextBlock = allocStart + catNodeCount;
-  // extents overflow tree: header + 1 leaf, if any fork scatters past 3
+  // extents overflow tree: header + leaves, if any fork scatters past 3
   const scatters = files.filter((f) => (f.scatterExtents ?? 0) > 3);
   const needsOverflow = scatters.length > 0;
-  const xtNodeCount = needsOverflow ? 2 : 0;
+  const xtRecCount = scatters.reduce((s, f) =>
+    s + Math.ceil((f.scatterExtents! - 3) / 3), 0);
+  const xtNodeCount = needsOverflow ? 1 + Math.max(1, Math.ceil(xtRecCount / 20)) : 0;
   nextBlock += xtNodeCount;
 
   for (const n of nodes) {
@@ -258,15 +265,22 @@ export function buildHfsImage(files: FixtureFile[],
       if (!content?.length) continue;
       if (fork === "data" && f.atBlock !== undefined)
         nextBlock = Math.max(nextBlock, f.atBlock);
-      const want = fork === "data" && f.scatterExtents
-        ? f.scatterExtents : Math.ceil(content.length / blockSize);
+      // One extent per fork, unless the fixture scatters the fork into
+      // several extents with gaps (to exercise the overflow B*-tree).
+      const scatter = fork === "data" && f.scatterExtents ? f.scatterExtents : 0;
       const exts: [number, number][] = [];
-      let left = content.length;
-      for (let i = 0; i < want && left > 0; i++) {
-        const blocks = Math.max(1, Math.ceil(left / blockSize / (want - i)));
+      if (!scatter) {
+        const blocks = Math.ceil(content.length / blockSize);
         exts.push([nextBlock, blocks]);
-        nextBlock += blocks + (f.scatterExtents ? 1 : 0); // gap if scattering
-        left -= blocks * blockSize;
+        nextBlock += blocks;
+      } else {
+        let left = content.length;
+        for (let i = 0; i < scatter && left > 0; i++) {
+          const blocks = Math.max(1, Math.ceil(left / blockSize / (scatter - i)));
+          exts.push([nextBlock, blocks]);
+          nextBlock += blocks + 1; // gap between scattered extents
+          left -= blocks * blockSize;
+        }
       }
       const phys = exts.reduce((s, e) => s + e[1] * blockSize, 0);
       if (fork === "data") { n.dataExt = exts; n.dataPhys = phys; }
@@ -315,13 +329,12 @@ export function buildHfsImage(files: FixtureFile[],
     pieces.push([BLOCK, b]);
   }
 
-  // catalog B-tree: node 0 header; optional node 1 index; leaves after
-  const leafBase = hasIndex ? 2 : 1;
-  const leaves: Uint8Array[] = [];
+  // Catalog B*-tree: node 0 header, leaves 1..leafCount, index levels
+  // above them, root last. Node n sits at byte offset n*BLOCK inside
+  // the tree file, not at an allocation-block boundary.
   for (let li = 0; li < leafCount; li++) {
     const nb = new NodeBuilder(0xff, 1,
-      li + 1 < leafCount ? leafBase + li + 1 : 0,
-      li > 0 ? leafBase + li - 1 : 0);
+      li + 1 < leafCount ? li + 2 : 0, li > 0 ? li : 0);
     for (const r of recs.slice(li * leafCap, (li + 1) * leafCap)) {
       // pad between key and data so the data begins word-aligned:
       // the reader aligns off+1+keyLen to even, and off is even, so
@@ -329,75 +342,97 @@ export function buildHfsImage(files: FixtureFile[],
       const pad = r.key.length & 1 ? zeros(1) : new Uint8Array(0);
       nb.add(cat(r.key, pad, r.data));
     }
-    leaves.push(nb.finish());
+    put(allocStart, (li + 1) * BLOCK, nb.finish());
   }
+  // Index levels, bottom-up: each parent holds up to idxCap children
+  // as (first key of child, child node number).
+  let nextNode = leafCount + 1;
+  let children: { num: number; key: Uint8Array }[] =
+    Array.from({ length: leafCount },
+               (_, li) => ({ num: li + 1, key: recs[li * leafCap]!.key }));
+  const depth = 1 + indexLevels.length;
+  for (let height = 2; height <= depth; height++) {
+    const groups: { num: number; key: Uint8Array;
+                    kids: typeof children }[] = [];
+    for (let g = 0; g < children.length; g += idxCap)
+      groups.push({ num: nextNode++, key: children[g]!.key,
+                    kids: children.slice(g, g + idxCap) });
+    const level: typeof children = [];
+    for (let i = 0; i < groups.length; i++) {
+      const grp = groups[i]!;
+      const nb = new NodeBuilder(0x00, height,
+        i + 1 < groups.length ? groups[i + 1]!.num : 0,
+        i > 0 ? groups[i - 1]!.num : 0);
+      for (const c of grp.kids) {
+        // index key: 38-byte field carrying parID + the name, padded
+        const key = cat(Uint8Array.of(37, 0), c.key.subarray(2, 6), zeros(32));
+        nb.add(cat(key, u32(c.num)));
+      }
+      put(allocStart, grp.num * BLOCK, nb.finish());
+      level.push({ num: grp.num, key: grp.key });
+    }
+    children = level;
+  }
+  const root = children[0]!.num;
   { // header node
     const b = zeros(BLOCK);
     const v = new DataView(b.buffer);
     b[8] = 1; // ndHdrNode
     v.setUint16(10, 3, false);
-    v.setUint16(14, hasIndex ? 2 : 1, false);       // depth
-    v.setUint32(16, hasIndex ? 1 : leafBase, false); // root node
-    v.setUint32(20, recs.length, false);            // leaf records
-    v.setUint32(24, leafBase, false);               // first leaf
-    v.setUint32(28, leafBase + leafCount - 1, false); // last leaf
-    v.setUint16(32, BLOCK, false);                  // node size
-    v.setUint16(34, 37, false);                     // max key length
-    v.setUint32(36, catNodeCount, false);           // total nodes
+    v.setUint16(14, depth, false);        // depth
+    v.setUint32(16, root, false);         // root node
+    v.setUint32(20, recs.length, false);  // leaf records
+    v.setUint32(24, 1, false);            // first leaf
+    v.setUint32(28, leafCount, false);    // last leaf
+    v.setUint16(32, BLOCK, false);        // node size
+    v.setUint16(34, 37, false);           // max key length
+    v.setUint32(36, catNodeCount, false); // total nodes
     // record offsets grow down from the node end, first record last:
     // BTHeaderRec at 14 (106 B), attributes at 120 (256 B), rest free
     v.setUint16(BLOCK - 2, 14, false);
     v.setUint16(BLOCK - 4, 14 + 106, false);
     v.setUint16(BLOCK - 6, 14 + 106 + 256, false);
     v.setUint16(BLOCK - 8, BLOCK - 8, false);
-    // Node n lives at byte offset n*nodeSize inside the tree file, not
-    // at an allocation-block boundary.
     put(allocStart, 0, b);
   }
-  if (hasIndex) { // index node: one key+child per leaf
-    const nb = new NodeBuilder(0x00, 2, 0, 0);
-    for (let li = 0; li < leafCount; li++) {
-      const first = recs[li * leafCap]!;
-      const key = cat(Uint8Array.of(0x25, 0), first.key.subarray(2, 6),
-                      zeros(32)); // index keys carry the full 32-byte name
-      nb.add(cat(key, u32(leafBase + li)));
-    }
-    put(allocStart, BLOCK, nb.finish());
-  }
-  for (let i = 0; i < leaves.length; i++)
-    put(allocStart, (leafBase + i) * BLOCK, leaves[i]!);
 
-  // extents overflow B*-tree (header node + one leaf)
+  // extents overflow B*-tree: header node + chained leaves
   const xtStart = allocStart + catNodeCount;
   if (needsOverflow) {
-    const leaf = new NodeBuilder(0xff, 1, 0, 0);
+    const xtRecs: Uint8Array[] = [];
     for (const n of nodes) {
       if (n.isDir || !n.file) continue;
       for (const [forkType, exts] of [[0x00, n.dataExt], [0xff, n.rsrcExt]] as const) {
         if (!exts || exts.length <= 3) continue;
         const extra = exts.slice(3);
         for (let g = 0; g < extra.length; g += 3)
-          leaf.add(cat(extKey(forkType, n.cnid, extra[g]![0]),
-                       extData(extra.slice(g, g + 3))));
+          xtRecs.push(cat(extKey(forkType, n.cnid, extra[g]![0]),
+                          extData(extra.slice(g, g + 3))));
       }
+    }
+    const xtLeaves = Math.max(1, Math.ceil(xtRecs.length / 20));
+    for (let li = 0; li < xtLeaves; li++) {
+      const nb = new NodeBuilder(0xff, 1,
+        li + 1 < xtLeaves ? li + 2 : 0, li > 0 ? li : 0);
+      for (const r of xtRecs.slice(li * 20, (li + 1) * 20)) nb.add(r);
+      put(xtStart, (li + 1) * BLOCK, nb.finish());
     }
     const hdr = zeros(BLOCK);
     const v = new DataView(hdr.buffer);
     hdr[8] = 1;
     v.setUint16(10, 3, false);
-    v.setUint16(14, 1, false);
-    v.setUint32(16, 1, false);
-    v.setUint32(24, 1, false);
-    v.setUint32(28, 1, false);
+    v.setUint16(14, 1, false);              // depth
+    v.setUint32(16, 1, false);              // root = first leaf
+    v.setUint32(24, 1, false);              // first leaf
+    v.setUint32(28, xtLeaves, false);       // last leaf
     v.setUint16(32, BLOCK, false);
     v.setUint16(34, 8, false);
-    v.setUint32(36, 2, false);
+    v.setUint32(36, 1 + xtLeaves, false);   // total nodes
     v.setUint16(BLOCK - 2, 14, false);
     v.setUint16(BLOCK - 4, 14 + 106, false);
     v.setUint16(BLOCK - 6, 14 + 106 + 128, false);
     v.setUint16(BLOCK - 8, BLOCK - 6, false);
     put(xtStart, 0, hdr);
-    put(xtStart, BLOCK, leaf.finish());
   }
 
   // file data into its extents

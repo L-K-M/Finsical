@@ -362,7 +362,10 @@ export async function openHfs(src: ByteSource): Promise<HfsVolume | null> {
           out.set(piece.subarray(0, take), written);
           written += take;
         }
-        return out.subarray(0, written);
+        // Extents that don't cover the declared size mean a damaged
+        // record: refuse rather than hand back a short read.
+        if (written < cap) throw new Error("hfs: extents don't cover the fork");
+        return out;
       },
     };
   } catch (e) {
