@@ -83,6 +83,9 @@ import { bootActive, bootPhase, drawBoot, fadeProgress, paradeIcon }
 import { acceptsTankIntent, fishThumbKey, inNativeShell, openBus }
   from "./bus.js";
 import { claimTank } from "./tankclaim.js";
+import { clearUnreadable, installSave, localStore, readRaw, SAVE_KEY,
+         stashUnreadable, writeSave }
+  from "./tanksave.js";
 import { docOpen, menuOpen, mountTankMenuBar, openClientWindow }
   from "./menubar.js";
 import { stateLabel } from "./overviewmodel.js";
@@ -173,7 +176,8 @@ function liftStaleSpotlight(): boolean {
 // localStorage. Add-ons are re-imported on launch — archives are
 // immutable per URL so the same packs come back, in install order, so
 // each fish's saved sheetIdx still points at the right sprite sheet.
-const SAVE_KEY = "finsical:tank";
+// The storage mechanics (keys, whether a write landed) live in
+// web/tanksave.ts; SAVE_KEY is imported from there.
 interface SavedTank {
   // v=1 predates fish spawning on install: its addons list can hold fish
   // packs the roster never gained. v=2 rosters are authoritative.
@@ -213,26 +217,28 @@ function parseTank(raw: unknown): SavedTank | null {
                  s.addons.length - addons.length, "malformed add-on(s)");
   return { ...s, addons };
 }
+const saveStore = localStore();
 function loadTank(): SavedTank | null {
-  let raw: string | null = null;
+  const raw = readRaw(saveStore, SAVE_KEY);
+  if (raw === null) return null;
   let s: SavedTank | null = null;
   try {
-    raw = localStorage.getItem(SAVE_KEY);
-    if (raw === null) return null;
     const obj = JSON.parse(raw) as { addons?: unknown[] } | null;
     s = parseTank(obj);
-    // Whole and intact: nothing to keep aside.
-    if (s && s.addons.length === obj?.addons?.length) return s;
+    // Whole and intact: nothing to keep aside — and a sidecar left by
+    // an earlier partly-unreadable save is stale now, so drop it.
+    if (s && s.addons.length === obj?.addons?.length) {
+      clearUnreadable(saveStore);
+      return s;
+    }
   } catch { /* unreadable: handled below */ }
-  if (raw === null) return null;
   // What loads here saves over SAVE_KEY on the first event or
   // pagehide. Keep the original aside when any of it was unreadable,
   // so a parser bug or a corrupt write can't destroy the user's tank
   // (or some of its add-ons) for good.
   console.warn("tank save not fully readable; kept as",
                SAVE_KEY + ".unreadable");
-  try { localStorage.setItem(SAVE_KEY + ".unreadable", raw); }
-  catch { /* best-effort */ }
+  stashUnreadable(saveStore, raw);
   return s;
 }
 const saved = loadTank();
@@ -524,13 +530,36 @@ let suppressSave = false;
 window.addEventListener("pageshow", (e) => {
   if (e.persisted && suppressSave) location.reload();
 });
-function saveTank(): void {
-  // A spectator never writes the shared save.
-  if (suppressSave || !tankOwner) return;
-  try {
-    localStorage.setItem(SAVE_KEY, JSON.stringify(tankSnapshot()));
-  } catch { /* storage unavailable — the tank still runs */ }
+/** Set while a save write has failed and its caution is up; a later
+ * success re-arms it, so each failure streak warns once. */
+let saveWarned = false;
+/** Tell the keeper the tank is not being persisted — a full or blocked
+ * store must never pass silently, or a quit would drop the tank with no
+ * word. Once per failure streak, and never stacked on an open alert. */
+function noteSaveFailure(): void {
+  if (saveWarned || alertOpen()) return;
+  saveWarned = true;
+  console.warn("tank save failed: storage is full or blocked");
+  showAlert({
+    icon: "caution",
+    text: "Finsical couldn't save the tank — storage is full or " +
+          "blocked. The aquarium keeps running, but nothing is kept " +
+          "when it closes. Use Export Tank… to keep a copy.",
+    buttons: [{ title: "OK", default: true, cancel: true }],
+  });
+}
+/** Persist the tank; true when SAVE_KEY now holds a current save. A
+ * spectator never writes the shared save and reports false, so a caller
+ * waiting on the answer (the shells' quit save) never mistakes it for a
+ * landed write. */
+function saveTank(): boolean {
+  if (suppressSave) return true; // the import flow wrote SAVE_KEY itself
+  if (!tankOwner) return false;
+  const ok = writeSave(saveStore, SAVE_KEY, JSON.stringify(tankSnapshot()));
+  if (ok) saveWarned = false;
+  else noteSaveFailure();
   postState(); // panel keeps fresh state even if persistence is off
+  return ok;
 }
 // ---- tank files -----------------------------------------------------------
 // A .fins file is the saved-tank JSON — how an aquarium moves between
@@ -590,17 +619,8 @@ tankFile.addEventListener("change", () => {
     }
     // The launch path does the rest: roster, add-ons, scenery. Write
     // and reload rather than swap a live tank out from under the sim.
-    try {
-      // Keep the outgoing tank recoverable — import has no confirm.
-      // Skip the write when there's nothing to back up: an empty
-      // string isn't valid JSON and would need special-casing later.
-      try {
-        const prior = localStorage.getItem(SAVE_KEY);
-        if (prior !== null)
-          localStorage.setItem(SAVE_KEY + ".bak", prior);
-      } catch { /* backup is best-effort */ }
-      localStorage.setItem(SAVE_KEY, JSON.stringify(parsed));
-    } catch {
+    // installSave keeps the outgoing tank recoverable under .bak first.
+    if (installSave(saveStore, JSON.stringify(parsed)) === "failed") {
       showAlert({ icon: "caution",
                   text: "The tank couldn't be saved — storage is " +
                         "unavailable.",
@@ -3327,8 +3347,9 @@ const finsicalBridge = {
   // interval save) and the Linux shell's quit, whose wait on this
   // call's reply is the only sure ordering — a hidden window's
   // visibilitychange save is a queued task that a bare script's reply
-  // can beat. saveTank writes synchronous localStorage, so this
-  // call returning means the save already landed.
+  // can beat. saveTank writes synchronous localStorage and returns
+  // whether the write landed, so the reply tells the shell the save is
+  // on disk (false = full or blocked store).
   save: saveTank,
 };
 type FinsicalBridge = typeof finsicalBridge;
