@@ -11,6 +11,7 @@
     "verify:sound-store": "node scripts/verify-sound-store.mjs",
     "verify:pr-integration": "node scripts/verify-pr-integration.mjs",
     "verify:spectator": "node scripts/verify-spectator.mjs",
+    "verify:dropped-folder": "node scripts/verify-dropped-folder.mjs",
     "verify:arrange": "node scripts/verify-arrange.mjs",
     "verify:tank-save": "node scripts/verify-tank-save.mjs",
     "verify:focus": "node scripts/verify-focus.mjs",

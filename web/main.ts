@@ -2393,6 +2393,19 @@ const packBySheet = new Map<number, string>();
 // URLs installed whole — their slots hold every entry's art, the only
 // pack-level slots an entry-scoped re-add may reuse.
 const wholePackUrls = new Set<string>();
+/** Registers a dropped folder's sheet under its stored URL. Its fish are
+ * saved with that URL and every rebind looks there: the launch, and any
+ * restore retry later in the session. Without it they would lose their
+ * art and swim as stand-ins. */
+function bindFolderSheet(idx: number, tag: string, url: string): void {
+  if (idx < 0) return;
+  sheetBySpecies.set(tag, idx);
+  sheetByPack.set(url, idx);
+  packBySheet.set(idx, url);
+  wholePackUrls.add(url);
+  requestPaint(); // fish already in the tank can rebind to this art
+  if (pendingThumbs.size) serveThumbs([...pendingThumbs]);
+}
 /** One pack's sheets arriving. `name` is the add-on's listing name,
  * `entry` the pack's name in it and `parts` how many sheet packs the
  * add-on holds: a fish is named after its own pack when there are
@@ -4393,22 +4406,24 @@ let restoreFailed: Importable[] = [];
 /** Restore dropped .azpack folders from their stored zip blobs. Each
  *  local: URL in installedAddons that ends in .azpack was a folder drop;
  *  the zip is unpacked and loaded like a fresh drop. A damaged or
- *  missing blob is skipped with a message — it must not take down the
- *  rest of the launch. */
+ *  missing blob is skipped, so it can't take down the rest of the
+ *  launch, and named in one alert: its fish are still there, but swim
+ *  as stand-ins until the folder is dropped again. */
 async function restoreStoredAzpacks(): Promise<void> {
+  const lost: string[] = [];
   for (const it of installedAddons) {
     if (!isLocalPack(it.url) || !it.url.endsWith(".azpack")) continue;
     try {
       const blob = await packGet(it.url);
       if (!blob) {
         console.warn(`stored azpack ${it.url}: no blob, skipped`);
+        lost.push(it.inner);
         continue;
       }
       const files = unzipFiles(blob);
       const read = readUnzipped(files);
       const pack = await loadAzpack(read);
-      const idx = usePack(pack, read);
-      if (idx >= 0) sheetBySpecies.set(pack.manifest.tag, idx);
+      bindFolderSheet(usePack(pack, read), pack.manifest.tag, it.url);
       const imgs: IndexedImage[] = [];
       for (const c of pack.manifest.chunks) {
         if (!c.image) continue;
@@ -4419,8 +4434,16 @@ async function restoreStoredAzpacks(): Promise<void> {
       console.info(`stored azpack restored: ${it.url}`);
     } catch (e) {
       console.warn(`stored azpack ${it.url} damaged, skipped:`, e);
+      lost.push(it.inner);
     }
   }
+  // A view-only tab shows the owner's tank; the owner says it once.
+  if (lost.length && tankOwner)
+    showAlert({ icon: "caution",
+      text: `Finsical can't read the stored copy of ${lost.join(", ")}. ` +
+        "The fish stay, but without their pictures. Drop the folder " +
+        "again to bring the pictures back.",
+      buttons: [{ title: "OK", default: true, cancel: true }] });
 }
 // Sound records the launch restored from storage (dropped files and
 // installed sound add-ons alike).
@@ -4760,6 +4783,7 @@ async function importDroppedFiles(entries: FileSystemEntry[],
       const persisted = stored === true;
       const srcUrl = persisted ? localUrl : "";
       const idx = usePack(pack, readFile);
+      if (persisted) bindFolderSheet(idx, pack.manifest.tag, localUrl);
       const spawn = spawnFromDrop(idx, pack.manifest.tag,
                                   persisted ? localUrl : undefined);
       const imgs: IndexedImage[] = [];
