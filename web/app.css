@@ -112,6 +112,62 @@ body.crt canvas#tank { opacity: 0; }
    above the machine art (z 2) and the overlay windows (z 10) — Mac OS
    keeps the bar live while a window is open — below alerts (z 20). */
 #menubar { position: fixed; top: 0; left: 0; right: 0; z-index: 15; }
+/* Touch screens: menu titles get a finger-sized hit box without
+   repainting the bar. The bar box grows to 44px (20px strip + 24px
+   clear padding) so layoutMachine() reserves the room and the tank's
+   feed rows start below the hit areas; the paint stays the 20px
+   Platinum strip — same line offsets, the #ddd fill clipped to the
+   top 20px, the padding left transparent. Titles keep their text at
+   the top; only their box grows, and the open highlight repaints
+   just the top 20px. Menu lists are pushed below the bar box (see
+   the role="menu" rule below). Window placement clears the grown bar
+   box via the bar-aware minimums in menubar.ts and import.ts
+   (no-ops while the bar is 20px). */
+@media (pointer: coarse) {
+  :root { --menubar-box-h: 44px; }
+  #menubar {
+    padding-bottom: calc(var(--menubar-box-h) - 20px);
+    background:
+      linear-gradient(#000, #000) 0 19px / 100% 1px no-repeat,
+      linear-gradient(#999, #999) 1px 18px / calc(100% - 1px) 1px no-repeat,
+      linear-gradient(#999, #999) right 0 top 1px / 1px 18px no-repeat,
+      linear-gradient(#fff, #fff) 0 0 / 100% 1px no-repeat,
+      linear-gradient(#fff, #fff) 0 0 / 1px 18px no-repeat,
+      linear-gradient(#ddd, #ddd) 0 0 / 100% 20px no-repeat;
+    background-color: transparent;
+  }
+  /* The title box grows downward for the hit area, but a button
+     centers its line in the content box — padding-bottom grows by the
+     same amount so the content box stays the original 16px at y 2..18
+     and the text (and the Apple-menu icon) render exactly as on the
+     19px box. */
+  #menubar .osm-menubar-title {
+    height: calc(var(--menubar-box-h) - 1px);
+    padding-bottom: calc(var(--menubar-box-h) - 19px);
+  }
+  #menubar .osm-menubar-title.osm-open {
+    background:
+      linear-gradient(#6666cc, #6666cc) 0 0 / 100% 1px no-repeat,
+      linear-gradient(#000088, #000088) 0 19px / 100% 1px no-repeat,
+      linear-gradient(#333399, #333399) 0 0 / 100% 20px no-repeat;
+    background-color: transparent;
+  }
+  /* Menu lists hang below the grown bar box, not from bar.top + 19
+     (osmium-ui's MENU_TOP): with titles reaching the box bottom a list
+     at y=19 would overlap their hit boxes, and osmium-ui's outside-
+     press check is geometric — presses on the overlapped items would
+     be mistaken for title presses and never choose. !important beats
+     the inline top osmium-ui sets; pop-up lists are role="listbox"
+     and keep their own positioning. Long menus scroll inside the
+     room below the bar instead of running off the screen (osmium-ui
+     does not fit menubar lists; on short screens their last items
+     were unreachable even before this change). */
+  body > ul.osm-menu[role="menu"] {
+    top: var(--menubar-box-h) !important;
+    max-height: calc(100vh - var(--menubar-box-h) - 4px) !important;
+    overflow-y: auto !important;
+  }
+}
 #menubar .mbclock {
   position: absolute; right: 12px; top: 2px;
   font: var(--osm-font-system); color: #000;
