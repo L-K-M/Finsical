@@ -82,6 +82,7 @@ import { bootActive, bootPhase, drawBoot, fadeProgress, paradeIcon }
 import { acceptsTankIntent, fishThumbKey, inNativeShell, openBus }
   from "./bus.js";
 import { claimTank } from "./tankclaim.js";
+import { watchElementSize } from "./relayout.js";
 import { docOpen, menuOpen, mountTankMenuBar, openClientWindow }
   from "./menubar.js";
 import { stateLabel } from "./overviewmodel.js";
@@ -3038,6 +3039,15 @@ function applyMachine(m: Machine): void {
   });
 }
 window.addEventListener("resize", layoutMachine);
+// The window resize event fires before the machine element's box has
+// finished updating — layoutMachine would read mid-transition
+// clientWidth/Height and compute a stale layout that stays wrong
+// until the next resize. The ResizeObserver fires after the box has
+// actually changed, so the layout reads settled dimensions. Measured
+// on origin/main: resizing 1000x760 -> 340x330 left the shell at
+// 295px (computed from clientHeight 315 mid-transition) instead of
+// 310px (330 - 20px menubar); a second resize event fixed it.
+watchElementSize(machineEl, layoutMachine);
 // The first case commits synchronously: the shell must exist by the
 // page's load event (the native app reads it at didFinish), and the
 // decode staging that keeps a mid-session swap atomic has nothing to
