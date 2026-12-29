@@ -1347,10 +1347,14 @@ const fishTipLabel = (f: Fish): string => {
     (f.state === "drift" ? "" : ` — ${stateLabel(f.state)}`);
 };
 function conditionOf(f: Fish): { health?: number; sick?: number | null;
-                                dead?: number | null } {
+                                dead?: number | null; age?: number;
+                                lifeSpan?: number } {
   const l = f.life;
-  return l ? { health: l.health, sick: l.sick?.disease ?? null,
-               dead: l.dead?.cause ?? null } : {};
+  if (!l) return {};
+  const care = sim.careOf(f);
+  return { health: l.health, sick: l.sick?.disease ?? null,
+           dead: l.dead?.cause ?? null, age: l.age,
+           lifeSpan: care?.lifeSpan };
 }
 // Tank coords of the last hover — the frame loop re-checks it so the
 // tip doesn't linger when the fish swims away from a parked cursor.
@@ -2661,6 +2665,7 @@ function sendState(): void {
       // Each living fish's worst water reading outside its species' ideal
       // band, for the care hints. Older client windows simply don't read
       // the field; a tank that never sends it leaves the hints unchanged.
+      const care = life ? sim.careOf(f) : undefined;
       const outside = life && !life.dead
         ? worstOutsideIdeal(sim.careOf(f), readings) : null;
       return { id, species, hunger, state,
@@ -2671,7 +2676,9 @@ function sendState(): void {
         ...(pack !== undefined ? { pack } : {}),
         ...(life ? { health: life.health,
                      sick: life.sick?.disease ?? null,
-                     dead: life.dead?.cause ?? null } : {}),
+                     dead: life.dead?.cause ?? null,
+                     age: life.age,
+                     lifeSpan: care?.lifeSpan } : {}),
         ...(outside ? { outside: { key: outside.key, value: outside.value,
                                    pct: Math.round(outside.pct * 10) / 10,
                                    low: outside.low } } : {}) };

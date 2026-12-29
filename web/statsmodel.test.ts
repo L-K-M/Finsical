@@ -763,6 +763,38 @@ describe("labels", () => {
     // 90 min in the base fixture: past the first hour.
     expect(deriveStats(base).milestone).toMatch(/First hour/);
   });
+
+  it("old fish with low health: hint says old age, nothing wrong", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", name: "Bubbles", hunger: 0.3,
+               health: 20, age: 900, lifeSpan: 1000 }],
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/old/i);
+    expect(hint).toMatch(/nothing is wrong/i);
+    expect(s.old).toHaveLength(1);
+    expect(s.old[0]?.name).toMatch(/Bubbles|Guppy/);
+  });
+
+  it("young fish with low health: no old-age hint", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3,
+               health: 20, age: 500, lifeSpan: 1000 }],
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).not.toMatch(/old age|is old/i);
+    expect(s.old).toHaveLength(0);
+  });
+
+  it("old fish with good health: no old-age hint", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3,
+               health: 80, age: 900, lifeSpan: 1000 }],
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).not.toMatch(/old age|is old/i);
+    expect(s.old).toHaveLength(0);
+  });
 });
 
 describe("milestone", () => {

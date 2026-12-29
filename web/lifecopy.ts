@@ -41,6 +41,12 @@ export interface Condition {
   health?: number;
   sick?: number | null;
   dead?: number | null;
+  /** Age in simulated minutes, and the species' life span. When both
+   *  are present and age is past 80% of the span, low health reads
+   *  "Old" instead of "Weak" — the owner should not go looking for
+   *  a water problem that isn't there. */
+  age?: number;
+  lifeSpan?: number;
 }
 
 /** Health below which a living, unsick fish reads as "Weak" — a
@@ -57,12 +63,19 @@ export function isWeak(c: Condition): boolean {
     c.health < WEAK_HEALTH;
 }
 
-/** "Healthy", "Weak", "Sick: White Spot", "Dead: Starvation". */
+/** "Healthy", "Weak", "Old", "Sick: White Spot", "Dead: Starvation". */
 export function conditionLabel(c: Condition): string {
   if (typeof c.dead === "number") return `Dead: ${causeName(c.dead)}`;
   if (typeof c.sick === "number") return `Sick: ${diseaseName(c.sick)}`;
-  if (typeof c.health === "number" && c.health < WEAK_HEALTH)
+  if (typeof c.health === "number" && c.health < WEAK_HEALTH) {
+    // Past 80% of the life span, low health is old age, not a fault.
+    // vitalityAt peaks at 0.8 × lifeSpan, then declines; old-age damage
+    // itself starts at 100%. The 80% threshold catches the decline.
+    if (typeof c.age === "number" && typeof c.lifeSpan === "number" &&
+        c.lifeSpan > 0 && c.age > c.lifeSpan * 0.8)
+      return "Old";
     return "Weak";
+  }
   return "Healthy";
 }
 
