@@ -348,6 +348,31 @@ describe("summaryText", () => {
     expect(lines[3]).toMatch(/^Care: /);
   });
 
+  it("includes sick and dead counts in the fish line", () => {
+    const text = summaryText(deriveStats({
+      ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.2, state: "drift" },
+        { species: "Angel", hunger: 0.6, state: "seek", sick: 0 },
+        { species: "Tetra", hunger: 0.3, state: "dead", dead: 1 },
+      ],
+    }));
+    // fishCount is living fish; sick and dead are called out separately,
+    // matching the Stats window's own Fish row.
+    expect(text.split("\n")[0]).toContain("2 fish, 1 sick, 1 dead");
+  });
+
+  it("omits sick and dead when there are none", () => {
+    const text = summaryText(deriveStats({
+      ...base,
+      fish: [{ species: "Guppy", hunger: 0.2, state: "drift" }],
+    }));
+    const line = text.split("\n")[0]!;
+    expect(line).toContain("1 fish;");
+    expect(line).not.toContain("sick");
+    expect(line).not.toContain("dead");
+  });
+
   it("handles an empty tank", () => {
     const text = summaryText(deriveStats({ fish: [], tickCount: 0 }));
     expect(text.split("\n")[0]).toContain("0 fish");
