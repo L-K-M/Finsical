@@ -19,6 +19,7 @@ import { hasMacPictures } from "../core/data/macpics.js";
 import { isPict } from "../core/data/pict.js";
 import { azpackDropMessage, BACKDROP_MIN, decodeDroppedPack,
          isRefusedPicture } from "./drop.js";
+import { EMPTY_HINT_TEXT, emptyHintVisible, isRealFish } from "./emptyhint.js";
 import { decorFrame, decorPhase, decorPhaseFrac, keyToZero }
   from "../core/data/decor.js";
 import { decorDepth, drawOrder } from "../core/depth.js";
@@ -368,6 +369,48 @@ function syncAudioHint(): void {
   if (!audioHint) return;
   const hide = !audio.blocked || zen || bootT0 !== null;
   if (audioHint.hidden !== hide) audioHint.hidden = hide;
+}
+
+// The empty-tank hint (web/emptyhint.ts): a quiet line centered on the
+// glass when the tank holds no fish and no real (non-placeholder) fish
+// has ever been added. Placeholder stand-ins arrive on their own, so
+// they don't count as knowing how to stock the tank; once a real fish
+// has been present, the hint is earned and never returns. Runs every
+// frame like syncAudioHint; the DOM write only happens on change.
+const emptyHintEl = document.createElement("div");
+emptyHintEl.id = "emptyhint";
+emptyHintEl.setAttribute("role", "status");
+emptyHintEl.textContent = EMPTY_HINT_TEXT;
+emptyHintEl.hidden = true;
+document.getElementById("screen")!.appendChild(emptyHintEl);
+
+/** Set once a real fish has been in the tank; the hint never returns
+ * after that. Storage is best-effort — a blocked store just means the
+ * hint can reappear for a tank that had fish, a minor annoyance. */
+const EVER_REAL_FISH_KEY = "finsical:everRealFish";
+let everRealFish = (() => {
+  try { return localStorage.getItem(EVER_REAL_FISH_KEY) === "1"; }
+  catch { return false; }
+})();
+
+/** Record that a real fish has been present, if one is. Called every
+ * frame; cheap because it early-returns once the flag is set. */
+function noteRealFish(): void {
+  if (everRealFish) return;
+  if (!sim.fish.some(isRealFish)) return;
+  everRealFish = true;
+  try { localStorage.setItem(EVER_REAL_FISH_KEY, "1"); } catch {}
+}
+
+let lastEmptyHintVisible = false;
+function syncEmptyHint(): void {
+  noteRealFish();
+  const visible = emptyHintVisible(sim.fish.length, everRealFish) &&
+    !alertOpen() && bootT0 === null && !zen;
+  if (visible !== lastEmptyHintVisible) {
+    lastEmptyHintVisible = visible;
+    emptyHintEl.hidden = !visible;
+  }
 }
 if (saved) {
   // Storage is untrusted: a negative or fractional tick count would
@@ -5160,6 +5203,7 @@ function frame(now: number): void {
   // crtOn has already cleared. The boot parade also animates on its
   // own clock: it needs a draw per frame even before the first tick.
   syncAudioHint();
+  syncEmptyHint();
   const crtBusy = crt?.animating ?? false;
   // The spotlight lease is wall-clock, so it must be checked on every
   // frame, including ones the loop below skips: a paused tank would
