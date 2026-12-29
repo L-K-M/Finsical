@@ -481,10 +481,35 @@ describe("time", () => {
     const r = resident(1, makeRng(13));
     a.advanceMinutes(30 * DAY, [r]);
     expect(a.minutes).toBe(30 * DAY);
-    // It aged the whole time, up to the six-hour step it starved in.
+    // It aged the whole time, up to the six-hour step it starved in. The
+    // death is stamped at that step's start, so the age at the end of it
+    // is up to one step past the stamp.
     const lived = r.life.dead ? r.life.dead.at : 30 * DAY;
-    expect(r.life.age - DEFAULT_CARE.adultAge).toBeGreaterThanOrEqual(lived - 360);
-    expect(r.life.age - DEFAULT_CARE.adultAge).toBeLessThanOrEqual(lived);
+    expect(r.life.age - DEFAULT_CARE.adultAge).toBeGreaterThanOrEqual(lived);
+    expect(r.life.age - DEFAULT_CARE.adultAge).toBeLessThanOrEqual(lived + 360);
+  });
+
+  it("stamps a catch-up death at its chunk's start, a live death now", () => {
+    // Suffocating in the first catch-up chunk: the stamp is the chunk's
+    // start (minute 0), so syncLife reads minutes - at = 360 > 60 and
+    // finds the corpse sinking, not rising.
+    const a = new Aquarium(makeRng(34));
+    const r = resident(1, makeRng(34));
+    a.filter.power = 0;
+    a.water.o2 = 0;
+    a.advanceMinutes(360, [r]);
+    expect(r.life.dead?.cause).toBe(Cause.oxygen);
+    expect(r.life.dead?.at).toBe(0);
+    expect(a.minutes - r.life.dead!.at).toBe(360);
+    // Live running visits a minute at a time: the stamp is that minute
+    // (check at the moment of death, before more time runs).
+    const b = new Aquarium(makeRng(35));
+    const s = resident(1, makeRng(35));
+    b.filter.power = 0;
+    b.water.o2 = 0;
+    for (let i = 0; i < 200 && !s.life.dead; i++) b.advanceMinutes(1, [s]);
+    expect(s.life.dead?.cause).toBe(Cause.oxygen);
+    expect(b.minutes - s.life.dead!.at).toBe(1);
   });
 
   it("survives a save and restore", () => {
