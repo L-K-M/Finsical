@@ -660,6 +660,34 @@ public final class MainActivity extends Activity {
     // keep swimming there. A paused WebView's page is hidden, so the page
     // saves the tank and suspends its audio. Never pauseTimers(): it is
     // global to every WebView in the process.
+    //
+    // Saving is different from pausing and happens in onPause too: the
+    // page's own hidden-save is a queued task that a background process
+    // kill can beat, while this call runs while the process is alive.
+    // Saving while still visible (multi-window) is harmless — it just
+    // writes the current state.
+    @Override
+    protected void onPause() {
+        super.onPause();
+        saveTankNow();
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (TankSave.onTrimMemory(level)) {
+            saveTankNow();
+        }
+    }
+
+    /** Ask the tank page to save now; see TankSave.SCRIPT. */
+    private void saveTankNow() {
+        WebView view = tank;
+        if (view != null) {
+            view.evaluateJavascript(TankSave.SCRIPT, null);
+        }
+    }
+
     @Override
     protected void onStart() {
         super.onStart();
@@ -670,6 +698,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        saveTankNow();
         for (WebView view : webViews()) {
             view.onPause();
         }
