@@ -254,8 +254,10 @@ export function waterReadings(w: Water): Record<ToleranceKey, number> {
   return {
     temp: w.temp, pH: w.pH, gH: w.gH, CO2: w.co2 / L,
     nitrate: w.nitrate / L, ammonia: w.ammonia / L, chlorine: w.chlorine / L,
-    // The original truncates the mineral total to 16 bits first.
-    mineral: ((trunc(w.calcium + w.magnesium) << 16) >> 16) / L,
+    // The original truncates the mineral total to 16 bits first, which
+    // flips a hard-but-survivable total (past 32768 mg) negative; read
+    // the plain truncated total so hard water stays hard (C25-14).
+    mineral: trunc(w.calcium + w.magnesium) / L,
   };
 }
 

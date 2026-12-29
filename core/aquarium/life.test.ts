@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Cause, newLife, rescaleStomach, sanitizeLife, stepAge,
-         shock, stomachSize, susceptibleTo } from "./life.js";
+         shock, stomachSize, susceptibleTo, waterReadings } from "./life.js";
+import { tapWater } from "./water.js";
 import { makeRng } from "../rng.js";
 import { DEFAULT_CARE } from "../data/species.js";
 import type { SpeciesCare } from "../data/species.js";
@@ -125,5 +126,17 @@ describe("shock", () => {
     expect(step).toBe("applied");       // the shock lands either way
     expect(life.sick).toBeNull();       // as damage, not as sickness
     expect(life.health).toBeLessThan(100);
+  });
+});
+
+describe("water readings (C25-14)", () => {
+  it("reads the mineral total without the original's 16-bit wrap", () => {
+    const w = tapWater(100, 26.5);
+    w.calcium = 30000; w.magnesium = 30000;   // 600 mg/L — hard, survivable
+    // The original truncates the total to 16 bits, which flips anything
+    // past 32768 mg negative; the reading must stay the plain total.
+    expect(waterReadings(w).mineral).toBe(600);
+    w.calcium = 327.68 * 100; w.magnesium = 0; // exactly the wrap point
+    expect(waterReadings(w).mineral).toBeCloseTo(327.68, 5);
   });
 });
