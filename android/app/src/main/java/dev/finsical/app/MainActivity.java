@@ -130,6 +130,10 @@ public final class MainActivity extends Activity {
      * thread only.
      */
     private static final RestartLimiter RENDERER_RESTARTS = new RestartLimiter();
+    /** Crash pages shown since the tank page last loaded fine; from the
+     *  second in a row the page offers "Start with an Empty Tank". Static:
+     *  the renderer loss kills the WebViews, not the Activity. */
+    private static int crashPagesShown;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -190,14 +194,24 @@ public final class MainActivity extends Activity {
     }
 
     private void showProblem(String message) {
+        showProblem(message, false);
+    }
+
+    /** A full-screen message; `bottom` pins it under the crash page panel. */
+    private void showProblem(String message, boolean bottom) {
         TextView text = new TextView(this);
         text.setText(message);
         text.setTextColor(Color.WHITE);
         text.setTextSize(TypedValue.COMPLEX_UNIT_SP, MESSAGE_TEXT_SP);
-        text.setGravity(Gravity.CENTER);
+        text.setGravity(bottom ? Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL
+                               : Gravity.CENTER);
         int padding = Math.round(MESSAGE_PADDING_DP * getResources().getDisplayMetrics().density);
         text.setPadding(padding, padding, padding, padding);
-        root.addView(text, matchParent());
+        FrameLayout.LayoutParams lp = matchParent();
+        if (bottom) {
+            lp.gravity = Gravity.BOTTOM;
+        }
+        root.addView(text, lp);
     }
 
     /**
@@ -832,8 +846,24 @@ public final class MainActivity extends Activity {
         }
         destroyWebViews();
         if (!RENDERER_RESTARTS.allowRestart(SystemClock.elapsedRealtime())) {
-            Log.e(LOG_TAG, "The WebView renderer keeps failing; not restarting");
-            showProblem(getString(R.string.renderer_keeps_failing));
+            // Past the cap the window would stay blank: show the crash
+            // page instead — a plain sentence, Try Again (a manual retry
+            // with a fresh limiter window) and Export the last saved tank
+            // (the page is on the app origin, so it shares the save's
+            // localStorage and the blob download reaches the save picker
+            // like Take a Picture's).
+            Log.e(LOG_TAG, "The WebView renderer keeps failing; showing the crash page");
+            RENDERER_RESTARTS.reset();
+            crashPagesShown++;
+            tank = newWebView(Role.TANK);
+            tank.addJavascriptInterface(new PageBridge(), BlobDownload.INTERFACE_NAME);
+            root.addView(tank, matchParent());
+            tank.loadUrl(AppOrigin.CRASHED_URL + "?failures=" + crashPagesShown);
+            tank.requestFocus();
+            // The advice sentence stays under the panel (it is Android-only:
+            // update Android System WebView if this keeps happening).
+            showProblem(getString(R.string.renderer_keeps_failing), true);
+            restarting = false;
             return;
         }
         recreate();
@@ -948,6 +978,11 @@ public final class MainActivity extends Activity {
 
         @Override
         public void onPageFinished(WebView view, String url) {
+            // A tank page that loaded fine resets the crash-page count.
+            if (view == tank && url != null &&
+                url.split("\\?")[0].equals(AppOrigin.START_URL)) {
+                crashPagesShown = 0;
+            }
             if (view == tank && smoke != null) {
                 smoke.onTankLoaded(view);
             }

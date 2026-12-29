@@ -16,6 +16,9 @@ import java.util.Locale;
 final class AppOrigin {
     static final String HOST = "appassets.androidplatform.net";
     static final String START_URL = "https://" + HOST + "/index.html";
+    /** The page shown when the renderer keeps dying: same origin, so it
+     *  shares the tank's localStorage (the save its Export button offers). */
+    static final String CRASHED_URL = "https://" + HOST + "/crashed.html";
 
     /** Where a navigation leads, which decides how the shell handles it. */
     enum Destination {

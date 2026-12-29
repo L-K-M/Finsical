@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Finsical</title>
+<!-- The page the shells load when the tank page's web process keeps
+     dying. Self-contained (no bundle) so it renders even when the tank
+     page cannot: the frame and layout come from app.css (plain CSS),
+     and everything osmium.css would draw from runtime-registered
+     sprites is drawn here in plain CSS instead — the push buttons
+     (1px black outline, 3px corners, white/grey bevel, the default
+     button's second ring) and the title-bar stripes. The bitmap font
+     is a file (web/assets/osmium-charcoal-12.ttf, built from the same
+     osmium-ui strike data the bundle uses — scripts/make-crash-font.mjs),
+     so no FontFace is registered by script here. Same app origin as the
+     tank, so localStorage — the save — is shared. -->
+<link rel="stylesheet" href="osmium.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  @font-face {
+    font-family: "Osmium Charcoal";
+    src: url("assets/osmium-charcoal-12.ttf") format("truetype");
+    font-weight: 400; font-style: normal; font-display: block;
+  }
+  body { margin: 0; min-height: 100vh; background: #dddddd; }
+  /* Center the alert in the scrim, as the tank page's alerts are. */
+  .alertscrim { display: flex; align-items: center; justify-content: center; }
+  /* Wide enough that all three buttons sit in one row at desktop
+   * sizes; capped so a phone wraps (and then stacks, see below). */
+  .alertwin { position: relative; width: min(38em, calc(100vw - 32px)); }
+  .crashline2 { margin-top: 9px; }
+  #crashnote { grid-column: 2; margin-top: 9px; min-height: 1em; }
+
+  /* The window's title bar: the grid's first row, spanning the alert's
+   * full width, flush with the black outline like a real window's. The
+   * stripes are plain gradient lines running under the title, whose
+   * face-colored patch parts them — no measuring, so the parting
+   * follows the loaded bitmap font. */
+  .crashtitlebar {
+    grid-row: 1; grid-column: 1 / -1; position: relative; height: 20px;
+    margin: -14px -14px 12px; border-bottom: 1px solid #000;
+  }
+  .crashtitlebar::before {
+    content: ""; position: absolute; left: 8px; right: 8px; top: 4px;
+    height: 12px;
+    background: repeating-linear-gradient(to bottom,
+      #ffffff 0 1px, #777777 1px 2px);
+  }
+  .crashtitle {
+    position: absolute; top: 3px; left: 0; right: 0; text-align: center;
+    font: 12px/16px "Osmium Charcoal", Charcoal, sans-serif;
+    white-space: nowrap;
+  }
+  .crashtitle > span { background: #dddddd; padding: 0 6px; }
+  /* The icon and text start under the title bar. */
+  .alertwin .alerticon { grid-row: 2 / span 2; }
+
+  /* Push buttons drawn without the sprite: 1px black outline, 3px
+   * corners, white face with a white top/left and grey bottom/right
+   * bevel inside. The default button adds its second ring 3px out. */
+  .alertwin .osm-button {
+    box-sizing: border-box; height: 20px; min-width: 59px;
+    margin: 0; padding: 2px 9px 0;
+    border: 1px solid #000; border-radius: 3px; border-image: none;
+    background: #fff;
+    box-shadow: inset 1px 1px 0 #fff, inset -1px -1px 0 #bbb,
+                inset -2px -2px 0 #ddd;
+    text-align: center; white-space: nowrap;
+  }
+  .alertwin .osm-button:active {
+    background: #000; color: #fff; box-shadow: none;
+  }
+  .alertwin .osm-button:disabled {
+    border-color: #888; color: #888; background: #fff; box-shadow: none;
+  }
+  .alertwin .osm-button.osm-default {
+    height: 20px; min-width: 65px; padding: 2px 9px 0;
+    box-shadow: inset 1px 1px 0 #fff, inset -1px -1px 0 #bbb,
+                inset -2px -2px 0 #ddd,
+                0 0 0 2px #dddddd, 0 0 0 3px #000;
+  }
+  .alertwin .osm-button.osm-default:active {
+    background: #000; color: #fff;
+    box-shadow: 0 0 0 2px #dddddd, 0 0 0 3px #000;
+  }
+  .alertwin .osm-button.osm-default:disabled {
+    border-color: #888; color: #888;
+    box-shadow: 0 0 0 2px #dddddd, 0 0 0 3px #888;
+  }
+
+  /* Narrow windows (phones, small floating windows): the buttons stack,
+   * each on its own full-width row. */
+  @media (max-width: 480px) {
+    .alertbuttons { flex-direction: column; align-items: stretch; }
+  }
+</style>
+</head>
+<body>
+<div class="alertscrim">
+  <div class="alertwin osm-system" role="alertdialog" aria-modal="true"
+       aria-label="Finsical" tabindex="-1">
+    <div class="crashtitlebar">
+      <div class="crashtitle"><span>Finsical</span></div>
+    </div>
+    <div class="alerticon" aria-hidden="true">
+      <svg width="32" height="32" viewBox="0 0 32 32">
+        <polygon points="16,3 30,28 2,28" fill="#ffff66" stroke="#000"/>
+        <rect x="15" y="10" width="2" height="10" fill="#000"/>
+        <rect x="15" y="23" width="2" height="2" fill="#000"/>
+      </svg>
+    </div>
+    <div class="alerttext">
+      The tank keeps stopping, so Finsical no longer restarts it by itself.
+      <div class="crashline2" id="crashline2"></div>
+      <div id="crashnote"></div>
+    </div>
+    <div class="alertbuttons">
+      <button class="osm-button" id="empty" hidden>Start with an Empty Tank</button>
+      <button class="osm-button" id="export">Export Saved Tank…</button>
+      <button class="osm-button osm-default" id="again">Try Again</button>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  var SAVE_KEY = "finsical:tank";
+  var saved = null;
+  try { saved = localStorage.getItem(SAVE_KEY); } catch (e) { /* storage off */ }
+  // Read the store before saying anything about it.
+  document.getElementById("crashline2").textContent = saved
+    ? "The last saved tank is still here."
+    : "No saved tank was found.";
+  var exportBtn = document.getElementById("export");
+  var note = document.getElementById("crashnote");
+  if (!saved) exportBtn.disabled = true;
+
+  // The shell appends ?failures=N: after the second failure in a row the
+  // tank page itself may be the crasher, so offer the empty start.
+  var failures = 0;
+  var m = /[?&]failures=(\d+)/.exec(location.href);
+  if (m) failures = parseInt(m[1], 10);
+  var emptyBtn = document.getElementById("empty");
+  if (failures >= 2 && saved) emptyBtn.hidden = false;
+
+  // The focus ring rules in osmium.css need .osm-kbd on the root, which
+  // installOsmium() would set; this page has no bundle, so track it here.
+  document.addEventListener("keydown", function (e) {
+    if (!e.metaKey && !e.ctrlKey) document.documentElement.classList.add("osm-kbd");
+  }, true);
+  document.addEventListener("pointerdown", function () {
+    document.documentElement.classList.remove("osm-kbd");
+  }, true);
+
+  var again = document.getElementById("again");
+  again.addEventListener("click", function () {
+    // Relative on purpose: finsical://app/crashed.html -> the tank page on
+    // macOS, https://appassets.androidplatform.net/index.html on Android.
+    location.href = "index.html";
+  });
+  document.querySelector(".alertwin").addEventListener("keydown", function (e) {
+    if (e.key === "Enter") { e.preventDefault(); again.click(); }
+  });
+  again.focus({ preventScroll: true });
+
+  exportBtn.addEventListener("click", function () {
+    if (!saved) return;
+    // The panel stays open whatever the export does.
+    try {
+      var wk = window.webkit && window.webkit.messageHandlers &&
+               window.webkit.messageHandlers.finsical;
+      if (wk) {
+        // WKWebView ignores <a download>: ask the shell, which reads the
+        // save itself and shows a real save panel.
+        wk.postMessage({ op: "exportSavedTank" });
+        note.textContent = "Choose where to save the tank…";
+        return;
+      }
+      // Android WebView (the download reaches the shell's save picker) and
+      // plain browsers (native download).
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([saved], { type: "application/json" }));
+      a.download = "finsical-tank.fins";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 10000);
+      note.textContent = "Saving finsical-tank.fins…";
+    } catch (e) {
+      note.textContent = "The saved tank could not be exported.";
+    }
+  });
+
+  emptyBtn.addEventListener("click", function () {
+    if (!saved) return;
+    try {
+      // Never delete the old save: keep it under the sidecar key first.
+      localStorage.setItem(SAVE_KEY + ".unreadable", saved);
+      localStorage.removeItem(SAVE_KEY);
+    } catch (e) {
+      note.textContent = "The old save could not be kept — it stays where it is.";
+      return;
+    }
+    note.textContent = "The old save was kept under " + SAVE_KEY + ".unreadable.";
+    location.href = "index.html";
+  });
+})();
+</script>
+</body>
+</html>

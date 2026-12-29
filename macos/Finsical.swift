@@ -582,6 +582,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
                 saveTankJson(json, suggestedName: name)
                 return
             }
+            // The crash page's Export button. The shell reads the save
+            // itself — the crashed page cannot be trusted to run — then
+            // offers a real save panel.
+            if body["op"] as? String == "exportSavedTank",
+               message.webView === webView {
+                exportSavedTank()
+                return
+            }
             // Tank state carries the Tank menu's live toggles and the
             // machine's viewBox aspect. Falls through: clients still
             // need the push.
@@ -815,6 +823,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
                               + "\(jsError.localizedDescription)")
                     }
                 }
+            }
+        }
+    }
+
+    /// The crash page's "Export the last saved tank": read the save from
+    /// localStorage (the page now showing is the shell-served crash page,
+    /// which is trustworthy enough to answer this one call) and offer it
+    /// as a .fins file.
+    private func exportSavedTank() {
+        guard let webView else {
+            NSLog("Finsical: exportSavedTank skipped — webView unavailable")
+            return
+        }
+        webView.evaluateJavaScript(
+            "localStorage.getItem('finsical:tank')") { result, error in
+            if let error {
+                NSLog("Finsical: exportSavedTank read failed: "
+                      + "\(error.localizedDescription)")
+                return
+            }
+            guard let json = result as? String else {
+                NSLog("Finsical: no saved tank to export")
+                return
+            }
+            self.saveTankFile(json)
+        }
+    }
+
+    /// A saved tank as a .fins file via a real save panel. The write is
+    /// atomic, so a failed write leaves no partial file.
+    private func saveTankFile(_ json: String) {
+        guard !picturePanelOpen else {
+            NSLog("Finsical: saveTankFile dropped — a save panel is open")
+            return
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "finsical-tank.fins"
+        panel.canCreateDirectories = true
+        picturePanelOpen = true
+        panel.begin { [self] response in
+            picturePanelOpen = false
+            guard response == .OK, let url = panel.url else { return }
+            do { try Data(json.utf8).write(to: url, options: .atomic) }
+            catch {
+                NSLog("Finsical: saved-tank export failed: "
+                      + "\(error.localizedDescription)")
             }
         }
     }
@@ -1111,6 +1165,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         // The tank page ran its script, so window.finsical exists and the
         // Tank menu's bridge-backed items can act (validateMenuItem).
         if navigation === tankLoad { tankReady = true }
+        // A tank page that loaded fine resets the crash-page count.
+        if webView === self.webView, webView.url?.lastPathComponent == "index.html" {
+            crashPagesShown = 0
+        }
         guard smokeTest, navigation === tankLoad else { return }
         let js = "typeof window.finsical?.feedFish === 'function' && " +
                  "!!document.querySelector('#shell > *')"
@@ -1129,6 +1187,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
     /// window, and a global count would let one crasher starve every
     /// other window's reload.
     private var recentWebCrashes: [ObjectIdentifier: [Date]] = [:]
+    /// Crash pages shown since the tank page last loaded fine; from the
+    /// second in a row it offers to start with an empty tank.
+    private var crashPagesShown = 0
     /// Rolling window, retry cap, and settling delay for WebContent
     /// crash recovery.
     private static let crashRetryWindow: TimeInterval = 60
@@ -1150,7 +1211,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         recentWebCrashes[key] = crashes
         NSLog("Finsical: WebContent process terminated "
               + "(\(crashes.count) in the last minute)")
-        guard crashes.count <= Self.crashRetryLimit else { return }
+        guard crashes.count <= Self.crashRetryLimit else {
+            // Past the cap the tank window would stay blank; show the
+            // crash page instead — a plain sentence, Try Again, and
+            // Export the last saved tank (which needs no tank page).
+            // failures=N lets the page offer "Start with an Empty Tank"
+            // from the second crash page on: the save itself may be the
+            // crasher.
+            if webView === self.webView {
+                crashPagesShown += 1
+                var comps = URLComponents(url: page("crashed.html"),
+                                          resolvingAgainstBaseURL: false)!
+                comps.queryItems = [URLQueryItem(name: "failures",
+                                                 value: String(crashPagesShown))]
+                webView.load(URLRequest(url: comps.url!))
+            }
+            return
+        }
         // A beat of delay — reloading synchronously inside the
         // termination callback can wedge the fresh process.
         DispatchQueue.main.asyncAfter(deadline: .now()
