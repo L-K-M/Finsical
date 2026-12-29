@@ -989,6 +989,49 @@ class TestTankFrames(unittest.TestCase):
         inside = Rect(100, 100, 300, 400)
         self.assertEqual(logic.clamp_to_visible(inside, area), inside)
 
+
+class TestPlacedMachineFrame(unittest.TestCase):
+    """A tank window resized by a machine-case change, kept reachable in
+    the work area: moved there where the app can place windows (X11),
+    shrunk to fit at the case's aspect where it cannot (Wayland leaves
+    placement to the compositor; only the size can be set)."""
+
+    AREA = Rect(0, 30, 1920, 1050)
+    PLUS = 821 / 1059
+
+    def test_x11_moves_like_clamp_to_visible(self):
+        frame = Rect(10, 900, 300, 400)
+        self.assertEqual(
+            logic.placed_machine_frame(frame, self.AREA, True),
+            Rect(10, 680, 300, 400),
+        )
+
+    def test_wayland_keeps_a_fitting_frame(self):
+        frame = Rect(10, 20, 310, 400)
+        self.assertEqual(
+            logic.placed_machine_frame(frame, self.AREA, False), frame
+        )
+
+    def test_wayland_shrinks_a_too_tall_frame_keeping_aspect(self):
+        # A taller case after a swap: height-bound on the work area.
+        frame = Rect(10, 20, 900, 1162)
+        new = logic.placed_machine_frame(frame, self.AREA, False)
+        self.assertEqual((new.x, new.y), (10, 20))
+        self.assertEqual(new.h, 1050)
+        self.assertAlmostEqual(new.w / new.h, self.PLUS, delta=0.01)
+
+    def test_wayland_shrinks_a_too_wide_frame(self):
+        # A wide case (aspect 2.0): the work area's width binds.
+        frame = Rect(10, 20, 2500, 1250)
+        new = logic.placed_machine_frame(frame, self.AREA, False)
+        self.assertEqual((new.x, new.y, new.w), (10, 20, 1920))
+        self.assertEqual(new.h, 960)
+        self.assertAlmostEqual(new.w / new.h, 2.0, delta=0.01)
+
+    def test_wayland_pins_the_top_left(self):
+        new = logic.placed_machine_frame(Rect(-500, -700, 900, 1162), self.AREA, False)
+        self.assertEqual((new.x, new.y), (-500, -700))
+
     def test_bare_tank_has_a_thin_drag_strip(self):
         self.assertEqual(logic.drag_strip_height("bare"), 8)
         self.assertEqual(logic.drag_strip_height("plus"), 22)
