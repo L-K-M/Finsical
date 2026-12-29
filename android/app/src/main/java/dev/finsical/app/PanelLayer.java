@@ -40,9 +40,10 @@ import java.util.Optional;
 // no constructor for the layout tools (ViewConstructor).
 @SuppressLint("ViewConstructor")
 final class PanelLayer extends ViewGroup {
-    /** Told whenever the number of visible panels changes. */
+    /** Told whenever the visible panels change: how many, and whether
+     *  together they cover the whole layer (the tank's area). */
     interface Listener {
-        void onVisiblePanelsChanged(int count);
+        void onPanelsChanged(int visibleCount, boolean tankCovered);
     }
 
     private static final class Panel {
@@ -53,6 +54,9 @@ final class PanelLayer extends ViewGroup {
 
     private final Map<WebView, Panel> panels = new HashMap<>();
     private final Listener listener;
+    // Last notified (count, covered), so a change fires once.
+    private int lastCount = -1;
+    private boolean lastCovered;
     // A view is destroyed after the callback that closed it has returned
     // (WebView must not be destroyed inside its own callbacks). Not
     // View.post: that never runs once the layer is detached.
@@ -108,7 +112,7 @@ final class PanelLayer extends ViewGroup {
         panel.pending = false;
         view.setVisibility(View.VISIBLE);
         bringChildToFront(view);
-        listener.onVisiblePanelsChanged(visibleCount());
+        notifyIfChanged();
     }
 
     /** Brings a visible panel to the front. Ignores other views. */
@@ -132,7 +136,7 @@ final class PanelLayer extends ViewGroup {
             view.destroy();
         });
         if (!panel.pending) {
-            listener.onVisiblePanelsChanged(visibleCount());
+            notifyIfChanged();
         }
     }
 
@@ -214,7 +218,9 @@ final class PanelLayer extends ViewGroup {
         return PanelHitTest.outsideAll(x, y, rects);
     }
 
-    private int visibleCount() {
+    /** Visible, non-pending panels right now; MainActivity re-applies the
+     *  back callback from it on start. */
+    int visibleCount() {
         int count = 0;
         for (Panel panel : panels.values()) {
             if (!panel.pending) {
@@ -222,6 +228,42 @@ final class PanelLayer extends ViewGroup {
             }
         }
         return count;
+    }
+
+    /** Whether the visible panels covered the whole layer at the last
+     *  layout; MainActivity re-applies the tank pause from it on start. */
+    boolean tankCovered() {
+        return lastCovered;
+    }
+
+    /** Fires the listener when the visible count or the coverage changed.
+     *  Coverage is computed from the laid-out bounds, so onLayout calls
+     *  this too — a panel shown is positioned a frame later. */
+    private void notifyIfChanged() {
+        int count = visibleCount();
+        boolean covered = computeCovered();
+        if (count == lastCount && covered == lastCovered && lastCount >= 0) {
+            return;
+        }
+        lastCount = count;
+        lastCovered = covered;
+        listener.onPanelsChanged(count, covered);
+    }
+
+    /** Union of the visible panels' bounds over the layer's bounds. */
+    private boolean computeCovered() {
+        int w = getWidth();
+        int h = getHeight();
+        List<int[]> rects = new ArrayList<>();
+        for (int i = 0; i < getChildCount(); i++) {
+            View child = getChildAt(i);
+            if (child.getVisibility() == View.VISIBLE) {
+                rects.add(new int[]{child.getLeft(), child.getTop(),
+                                    child.getRight(), child.getBottom()});
+            }
+        }
+        return PanelCover.covers(w, h,
+            rects.toArray(new int[0][]));
     }
 
     @Override
@@ -283,6 +325,7 @@ final class PanelLayer extends ViewGroup {
             child.layout(childLeft, childTop, childLeft + child.getMeasuredWidth(),
                     childTop + child.getMeasuredHeight());
         }
+        notifyIfChanged();
     }
 
     /** A panel's clamped size; pending children fill the layer. */

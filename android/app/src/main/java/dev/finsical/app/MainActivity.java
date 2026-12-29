@@ -108,7 +108,7 @@ public final class MainActivity extends Activity {
     private ShellClient client;
     private final ShellChromeClient chrome = new ShellChromeClient();
     private SmokeTest smoke;
-    /** Registered while a panel is open, on API 33+; see syncBackCallback. */
+    /** Registered while a panel is open, on API 33+; see onPanelsChanged. */
     private OnBackInvokedCallback panelBack;
     // Back to the UI thread from PageBridge (WebView's JavaBridge thread)
     // and from the thread that writes a saved file.
@@ -124,6 +124,10 @@ public final class MainActivity extends Activity {
     /** The page's file input waiting for the document picker's answer. */
     private ValueCallback<Uri[]> pendingFileChooser;
     private boolean restarting;
+    /** Between onStart and onStop. */
+    private boolean started;
+    /** Set while the tank WebView is paused because panels cover it. */
+    private boolean tankPausedForPanel;
     /**
      * Renderer-loss restarts in this process. Static: recreate() replaces
      * the Activity but keeps the process, so the count survives it. UI
@@ -146,7 +150,7 @@ public final class MainActivity extends Activity {
         }
 
         client = new ShellClient(new AssetServer(getAssets()));
-        panels = new PanelLayer(this, this::syncBackCallback);
+        panels = new PanelLayer(this, this::onPanelsChanged);
         tank = newWebView(Role.TANK);
         // Drags that miss every panel go to the tank's drop import.
         panels.attachTank(tank);
@@ -652,17 +656,45 @@ public final class MainActivity extends Activity {
      * while a panel is open: an enabled callback would otherwise take Back
      * from the system and suppress the predictive back-to-home animation.
      */
-    private void syncBackCallback(int visiblePanels) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+    private void onPanelsChanged(int visiblePanels, boolean tankCovered) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            OnBackInvokedDispatcher dispatcher = getOnBackInvokedDispatcher();
+            if (visiblePanels > 0 && panelBack == null) {
+                panelBack = () -> panels.closeTop();
+                dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, panelBack);
+            } else if (visiblePanels == 0 && panelBack != null) {
+                dispatcher.unregisterOnBackInvokedCallback(panelBack);
+                panelBack = null;
+            }
+        }
+        syncTankPauseForPanels(tankCovered);
+    }
+
+    // While the visible panels together cover the whole tank, pause the
+    // tank's WebView: the page then gets its hidden visibilitychange —
+    // saves the tank, suspends audio, stops the rAF loop — instead of
+    // simulating at full rate where nobody can see it. Panels centred on
+    // a big screen leave tank visible beside them, and then the tank
+    // keeps running. The panels do not need the running page: they talk
+    // over the BroadcastChannel bus (delivered while hidden) and share
+    // localStorage/IndexedDB, and the tank answers their hellos and
+    // mutations on message events, not timers. Resuming needs no
+    // catch-up: the page clamps a long frame gap to a couple of ticks.
+    // Never pauseTimers(): it is global to every WebView in the process,
+    // panels included.
+    private void syncTankPauseForPanels(boolean tankCovered) {
+        TankPausePolicy.Action action =
+            TankPausePolicy.next(tankCovered, started, tankPausedForPanel);
+        if (action == TankPausePolicy.Action.NONE) {
             return;
         }
-        OnBackInvokedDispatcher dispatcher = getOnBackInvokedDispatcher();
-        if (visiblePanels > 0 && panelBack == null) {
-            panelBack = () -> panels.closeTop();
-            dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, panelBack);
-        } else if (visiblePanels == 0 && panelBack != null) {
-            dispatcher.unregisterOnBackInvokedCallback(panelBack);
-            panelBack = null;
+        tankPausedForPanel = action == TankPausePolicy.Action.PAUSE;
+        if (tank != null) {
+            if (tankPausedForPanel) {
+                tank.onPause();
+            } else {
+                tank.onResume();
+            }
         }
     }
 
@@ -689,9 +721,12 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        started = true;
         for (WebView view : webViews()) {
             view.onResume();
         }
+        // A panel may still be open from before the stop: re-apply.
+        syncTankPauseForPanels(panels != null && panels.tankCovered());
     }
 
     @Override
@@ -699,6 +734,10 @@ public final class MainActivity extends Activity {
         for (WebView view : webViews()) {
             view.onPause();
         }
+        started = false;
+        // Cleared without an onResume: onStart resumed every view above
+        // and re-applies the panel pause itself. The two stay balanced.
+        tankPausedForPanel = false;
         super.onStop();
     }
 
