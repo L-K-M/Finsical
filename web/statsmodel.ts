@@ -32,6 +32,10 @@ export interface AquariumInput {
   filterDirt?: number; doses?: { id?: number; ml?: number }[];
   speed?: number; days?: number;
   change?: { fraction?: number; temp?: number };
+  /** Worst-case species tolerances, from the tank page. Used for
+   *  percentage-of-the-way-to-survivable thresholds (#539's approach). */
+  nitrateIdealMax?: number; nitrateLiveMax?: number;
+  ammoniaIdealMax?: number; ammoniaLiveMax?: number;
 }
 export interface StatsInput {
   fish?: StatsFish[];
@@ -53,6 +57,8 @@ export interface WaterStats {
   heaterMax: number; filterDirt: number; speed: number; days: number;
   doses: { name: string; ml: number }[];
   change: { fraction: number; temp: number };
+  nitrateIdealMax: number; nitrateLiveMax: number;
+  ammoniaIdealMax: number; ammoniaLiveMax: number;
 }
 
 export interface TankStats {
@@ -114,6 +120,8 @@ export function deriveWater(a: AquariumInput | undefined): WaterStats | null {
       return m ? [{ name: m.name, ml: Math.round(n(d.ml)) }] : [];
     }),
     change: { fraction: n(a.change?.fraction, 0.2), temp: n(a.change?.temp, 26.5) },
+    nitrateIdealMax: n(a.nitrateIdealMax, 8), nitrateLiveMax: n(a.nitrateLiveMax, 40),
+    ammoniaIdealMax: n(a.ammoniaIdealMax, 2), ammoniaLiveMax: n(a.ammoniaLiveMax, 20),
   };
 }
 
@@ -177,6 +185,21 @@ function lightLabel(phase: "day" | "night", raw: unknown): string {
     : `${name} (lights on at ${hourLabel(l.on)})`;
 }
 
+/** Percentage of the way from the ideal edge to the survivable edge:
+ *  0 at the ideal edge, 100 at the survivable edge. The same formula
+ *  #539's pctPastIdeal uses in core/aquarium/life.ts — when that PR
+ *  lands, both can share one definition. */
+function pctPastIdeal(idealMax: number, liveMax: number, x: number): number {
+  if (x <= idealMax) return 0;
+  if (liveMax <= idealMax) return 100;
+  return (x - idealMax) * 100 / (liveMax - idealMax);
+}
+
+/** The percentage at which a water hint fires. #539 uses 25 for the
+ *  readings it covers; nitrate and ammonia use the same threshold so
+ *  all hints tell the same story. */
+const WATER_HINT_PCT = 25;
+
 function advice(st: TankStats, water: number): string[] {
   const out: string[] = [];
   if (st.dead) {
@@ -205,10 +228,16 @@ function advice(st: TankStats, water: number): string[] {
                     : "no medicine is known to cure it."));
   }
   if (w) {
-    if (w.ammonia > 1)
+    // Ammonia and nitrate fire at a percentage of the way from the
+    // species' ideal edge to its survivable edge — the same approach
+    // #539 uses for temperature, pH, gH and CO2. The old fixed
+    // thresholds were wrong in opposite directions: ammonia fired at
+    // >1 though the ideal maximum is 2 (inside the ideal band!),
+    // nitrate at >20 though harm begins above 8.
+    if (pctPastIdeal(w.ammoniaIdealMax, w.ammoniaLiveMax, w.ammonia) >= WATER_HINT_PCT)
       out.push("Ammonia is building up — change some water. A filter " +
                "breaks it down once it has some dirt in it.");
-    if (w.nitrate > 20)
+    if (pctPastIdeal(w.nitrateIdealMax, w.nitrateLiveMax, w.nitrate) >= WATER_HINT_PCT)
       out.push("Nitrate is high — change some water.");
     if (w.filterDirt > 80)
       out.push("The filter is clogging — clean it, a little at a time.");
