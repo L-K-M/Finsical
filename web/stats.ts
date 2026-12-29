@@ -227,11 +227,13 @@ mountPopup($("smed"), {
   items: MEDICINES.map((m) => m.name), selected: doseMed, label: "Medicine",
   onChange: (i) => { doseMed = i; refreshKeeping(); },
 });
-// Use the multiplication sign (U+00D7), as the README does, not ASCII x.
+// Use the bitmap strike's x glyph, including frozen and imported speeds.
+// (U+00D7 "×" has no glyph in any shipped Osmium strike — it falls back
+// to a system font and stands out among the pixel glyphs.)
 function speedLabel(v: number): string {
-  if (v === 0) return "Frozen (0×)";
+  if (v === 0) return "Frozen (0x)";
   if (v === 1) return "Real time";
-  return v < 1 ? `${v}× speed` : `${v}× faster`;
+  return v < 1 ? `${v}x speed` : `${v}x faster`;
 }
 const speedPop = mountPopup($("sspeed"), {
   items: speedChoices.map(speedLabel), selected: speedChoices.indexOf(1),

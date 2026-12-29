@@ -528,10 +528,11 @@ body.crt canvas#tank { opacity: 0; }
 #osummary, #oheads, #obar { flex: none; }
 .ohead-name { flex: 1; min-width: 150px; padding-left: 50px; }
 .ohead-kind { flex: none; width: 96px; }
-/* Same basis as the cells below (W-10/B6): the header used to run
-   15px wider than the cells, so their right edges did not line up.
-   In a narrow window Status gives way first and Name keeps its room,
-   as in the Finder. */
+/* Same 136px basis as the cells below. The header also needs the
+   scrollbar pad that overview.ts measures (osmium-ui shifts
+   .osm-list-view left by 15px for its custom scrollbar; #oheads has
+   no scrollbar). Basis match + pad match = columns align on both
+   edges. In a narrow window Status gives way first, as in the Finder. */
 .ohead-status { flex: 0 1 136px; min-width: 0; }
 #olist { flex: 1; min-height: 0; border: 0; background: #eee; }
 /* Edge to edge in the window, a focus ring would only show top and
