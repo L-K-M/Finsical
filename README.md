@@ -478,6 +478,14 @@ then builds the app for `--target`: `macos` (the default on a Mac),
 `deb` or `android`. Without a target on other platforms it runs the
 checks and stops. The Linux package and the Android APKs go to `out/`.
 
+The Linux shell's tests need no GTK. Next to its GTK-free rules,
+`linux/tests/test_shell.py` runs the shell against a stand-in for
+PyGObject (`linux/tests/gtkstandin.py`): every menu action once, with
+each callback called as GTK calls it, so a callback with the wrong
+arguments fails there in a second instead of timing out in the smoke
+test. What only a real desktop shows (windows, dialogs, WebKitGTK)
+stays with the smoke test below.
+
 | Option | macOS | Linux package | Android |
 | --- | --- | --- | --- |
 | `--clean` | Delete the previous app build and `dist/` first | Delete the previous package and `dist/` first | Delete the previous Gradle build, APKs and `dist/` first |
