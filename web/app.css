@@ -286,6 +286,15 @@ body.crt canvas#tank { opacity: 0; }
   display: flex; flex-direction: column;
   justify-content: flex-start;
 }
+/* Flow-content panes (everything but Machine, whose children are
+   absolutely positioned to fill the pane) scroll inside their own
+   area when taller than the window, rather than drawing over the
+   caption and Defaults button below. The pane's bottom edge already
+   stops above #pffoot, so the scrollbar never covers the footer. */
+.pfpane:not(#pane-machine) {
+  overflow-y: auto;
+  overflow-x: hidden;
+}
 .pfpane[hidden] { display: none; }
 
 /* Machine: the cases in a list box beside a preview well. */
