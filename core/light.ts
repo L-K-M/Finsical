@@ -172,6 +172,16 @@ export function hourLabel(h: number): string {
   return clockLabel(h, 0);
 }
 
+/** Milliseconds from `nowMs` to the next wall-clock second boundary —
+ * a full 1000 ms at an exact boundary, so a zero-delay timer can't
+ * spin. The menu-bar clock schedules each repaint with this: the minute
+ * rolls over on the second instead of up to a second late, and the
+ * first repaint after the Mac sleeps (timers pause during sleep) fires
+ * at the first tick after wake. */
+export function msToNextSecond(nowMs: number): number {
+  return 1000 - (((nowMs % 1000) + 1000) % 1000) || 1000;
+}
+
 const isHour = (v: unknown): v is number =>
   Number.isInteger(v) && (v as number) >= 0 && (v as number) < 24;
 

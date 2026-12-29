@@ -47,3 +47,20 @@ describe("clientWindowFeatures", () => {
     expect(f.top).toBe(60);
   });
 });
+
+describe("menu-bar clock scheduling", () => {
+  // mountClock wires the DOM at import time; pin its scheduling by
+  // source (the overview.test.ts pattern) until a DOM harness exists.
+  const src = import.meta.glob<string>("./menubar.ts", {
+    query: "?raw", import: "default", eager: true,
+  })["./menubar.ts"]!.replace(/\s+/g, " ");
+
+  it("repaints on each wall-clock second, not every 1000 ms from mount", () => {
+    // A fixed setInterval(paint, 1000) lets the minute roll over up to a
+    // second late and only repaints after a sleep at the next interval
+    // tick; boundary-aligned scheduling rolls on the second and fires
+    // at once on wake.
+    expect(src).toMatch(/msToNextSecond\(Date\.now\(\)\)/);
+    expect(src).not.toMatch(/setInterval\(paint/);
+  });
+});
