@@ -318,6 +318,23 @@ describe("pacing (review regressions)", () => {
     expect(a.doses).toEqual([]);
   });
 
+  it("a dose in a very large tank still acts instead of banking forever", () => {
+    const rand = makeRng(26);
+    // 1000 L: one capped release (72 ml of a medicine) is only strength
+    // 0.43, but the whole 3000 ml label dose would be 18 — the dose must
+    // keep banking until a release can act, not wait forever at the
+    // one-hour cap.
+    const a = new Aquarium(rand, tapWater(1000, 26.5, true));
+    const r = resident(1, rand);
+    r.life.sick = { disease: 0, amount: 5 }; // White Spot
+    a.addMedicine(1100, 3000);               // Green Remedy, label dose
+    live(a, DAY, [r]);
+    expect(r.life.sick?.amount ?? 0).toBeLessThan(5);
+    live(a, DAY, [r]);
+    expect(a.doses).toEqual([]);
+    expect(r.life.dead).toBeNull();
+  });
+
   it("a topped-up dose doesn't come out as an overdose", () => {
     const rand = makeRng(24);
     const a = new Aquarium(rand);
