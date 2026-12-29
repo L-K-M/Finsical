@@ -299,14 +299,76 @@ const OUTSIDE_ADJ: Record<string, [string, string]> = {
 };
 const OUTSIDE_UNIT: Record<string, string> = { temp: " °C", gH: " °dH" };
 
-/** "The water is too cold for Dizzy (18.0 °C)." — past the survivable edge
- * (pct >= 100) it says so. */
+/** What the owner can do about an out-of-band reading, per key and side
+ * (low, high). `meds` name medicines exactly as MEDICINES does and
+ * `controls` name Aquarium methods — the test in statsmodel.test.ts pins
+ * that every one of them still exists, so a hint can never name a control
+ * the program doesn't have. Where nothing helps, the text says so. */
+export interface OutsideAction {
+  text: string;
+  meds?: string[];
+  controls?: string[];
+}
+export const OUTSIDE_ACTIONS: Record<string, [OutsideAction, OutsideAction]> = {
+  temp: [
+    { text: "Raise the heater (Keeping tab) or change some warmer water.",
+      controls: ["setHeaterTarget", "changeWater"] },
+    { text: "Lower the heater (Keeping tab) or change some cooler water.",
+      controls: ["setHeaterTarget", "changeWater"] },
+  ],
+  pH: [
+    { text: "Add pH Up (Keeping tab).",
+      meds: ["pH Up"], controls: ["addMedicine"] },
+    { text: "Add pH Down (Keeping tab).",
+      meds: ["pH Down"], controls: ["addMedicine"] },
+  ],
+  gH: [
+    { text: "Change some water — tap water is gH 4.",
+      controls: ["changeWater"] },
+    { text: "Add Hardness Minus (Keeping tab) or change some water.",
+      meds: ["Hardness Minus"], controls: ["addMedicine", "changeWater"] },
+  ],
+  CO2: [
+    { text: "No medicine changes CO2 — growing plants use it up by day.",
+      controls: [] },
+    { text: "Change some water — tap water carries little CO2.",
+      controls: ["changeWater"] },
+  ],
+  nitrate: [
+    { text: "Change some water.", controls: ["changeWater"] },
+    { text: "Change some water.", controls: ["changeWater"] },
+  ],
+  ammonia: [
+    { text: "Change some water.", controls: ["changeWater"] },
+    { text: "Change some water; a seasoned filter breaks it down.",
+      controls: ["changeWater", "cleanFilter"] },
+  ],
+  chlorine: [
+    { text: "Add Chlorine Remover (Keeping tab), or let it gas off.",
+      meds: ["Chlorine Remover"], controls: ["addMedicine"] },
+    { text: "Add Chlorine Remover (Keeping tab), or let it gas off.",
+      meds: ["Chlorine Remover"], controls: ["addMedicine"] },
+  ],
+  mineral: [
+    { text: "Change some water — tap water carries minerals.",
+      controls: ["changeWater"] },
+    { text: "Add Hardness Minus (Keeping tab) or change some water.",
+      meds: ["Hardness Minus"], controls: ["addMedicine", "changeWater"] },
+  ],
+};
+
+/** "The water is too cold for Dizzy (18.0 °C). Raise the heater…" — past
+ * the survivable edge (pct >= 100) the hint says so, and every hint ends
+ * with what the owner can actually do about it. */
 export function outOfBandHint(o: OutOfBand): string {
   const adj = OUTSIDE_ADJ[o.key]?.[o.low ? 0 : 1] ?? o.key;
   const v = o.key === "pH" ? o.value.toFixed(2) : o.value.toFixed(1);
   const unit = o.key === "pH" ? "" : OUTSIDE_UNIT[o.key] ?? " mg/L";
+  const action = OUTSIDE_ACTIONS[o.key]?.[o.low ? 0 : 1] ??
+    { text: "Nothing in the tank's controls changes this directly." };
   return `The water is too ${adj} for ${o.name} (${v}${unit})` +
-    (o.pct >= 100 ? " — past what it can survive." : ".");
+    (o.pct >= 100 ? " — past what it can survive." : ".") + " " +
+    action.text;
 }
 
 /** A paste-ready one-glance summary — the window's rows, compressed

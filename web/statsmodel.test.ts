@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { Aquarium } from "../core/aquarium/aquarium.js";
+import { MEDICINES } from "../core/aquarium/disease.js";
 import { curesFor, deriveStats, deriveWater, hungerLabel,
          HUNGER_STARVING, milestone, SPARK_H, SPARK_SLOT_MS, SPARK_W,
-         sparkColumns, sparkRow, summaryText, tabIndex, trend, uptime }
+         OUTSIDE_ACTIONS, sparkColumns, sparkRow, summaryText, tabIndex,
+         trend, uptime }
   from "./statsmodel.js";
 import { DAY_TICKS, Sim } from "../core/sim.js";
 import { hourLabel } from "../core/light.js";
@@ -461,5 +464,49 @@ describe("out-of-band care hint", () => {
     expect(s.advice).toHaveLength(2);
     expect(s.advice[0]).toMatch(/too cold/);
     expect(s.advice[1]).toMatch(/foul/);
+  });
+});
+
+describe("out-of-band hint actions", () => {
+  it("names only medicines and controls that really exist", () => {
+    for (const [key, pair] of Object.entries(OUTSIDE_ACTIONS)) {
+      for (const side of [0, 1] as const) {
+        const a = pair[side]!;
+        for (const m of a.meds ?? [])
+          expect(MEDICINES.some((x) => x.name === m), `${key} med ${m}`)
+            .toBe(true);
+        for (const c of a.controls ?? [])
+          expect(typeof (Aquarium.prototype as unknown as
+            Record<string, unknown>)[c], `${key} control ${c}`)
+            .toBe("function");
+      }
+    }
+  });
+
+  it("says what to do: cold water points at the heater, high pH at pH Down", () => {
+    const cold = deriveStats({ ...base, fish: [
+      { species: "Discus", hunger: 0.2, state: "drift",
+        outside: { key: "temp", value: 20, pct: 66.7, low: true } },
+    ] });
+    expect(cold.advice[0]).toMatch(
+      /too cold for Discus \(20\.0 °C\)\. Raise the heater/);
+    const alk = deriveStats({ ...base, fish: [
+      { species: "Discus", hunger: 0.2, state: "drift",
+        outside: { key: "pH", value: 8.4, pct: 90, low: false } },
+    ] });
+    expect(alk.advice[0]).toMatch(/too alkaline.*Add pH Down/);
+    const hard = deriveStats({ ...base, fish: [
+      { species: "Discus", hunger: 0.2, state: "drift",
+        outside: { key: "gH", value: 19, pct: 80, low: false } },
+    ] });
+    expect(hard.advice[0]).toMatch(/too hard.*Hardness Minus/);
+  });
+
+  it("says so where no control helps (low CO2) instead of inventing one", () => {
+    const s = deriveStats({ ...base, fish: [
+      { species: "Discus", hunger: 0.2, state: "drift",
+        outside: { key: "CO2", value: 0, pct: 50, low: true } },
+    ] });
+    expect(s.advice[0]).toMatch(/No medicine changes CO2/);
   });
 });
