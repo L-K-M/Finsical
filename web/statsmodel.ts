@@ -7,7 +7,7 @@
  */
 import { DUSK_LIGHT, hourLabel, sanitizeLighting } from "../core/light.js";
 import { HUNGER_SEEK, QUALITY_SEEK } from "../core/tuning.js";
-import { MEDICINES } from "../core/aquarium/disease.js";
+import { MEDICINES, DISEASES, dissolveRate } from "../core/aquarium/disease.js";
 import { diseaseName } from "./lifecopy.js";
 import { fishLabel } from "./fishname.js";
 import { sanitizeDiary } from "./diary.js";
@@ -55,7 +55,8 @@ export interface WaterStats {
   oxygenPct: number; co2: number; nitrate: number; ammonia: number;
   chlorine: number; heaterTarget: number; heaterMin: number;
   heaterMax: number; filterDirt: number; speed: number; days: number;
-  doses: { name: string; ml: number }[];
+  doses: { name: string; ml: number; kind: number; cures: number;
+           minutesLeft: number }[];
   change: { fraction: number; temp: number };
   nitrateIdealMax: number; nitrateLiveMax: number;
   ammoniaIdealMax: number; ammoniaLiveMax: number;
@@ -117,7 +118,10 @@ export function deriveWater(a: AquariumInput | undefined): WaterStats | null {
     speed: n(a.speed, 1), days: Math.max(0, n(a.days)),
     doses: doses.flatMap((d) => {
       const m = MEDICINES.find((x) => x.id === d?.id);
-      return m ? [{ name: m.name, ml: Math.round(n(d.ml)) }] : [];
+      if (!m) return [];
+      const ml = Math.round(n(d.ml));
+      return [{ name: m.name, ml, kind: m.kind, cures: m.cures,
+                minutesLeft: Math.ceil(ml / dissolveRate(m.kind)) }];
     }),
     change: { fraction: n(a.change?.fraction, 0.2), temp: n(a.change?.temp, 26.5) },
     nitrateIdealMax: n(a.nitrateIdealMax, 8), nitrateLiveMax: n(a.nitrateLiveMax, 40),
@@ -125,10 +129,50 @@ export function deriveWater(a: AquariumInput | undefined): WaterStats | null {
   };
 }
 
-/** Medicines that cure a disease, by name. */
+/** O2 cost per ml for a medicine, computed from its perMl data in
+ *  core/aquarium/disease.ts. Measured: Methylene Blue at the label dose
+ *  (300ml in 100L) drops O2 from 7.86 to 0.20 mg/L over 4h with the
+ *  filter on; with the filter off it kills all fish within 4h. Green
+ *  Remedy's cost is negligible (the original patches it from -5 to
+ *  -0.05). Rust Remedy adds CO2, not O2 cost. */
+function medicineO2Cost(name: string): number {
+  const m = MEDICINES.find((x) => x.name === name);
+  return m ? Math.abs(m.perMl.o2 ?? 0) : 0;
+}
+
+/** How many label doses a disease needs before it is cured, estimated
+ *  from its starting severity. Measured over 20 seeds per disease:
+ *  each 300ml dose releases about 15
+ *  effective batches, each reducing sickness by trunc(strength×ml/L),
+ *  minus regrowth during the ~5h treatment — a net of about 15 points
+ *  per dose. Diseases starting at severity 15 or above therefore need
+ *  a second dose; milder ones are cured in one. */
+function dosesNeeded(disease: number): number {
+  const d = DISEASES[disease];
+  if (!d) return 1;
+  return Math.max(1, Math.ceil(d.severity / 15));
+}
+
+/** Medicines that cure a disease, by name, safest first (lowest O2
+ *  cost). Green Remedy covers everything Methylene Blue does and more,
+ *  at a hundredth of the oxygen cost — it must be named first. */
 export function curesFor(disease: number): string[] {
   return MEDICINES.filter((m) => m.kind === 1 && (m.cures >> disease & 1))
+    .sort((a, b) => medicineO2Cost(a.name) - medicineO2Cost(b.name))
     .map((m) => m.name);
+}
+
+/** Format a cure list. When a cheap cure exists, name only the cheap
+ *  ones: Methylene Blue at the label dose costs 13.5 mg/L of oxygen
+ *  per dose at 100 L and has suffocated fish in the good-owner runs,
+ *  so naming it next to Green Remedy makes an obedient owner lose
+ *  fish to the remedy. Only when every cure is costly does the hint
+ *  name them, with the oxygen warning. */
+function formatCures(cures: string[]): string {
+  if (cures.length === 0) return "no known cure";
+  const safe = cures.filter((c) => medicineO2Cost(c) < 1);
+  if (safe.length > 0) return safe.join(" or ");
+  return `${cures.join(" or ")} — uses up oxygen; keep the filter running`;
 }
 
 export function deriveStats(s: StatsInput): TankStats {
@@ -185,6 +229,142 @@ function lightLabel(phase: "day" | "night", raw: unknown): string {
     : `${name} (lights on at ${hourLabel(l.on)})`;
 }
 
+/** Format a list of names with a cap: at most three, then "and N more"
+ * so a tank full of sick fish cannot grow the hint without limit. */
+function formatNames(names: string[]): string {
+  if (names.length === 1) return names[0]!;
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  if (names.length === 3) return `${names[0]}, ${names[1]} and ${names[2]}`;
+  const more = names.length - 3;
+  return `${names[0]}, ${names[1]}, ${names[2]} and ${more} more`;
+}
+
+/** "about 4 hours" / "35 minutes" — rough time left for a dose. */
+function formatMinutesLeft(minutes: number): string {
+  if (minutes < 60) return `${minutes} minutes`;
+  const hours = Math.round(minutes / 60);
+  return `about ${hours} hour${hours === 1 ? "" : "s"}`;
+}
+
+/** The sick-fish care hint: every sick fish named (capped at three
+ * per disease, then "and N more"), with correct cures. When one
+ * medicine cures every disease present, name it; otherwise name which
+ * medicine treats which disease — joining all cures with "or" could
+ * send the owner to buy a medicine that does not help one of the fish.
+ *
+ * When a medicine is already dissolving in the water, the hint says
+ * what is true instead of repeating "treat with X": name the medicine
+ * that is working, how long until it has dissolved, and "wait" — an
+ * owner who obeys a second "treat" advice gives an overdose. If the
+ * dissolving medicine does not treat the illness, name the one that
+ * does and say to wait for the wrong one to finish first. */
+function sickHint(sick: { name: string; disease: number }[],
+                  water: WaterStats | null): string {
+  const byDisease = new Map<number, string[]>();
+  for (const f of sick) {
+    const names = byDisease.get(f.disease) ?? [];
+    names.push(f.name);
+    byDisease.set(f.disease, names);
+  }
+
+  const parts: string[] = [];
+  for (const [disease, names] of byDisease)
+    parts.push(`${formatNames(names)} ` +
+      `${names.length === 1 ? "has" : "have"} ${diseaseName(disease)}`);
+  const who = parts.join("; ");
+
+  // dissolving medicines (kind 1) — water treatments don't act on fish
+  const dissolving = (water?.doses ?? []).filter((d) => d.kind === 1);
+
+  if (dissolving.length > 0) {
+    // Which of the present diseases does a dissolving medicine cure?
+    const covered = new Set<number>();
+    let maxMin = 0;
+    for (const d of dissolving) {
+      maxMin = Math.max(maxMin, d.minutesLeft);
+      for (const disease of byDisease.keys())
+        if (d.cures >> disease & 1) covered.add(disease);
+    }
+    const timeStr = formatMinutesLeft(maxMin);
+    const medNames = [...new Set(dissolving.map((d) => d.name))].join(" and ");
+    const allCovered = covered.size === byDisease.size;
+
+    if (allCovered) {
+      const cap = timeStr.charAt(0).toUpperCase() + timeStr.slice(1);
+      // For diseases that need more than one dose (measured: White Spot,
+      // Red Rust, Tailrot all need 2+), tell the owner to re-dose after
+      // this one dissolves — otherwise they wait forever.
+      const maxDoses = Math.max(...[...byDisease.keys()].map(dosesNeeded));
+      const redose = maxDoses > 1
+        ? ` One dose isn't enough: give the next when this one has dissolved.`
+        : "";
+      return `${who} — ${medNames} is in the water and working. ` +
+        `${cap} until it has dissolved; wait, don't add more.${redose}`;
+    }
+
+    if (covered.size === 0) {
+      // The dissolving medicine treats none of the present diseases.
+      const diseaseNames = [...byDisease.keys()]
+        .map((d) => diseaseName(d)).join(" or ");
+      // Single disease: just name the cure. Multiple: prefix each with
+      // its disease so the owner knows which medicine is for which fish.
+      const single = byDisease.size === 1;
+      const cureParts: string[] = [];
+      for (const [disease] of byDisease) {
+        const cures = curesFor(disease);
+        const formatted = cures.length
+          ? formatCures(cures)
+          : "no known cure";
+        cureParts.push(single
+          ? formatted
+          : `${diseaseName(disease)}: ${formatted}`);
+      }
+      return `${who} — ${medNames} is in the water, but it doesn't treat ` +
+        `${diseaseNames}. Wait ${timeStr}, then use ` +
+        `${cureParts.join("; ")}.`;
+    }
+
+    // Partial coverage: some diseases covered, some not.
+    const uncovered = [...byDisease.keys()].filter((d) => !covered.has(d));
+    const coveredNames = [...covered].map((d) => diseaseName(d)).join(" and ");
+    const uncoveredNames = uncovered.map((d) => diseaseName(d)).join(" and ");
+    const needed: string[] = [];
+    for (const d of uncovered) {
+      const cures = curesFor(d);
+      if (cures.length) needed.push(formatCures(cures));
+    }
+    return `${who} — ${medNames} is working on ${coveredNames} ` +
+      `(${timeStr} left). ${uncoveredNames} needs ${needed.join(" or ")}; ` +
+      `wait for it to finish first.`;
+  }
+
+  // No medicine dissolving: the #537 intersection logic.
+  let common: string[] | null = null;
+  for (const d of byDisease.keys()) {
+    const cures = curesFor(d);
+    common = common === null ? cures
+      : common.filter((c) => cures.includes(c));
+  }
+  if (common && common.length > 0) {
+    const maxDoses = Math.max(...[...byDisease.keys()].map(dosesNeeded));
+    const redose = maxDoses > 1
+      ? ` One dose isn't enough: give the next when this one has dissolved.`
+      : "";
+    return `${who} — treat the tank with ${formatCures(common)}.${redose}`;
+  }
+
+  const cureParts: string[] = [];
+  for (const [disease] of byDisease) {
+    const cures = curesFor(disease);
+    const redose = dosesNeeded(disease) > 1
+      ? " (one dose isn't enough; give the next when it has dissolved)"
+      : "";
+    cureParts.push(cures.length
+      ? `${diseaseName(disease)}: ${formatCures(cures)}${redose}`
+      : `${diseaseName(disease)}: no known cure`);
+  }
+  return `${who} — ${cureParts.join("; ")}.`;
+}
 /** Percentage of the way from the ideal edge to the survivable edge:
  *  0 at the ideal edge, 100 at the survivable edge. The same formula
  *  #539's pctPastIdeal uses in core/aquarium/life.ts — when that PR
@@ -201,32 +381,54 @@ function pctPastIdeal(idealMax: number, liveMax: number, x: number): number {
 const WATER_HINT_PCT = 25;
 
 function advice(st: TankStats, water: number): string[] {
-  const out: string[] = [];
-  if (st.dead) {
-    out.push(`${st.dead > 1 ? `${st.dead} dead fish are` : "A dead fish is"} ` +
-             "fouling the water — remove it in Tank Overview.");
-  }
-  if (!st.fishCount) {
-    if (!st.dead)
-      out.push("No fish yet — choose Import Add-ons… in the Tank menu.");
-    return out;
-  }
-  // Chlorine is what a fresh water change poisons fish with: it goes
-  // ahead of the sick, or two hints could hide it while fish die.
   const w = st.water;
-  if (w && w.chlorine > 0.1)
-    out.push("There is chlorine in the water — add Chlorine Remover, " +
-             "or let it gas off over a few days.");
-  // Some medicines consume oxygen, so aeration precedes treatment advice.
-  if (w && w.oxygenPct < OXYGEN_WARN_PCT)
-    out.push("Oxygen is low: reduce crowding in Tank Overview and " +
-             "let the filter aerate the water.");
-  for (const f of st.sick.slice(0, 1)) {
-    const cures = curesFor(f.disease);
-    out.push(`${f.name} has ${diseaseName(f.disease)} — ` +
-      (cures.length ? `treat the tank with ${cures.join(" or ")}.`
-                    : "no medicine is known to cure it."));
-  }
+  const canFeed = water > QUALITY_SEEK;
+
+  // ---- Water problems, most urgent first ----
+  // Each entry carries an urgency rank (lower = more urgent) used only
+  // for the cross-kind comparison below.
+  const waterProblems: { urgency: number; hint: string }[] = [];
+
+  // Chlorine and low oxygen are the acute killers — they kill within
+  // hours, so they must never be hidden by a fish-level hint (#403's
+  // deliberate call). When both are true they share ONE sentence and
+  // therefore one slot.
+  // Chlorine from a normal water change (20-25% of 1.1 mg/L tap
+  // chlorine = 0.22-0.28 mg/L) gasses off within a day and measured
+  // kills no fish, so below 0.3 mg/L the hint stays silent. Above that
+  // it informs but never advises Chlorine Remover: at the label dose
+  // that remedy adds 1.25 mg/L ammonia and costs 2.5 mg/L oxygen per
+  // dose at 100 L — in the good-owner runs that killed twice-daily
+  // owners' fish, while the chlorine itself killed none.
+  const hasChlorine = !!w && w.chlorine > 0.3;
+  const hasLowOxygen = !!w && w.oxygenPct < OXYGEN_WARN_PCT;
+  if (hasChlorine && hasLowOxygen)
+    waterProblems.push({ urgency: 1, hint:
+      "Chlorine is in the water and oxygen is low — let the filter " +
+      "aerate the water; the chlorine gasses off within a day or two, " +
+      "nothing to do." });
+  else if (hasChlorine)
+    waterProblems.push({ urgency: 1, hint:
+      "Chlorine is in the water after a big change — it gasses off " +
+      "within a day or two, nothing to do." });
+  else if (hasLowOxygen)
+    waterProblems.push({ urgency: 1, hint:
+      "Oxygen is low: reduce crowding in Tank Overview and " +
+      "let the filter aerate the water." });
+
+  // A dead fish fouls the water: a water problem, after chlorine and
+  // oxygen.
+  if (st.dead)
+    waterProblems.push({ urgency: 2, hint:
+      `${st.dead > 1 ? `${st.dead} dead fish are` : "A dead fish is"} ` +
+      "fouling the water — remove it in Tank Overview." });
+
+  if (!canFeed)
+    waterProblems.push({ urgency: 3, hint:
+      "Water is foul — fish won't eat until it clears. " +
+      "Stop feeding and change some water, or let the filter " +
+      "catch up." });
+
   if (w) {
     // Ammonia and nitrate fire at a percentage of the way from the
     // species' ideal edge to its survivable edge — the same approach
@@ -235,38 +437,72 @@ function advice(st: TankStats, water: number): string[] {
     // >1 though the ideal maximum is 2 (inside the ideal band!),
     // nitrate at >20 though harm begins above 8.
     if (pctPastIdeal(w.ammoniaIdealMax, w.ammoniaLiveMax, w.ammonia) >= WATER_HINT_PCT)
-      out.push("Ammonia is building up — change some water. A filter " +
-               "breaks it down once it has some dirt in it.");
+      waterProblems.push({ urgency: 4, hint:
+        "Ammonia is building up — change some water. A filter " +
+        "breaks it down once it has some dirt in it." });
     if (pctPastIdeal(w.nitrateIdealMax, w.nitrateLiveMax, w.nitrate) >= WATER_HINT_PCT)
-      out.push("Nitrate is high — change some water.");
+      waterProblems.push({ urgency: 5, hint:
+        "Nitrate is high — change some water." });
     if (w.filterDirt > 80)
-      out.push("The filter is clogging — clean it, a little at a time.");
+      waterProblems.push({ urgency: 6, hint:
+        "The filter is clogging — clean it, a little at a time." });
   }
-  // The sim refuses food at waterQuality <= QUALITY_SEEK — one shared
-  // gate keeps the boundary from drifting between the three checks,
-  // so the advice can't say "feed" where the fish won't eat.
-  const canFeed = water > QUALITY_SEEK;
-  if (!canFeed) {
-    out.push("Water is foul — fish won't eat until it clears. " +
-             "Stop feeding and change some water, or let the filter " +
-             "catch up.");
-  }
-  // Foul water already says "stop feeding" — the portion-size hint
-  // would contradict it, so it only runs once water is recovering.
-  if (st.foodSettled > 0 && canFeed && water < 0.7) {
-    out.push("Uneaten food is rotting on the gravel — " +
-             "feed a little less at a time.");
-  }
+
+  // ---- Fish problems, most urgent first ----
+  const fishProblems: { urgency: number; hint: string }[] = [];
+
+  if (st.sick.length > 0)
+    fishProblems.push({ urgency: 2, hint: sickHint(st.sick, st.water) });
+
+  // Feeding hints keep their if/else-if relationship from main: a high
+  // average says "fish are hungry"; a single starving fish beneath a
+  // fine average says "X is starving". Both stay gated on canFeed —
+  // the sim refuses food in foul water. Both name the AMOUNT, never
+  // "until they stop begging": begging ends at hunger 0.75, which is
+  // one pellet for a small fish and measured to underfeed, while the
+  // stomach empties in 18 h and three or four pellets a day rot on the
+  // gravel and foul the water (16-63 % alive at 12-24 fish after 90
+  // days). Two pellets per fish a day is the measured sweet spot
+  // (92-100 % alive at 1-24 fish in the same runs).
   if (canFeed) {
-    if (st.avgHunger !== null && st.avgHunger >= HUNGER_FEED) {
-      out.push("Fish are hungry — press F, or click above the " +
-               "waterline to drop food.");
-    } else if (st.hungriest && st.hungriest.hunger >= HUNGER_STARVING) {
-      out.push(`${st.hungriest.name} is starving — feed soon.`);
-    }
+    if (st.avgHunger !== null && st.avgHunger >= HUNGER_FEED)
+      fishProblems.push({ urgency: 4, hint:
+        "Fish are hungry — press F (or click above the waterline) " +
+        "for about two pellets per fish a day; more only rots on the " +
+        "gravel." });
+    else if (st.hungriest && st.hungriest.hunger >= HUNGER_STARVING)
+      fishProblems.push({ urgency: 3, hint:
+        `${st.hungriest.name} is starving — feed now, about two ` +
+        "pellets per fish a day; uneaten pellets rot on the gravel." });
   }
-  if (!out.length) out.push("The tank is healthy — nothing needed.");
-  return out.slice(0, 2);
+
+  if (st.foodSettled > 0 && canFeed && water < 0.7)
+    fishProblems.push({ urgency: 5, hint:
+      "Uneaten food is rotting on the gravel — " +
+      "feed a little less at a time." });
+
+  // ---- Empty tank ----
+  if (!st.fishCount && !st.dead)
+    return ["No fish yet — choose Import Add-ons… in the Tank menu."];
+
+  // ---- Slot assignment: one place for fish, one for water ----
+  // Neither kind can hide the other. First place goes to the worst
+  // danger overall; second place to the worst problem of the other
+  // kind. When one kind has nothing to say, the other gets both.
+  if (waterProblems.length === 0 && fishProblems.length === 0)
+    return ["The tank is healthy — nothing needed."];
+  if (waterProblems.length === 0)
+    return fishProblems.slice(0, 2).map((p) => p.hint);
+  if (fishProblems.length === 0)
+    return waterProblems.slice(0, 2).map((p) => p.hint);
+
+  const worstWater = waterProblems[0]!;
+  const worstFish = fishProblems[0]!;
+  // Lower urgency wins; ties go to water — chemistry affects the
+  // whole tank at once, and chlorine/oxygen kill within hours.
+  if (worstWater.urgency <= worstFish.urgency)
+    return [worstWater.hint, worstFish.hint];
+  return [worstFish.hint, worstWater.hint];
 }
 
 /** A paste-ready one-glance summary — the window's rows, compressed

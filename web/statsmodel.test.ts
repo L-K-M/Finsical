@@ -6,6 +6,7 @@ import { curesFor, deriveStats, deriveWater, hungerLabel,
 import { DAY_TICKS, Sim } from "../core/sim.js";
 import { hourLabel } from "../core/light.js";
 import { HUNGER_SEEK, QUALITY_SEEK } from "../core/tuning.js";
+import { MEDICINES } from "../core/aquarium/disease.js";
 import type { StatsInput } from "./statsmodel.js";
 
 const base = {
@@ -105,6 +106,30 @@ describe("deriveStats", () => {
     expect(s.advice[0]).toMatch(/hungry/);
   });
 
+  it("feeding hints name the amount and the cap, never 'until they stop begging'", () => {
+    // One press of F drops a single pinch, and begging ends at hunger
+    // 0.75 — one pellet for a small fish — which measured to underfeed.
+    // Three or four pellets a day rot and foul the water (16-63 % alive
+    // at 12-24 fish after 90 days). So the hint
+    // must name the amount (about two pellets per fish) and the cap
+    // (more only rots), not the begging stop.
+    const s = deriveStats({
+      ...base,
+      fish: [{ hunger: 0.7, state: "seek" }, { hunger: 0.5, state: "drift" }],
+    });
+    expect(s.advice[0]).toMatch(/two pellets per fish/);
+    expect(s.advice[0]).toMatch(/rots on the gravel/);
+    expect(s.advice[0]).not.toMatch(/until they stop begging/);
+    const starving = deriveStats({
+      ...base,
+      fish: [{ species: "Betta", hunger: 0.95, state: "drift" },
+             { hunger: 0.1, state: "drift" }],
+    });
+    expect(starving.advice[0]).toMatch(/two pellets per fish/);
+    expect(starving.advice[0]).toMatch(/rot on the gravel/);
+    expect(starving.advice[0]).not.toMatch(/until it stops begging/);
+  });
+
   it("names a starving fish even when the average is fine", () => {
     const s = deriveStats({
       ...base,
@@ -125,24 +150,284 @@ describe("deriveStats", () => {
     expect(s.advice.join(" ")).not.toMatch(/healthy/);
   });
 
-  it("keeps chlorine and oxygen ahead of feeding advice, even when starving", () => {
+  it("combines chlorine and low oxygen into one sentence when both are true", () => {
     const s = deriveStats({ ...base, waterQuality: 0.4,
-      fish: [{ hunger: 0.9, state: "drift" }],
+      fish: [{ hunger: 0.6, state: "drift" }],
       aquarium: { oxygenSat: 0.2, chlorine: 0.5, filterDirt: 95 },
     });
     expect(s.advice).toHaveLength(2);
-    expect(s.advice[0]).toMatch(/chlorine/);
-    expect(s.advice[1]).toMatch(/Oxygen/);
+    // One combined water hint, not two separate ones.
+    expect(s.advice[0]).toMatch(/[Cc]hlorine/);
+    expect(s.advice[0]).toMatch(/oxygen/i);
+    expect(s.advice[1]).toMatch(/hungry/i);
   });
 
-  it("prioritizes chlorine and oxygen before treatment in a sick tank", () => {
+  it("#403: chlorine and oxygen are never hidden by a starving fish", () => {
+    // The acute water danger takes the first slot; the fish problem
+    // takes the second. Neither hides the other.
+    const s = deriveStats({ ...base, waterQuality: 0.4,
+      fish: [
+        { species: "Betta", hunger: 0.95, state: "drift" },
+        { species: "Guppy", hunger: 0.1, state: "drift" },
+        { species: "Tetra", hunger: 0.1, state: "drift" },
+      ],
+      aquarium: { oxygenSat: 0.2, chlorine: 0.5, filterDirt: 95 },
+    });
+    expect(s.advice).toHaveLength(2);
+    expect(s.advice[0]).toMatch(/[Cc]hlorine/);
+    expect(s.advice[0]).toMatch(/oxygen/i);
+    expect(s.advice[1]).toMatch(/Betta.*starving/);
+  });
+
+  it("#403: chlorine and oxygen are never hidden by a sick fish", () => {
     const s = deriveStats({ ...base, waterQuality: 0.2,
-      fish: [{ species: "Guppy", hunger: 0.9, sick: 0 }],
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }],
       aquarium: { oxygenSat: 0.2, chlorine: 0.5 },
     });
     expect(s.advice).toHaveLength(2);
-    expect(s.advice[0]).toMatch(/chlorine/);
-    expect(s.advice[1]).toMatch(/Oxygen/);
+    expect(s.advice[0]).toMatch(/[Cc]hlorine/);
+    expect(s.advice[0]).toMatch(/oxygen/i);
+    expect(s.advice[1]).toMatch(/Guppy.*White Spot/);
+  });
+
+  it("fish/water split: dead fish (water) and sick fish (fish) share the two slots", () => {
+    // No chlorine or oxygen: dead fish is the worst water problem,
+    // sick fish is the worst fish problem. Dead (urgency 2) ties with
+    // sick (urgency 2); water wins the tie.
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 },
+        { species: "Tetra", hunger: 0.3, dead: 12 },
+      ],
+    });
+    expect(s.advice).toHaveLength(2);
+    expect(s.advice[0]).toMatch(/dead/i);
+    expect(s.advice[1]).toMatch(/Guppy.*White Spot/);
+  });
+
+  it("fish/water split: chlorine (water) and sick fish (fish) share the slots", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }],
+      aquarium: { chlorine: 0.5 },
+    });
+    expect(s.advice).toHaveLength(2);
+    expect(s.advice[0]).toMatch(/[Cc]hlorine/);
+    expect(s.advice[1]).toMatch(/Guppy.*White Spot/);
+  });
+
+  it("fish/water split: when only fish have problems, fish gets both slots", () => {
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 },
+        { species: "Betta", hunger: 0.95, state: "drift" },
+        { species: "Tetra", hunger: 0.1, state: "drift" },
+      ],
+    });
+    // avgHunger = (0.3 + 0.95 + 0.1) / 3 = 0.45 < HUNGER_FEED, so the
+    // starving hint fires. Sick (urgency 2) beats starving (urgency 3).
+    expect(s.advice).toHaveLength(2);
+    expect(s.advice[0]).toMatch(/Guppy.*White Spot/);
+    expect(s.advice[1]).toMatch(/Betta.*starving/);
+  });
+
+  it("fish/water split: when only water has problems, water gets both slots", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, state: "drift" }],
+      aquarium: { chlorine: 0.5, ammonia: 3 },
+    });
+    expect(s.advice).toHaveLength(2);
+    expect(s.advice[0]).toMatch(/[Cc]hlorine/);
+    expect(s.advice[1]).toMatch(/[Aa]mmonia/);
+  });
+
+  it("combination of three problems: chlorine, sick, and starving", () => {
+    const s = deriveStats({ ...base, waterQuality: 0.4,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 },
+        { species: "Betta", hunger: 0.95, state: "drift" },
+        { species: "Tetra", hunger: 0.1, state: "drift" },
+        { species: "Molly", hunger: 0.1, state: "drift" },
+      ],
+      aquarium: { chlorine: 0.5 },
+    });
+    // avgHunger = (0.3+0.95+0.1+0.1)/4 = 0.36 < HUNGER_FEED → starving fires.
+    // Water: [chlorine(1)]. Fish: [sick(2), starving(3)].
+    // Slot 1 = chlorine (water, 1 <= 2), slot 2 = sick (worst fish).
+    expect(s.advice).toHaveLength(2);
+    expect(s.advice[0]).toMatch(/[Cc]hlorine/);
+    expect(s.advice[1]).toMatch(/Guppy.*White Spot/);
+    // Starving is third and hidden — but chlorine and sick are both visible.
+    expect(s.advice.join(" ")).not.toMatch(/starving/);
+  });
+
+  it("combination of four problems: chlorine, oxygen, dead, sick", () => {
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 },
+        { species: "Tetra", hunger: 0.3, dead: 12 },
+      ],
+      aquarium: { chlorine: 0.5, oxygenSat: 0.2 },
+    });
+    // Water: [chlorine+oxygen(1), dead(2)]. Fish: [sick(2)].
+    // Slot 1 = chlorine+oxygen (water, 1), slot 2 = sick (fish, 2).
+    // Dead fish (water[1]) is hidden — chlorine+oxygen is more urgent.
+    expect(s.advice).toHaveLength(2);
+    expect(s.advice[0]).toMatch(/[Cc]hlorine/);
+    expect(s.advice[0]).toMatch(/oxygen/i);
+    expect(s.advice[1]).toMatch(/Guppy.*White Spot/);
+  });
+
+  it("F9: all sick fish are named, not just the first", () => {
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 },
+        { species: "Tetra", hunger: 0.3, sick: 0 },
+        { species: "Molly", hunger: 0.3, sick: 0 },
+      ],
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Guppy/);
+    expect(hint).toMatch(/Tetra/);
+    expect(hint).toMatch(/Molly/);
+    expect(hint).toMatch(/White Spot/);
+  });
+
+  it("F9: sick fish with different diseases are all named", () => {
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 },
+        { species: "Tetra", hunger: 0.3, sick: 1 },
+      ],
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Guppy/);
+    expect(hint).toMatch(/White Spot/);
+    expect(hint).toMatch(/Tetra/);
+    expect(hint).toMatch(/Tailrot/);
+  });
+
+  it("F9: two sick fish with the same disease share one hint", () => {
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 },
+        { species: "Tetra", hunger: 0.3, sick: 0 },
+      ],
+    });
+    const sickHints = s.advice.filter((a) => /White Spot/.test(a));
+    expect(sickHints).toHaveLength(1);
+    expect(sickHints[0]).toMatch(/Guppy/);
+    expect(sickHints[0]).toMatch(/Tetra/);
+  });
+
+  it("cures: one medicine treats all diseases present — name only the safe one", () => {
+    // White Spot (0) and Tailrot (1): Green Remedy and Methylene Blue
+    // both cure both, but Methylene Blue at the label dose costs
+    // 13.5 mg/L of oxygen at 100 L — naming it makes
+    // an obedient owner lose fish to the remedy. Only the cheap cure
+    // may be named.
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 },
+        { species: "Tetra", hunger: 0.3, sick: 1 },
+      ],
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Green Remedy/);
+    expect(hint).not.toMatch(/Methylene Blue/);
+    // Must NOT name Rust Remedy — it cures neither disease.
+    expect(hint).not.toMatch(/Rust Remedy/);
+  });
+
+  it("cures: diseases needing different medicines name cures per disease", () => {
+    // White Spot (0): Green Remedy or Methylene Blue.
+    // Red Rust (5): only Rust Remedy. No single medicine cures both.
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 },
+        { species: "Molly", hunger: 0.3, sick: 5 },
+      ],
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/White Spot/);
+    expect(hint).toMatch(/Red Rust/);
+    expect(hint).toMatch(/Rust Remedy/);
+    // The hint must not imply Green Remedy treats Red Rust.
+    expect(hint).toMatch(/White Spot: Green Remedy/);
+    expect(hint).toMatch(/Red Rust: Rust Remedy/);
+  });
+
+  it("cures: every pair of the seven curable diseases", () => {
+    // Diseases 0-6 all have at least one cure. For each pair, either
+    // one medicine cures both (name it) or the hint names cures per
+    // disease. The hint must never join incompatible cures with "or".
+    for (let d1 = 0; d1 < 7; d1++) {
+      for (let d2 = d1 + 1; d2 < 7; d2++) {
+        const s = deriveStats({ ...base,
+          fish: [
+            { species: "FishA", hunger: 0.3, sick: d1 },
+            { species: "FishB", hunger: 0.3, sick: d2 },
+          ],
+        });
+        const hint = s.advice.join(" ");
+        // Only cheap (low oxygen cost) cures may be named — a costly
+        // cure next to a cheap one kills obedient owners.
+        const cheap = (names: string[]) => names.filter((n) =>
+          (MEDICINES.find((m) => m.name === n)?.perMl.o2 ?? 0) > -1);
+        const cures1 = cheap(curesFor(d1));
+        const cures2 = cheap(curesFor(d2));
+        const common = cures1.filter((c) => cures2.includes(c));
+        if (common.length > 0) {
+          // One medicine treats both: it must be named.
+          for (const c of common)
+            expect(hint, `pair ${d1},${d2} should name ${c}`).toMatch(
+              new RegExp(c));
+          // And no costly cure may be named alongside.
+          for (const c of curesFor(d1).filter((c) => !common.includes(c)))
+            expect(hint, `pair ${d1},${d2} must not name ${c}`).not.toMatch(
+              new RegExp(c));
+        } else {
+          // No common cure: each disease's cures must be named
+          // separately, not joined with "or".
+          for (const c of cures1)
+            expect(hint, `pair ${d1},${d2} should name ${c} for d${d1}`)
+              .toMatch(new RegExp(c));
+          for (const c of cures2)
+            expect(hint, `pair ${d1},${d2} should name ${c} for d${d2}`)
+              .toMatch(new RegExp(c));
+        }
+      }
+    }
+  });
+
+  it("cures: ARDS has no known cure and says so", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 7 }],
+    });
+    expect(s.advice.join(" ")).toMatch(/no known cure/i);
+  });
+
+  it("name cap: more than three sick fish with the same disease shows 'and N more'", () => {
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Alpha", hunger: 0.3, sick: 0 },
+        { species: "Beta", hunger: 0.3, sick: 0 },
+        { species: "Gamma", hunger: 0.3, sick: 0 },
+        { species: "Delta", hunger: 0.3, sick: 0 },
+        { species: "Epsilon", hunger: 0.3, sick: 0 },
+      ],
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Alpha/);
+    expect(hint).toMatch(/Beta/);
+    expect(hint).toMatch(/Gamma/);
+    expect(hint).toMatch(/and 2 more/);
+    // Delta and Epsilon are NOT named individually.
+    expect(hint).not.toMatch(/Delta/);
+    expect(hint).not.toMatch(/Epsilon/);
+    // No Oxford comma, no "— and": "Alpha, Beta, Gamma and 2 more".
+    expect(hint).toMatch(/Alpha, Beta, Gamma and 2 more/);
+    expect(hint).not.toMatch(/, and/);
+    expect(hint).not.toMatch(/— and/);
   });
 
   it("does not report low oxygen at half saturation or without fish", () => {
@@ -185,6 +470,235 @@ describe("deriveStats", () => {
                             { ...timer, on: 9, off: 9 }])
       expect(deriveStats({ ...base, light: 0.3, lighting }).lightLabel)
         .toBe("Night");
+  });
+
+  // ---- Dissolving-medicine hint (third stretch) ----
+
+  it("dissolving curing medicine: says it is working, gives time, says wait", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }],
+      aquarium: { doses: [{ id: 1100, ml: 150 }] }, // Green Remedy, cures disease 0
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Green Remedy/);
+    expect(hint).toMatch(/working|in the water/i);
+    expect(hint).toMatch(/wait/i);
+    expect(hint).toMatch(/hour|min/i);
+    // Must NOT say "treat the tank with" — that would invite a second dose.
+    expect(hint).not.toMatch(/treat the tank with/i);
+  });
+
+  it("dissolving wrong medicine: names the right one, says wait for the wrong one to finish", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }], // White Spot
+      aquarium: { doses: [{ id: 2500, ml: 120 }] }, // Rust Remedy, cures 5,6 only
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Rust Remedy/);
+    expect(hint).toMatch(/doesn.t treat|does not treat|won.t treat/i);
+    expect(hint).toMatch(/Green Remedy|Methylene Blue/);
+    expect(hint).toMatch(/wait/i);
+    expect(hint).not.toMatch(/treat the tank with Rust Remedy/i);
+  });
+
+  it("water treatment dissolving does not change the sick hint", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }],
+      aquarium: { doses: [{ id: 1000, ml: 50 }] }, // Chlorine Remover, kind 2
+    });
+    const hint = s.advice.join(" ");
+    // Still says to treat — water treatments don't act on fish.
+    expect(hint).toMatch(/treat/i);
+  });
+
+  it("dissolution time: 300ml at 1.2ml/min is about 4 hours", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }],
+      aquarium: { doses: [{ id: 1100, ml: 300 }] },
+    });
+    const hint = s.advice.join(" ");
+    // 300 / 1.2 = 250 min = 4.2h → "about 4 hours"
+    expect(hint).toMatch(/4\s*hour|250\s*min|4h/i);
+  });
+
+  it("dissolving medicine covering all diseases: says it covers them all", () => {
+    const s = deriveStats({ ...base,
+      fish: [
+        { species: "Guppy", hunger: 0.3, sick: 0 }, // White Spot
+        { species: "Tetra", hunger: 0.3, sick: 1 }, // Tailrot
+      ],
+      aquarium: { doses: [{ id: 1100, ml: 200 }] }, // Green Remedy cures 0-4
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Green Remedy/);
+    expect(hint).toMatch(/working|in the water/i);
+    expect(hint).toMatch(/wait/i);
+    expect(hint).not.toMatch(/treat the tank with/i);
+  });
+
+  it("no medicine dissolving: keeps the treat-with hint", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }],
+      aquarium: { doses: [] },
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/treat/i);
+    expect(hint).toMatch(/Green Remedy|Methylene Blue/);
+  });
+
+  // ---- Oxygen-safety wording (fourth stretch) ----
+
+  it("never names Methylene Blue when Green Remedy covers the disease", () => {
+    // Methylene Blue at the label dose costs 13.5 mg/L of oxygen at
+    // 100 L and has suffocated fish in the good-owner runs; naming it
+    // next to Green Remedy made obedient owners dose it. Only the
+    // cheap cure may appear.
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }], // White Spot
+      aquarium: { doses: [] },
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Green Remedy/);
+    expect(hint).not.toMatch(/Methylene Blue/);
+  });
+
+  it("chlorine from a normal water change stays silent; a big change says 'nothing to do', never a dose", () => {
+    // A 20-25% change of 1.1 mg/L tap chlorine leaves 0.22-0.28 mg/L,
+    // which gasses off within a day and measured kills no fish in any
+    // 90-day run, even at 50-90% changes — the hint must stay silent
+    // there. Chlorine Remover at the label dose adds 1.25 mg/L ammonia
+    // and costs 2.5 mg/L oxygen per dose at 100 L, so the hint must
+    // never advise it; that dose killed the twice-daily owners' fish.
+    const mild = deriveStats({ ...base,
+      fish: [{ hunger: 0.2, state: "drift" }],
+      aquarium: { chlorine: 0.25 },
+    });
+    expect(mild.advice.join(" ")).not.toMatch(/[Cc]hlorine/);
+    const strong = deriveStats({ ...base,
+      fish: [{ hunger: 0.2, state: "drift" }],
+      aquarium: { chlorine: 0.5 },
+    });
+    expect(strong.advice[0]).toMatch(/[Cc]hlorine/);
+    expect(strong.advice[0]).toMatch(/gasses off/);
+    expect(strong.advice[0]).toMatch(/nothing to do/);
+    expect(strong.advice.join(" ")).not.toMatch(/Chlorine Remover/);
+    // Combined with low oxygen: the oxygen advice stays, still no dose.
+    const both = deriveStats({ ...base, waterQuality: 0.4,
+      fish: [{ hunger: 0.6, state: "drift" }],
+      aquarium: { oxygenSat: 0.2, chlorine: 0.5 },
+    });
+    expect(both.advice[0]).toMatch(/oxygen/i);
+    expect(both.advice[0]).toMatch(/gasses off/);
+    expect(both.advice.join(" ")).not.toMatch(/Chlorine Remover/);
+  });
+
+  it("every medicine a hint names exists in the medicine cabinet", () => {
+    // Fails if a hint names a remedy the program does not have.
+    const names = MEDICINES.map((m) => m.name);
+    const named = /([A-Z][a-z]+(?: [A-Z][a-z]+)*) (Remedy|Blue|Remover|Conditioner|Minus|Up|Down)\b/g;
+    const states: StatsInput[] = [];
+    for (let d = 0; d <= 7; d++)
+      for (const dose of [null, ...MEDICINES.map((m) => m.id)])
+        states.push({ ...base,
+          fish: [{ species: "Guppy", hunger: 0.3, sick: d },
+                 { species: "Tetra", hunger: 0.3, sick: (d + 3) % 8 }],
+          aquarium: { doses: dose === null ? [] : [{ id: dose, ml: 120 }],
+                      chlorine: 0.5, oxygenSat: 0.2, ammonia: 2 } });
+    for (const st of states) {
+      const hint = deriveStats(st).advice.join(" ");
+      for (const m of hint.matchAll(named))
+        expect(names, `hint names unknown medicine "${m[0]}"`)
+          .toContain(`${m[1]} ${m[2]}`);
+    }
+  });
+
+  it("wrong-medicine case: 'Wait about X hours, then use Green Remedy'", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }], // White Spot
+      aquarium: { doses: [{ id: 2500, ml: 120 }] }, // Rust Remedy
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Rust Remedy/);
+    expect(hint).toMatch(/doesn't treat/i);
+    expect(hint).toMatch(/Wait.*then use/i);
+    expect(hint).toMatch(/Green Remedy/);
+  });
+
+  it("Rust Remedy alone (Red Rust) carries no oxygen warning", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 5 }], // Red Rust
+      aquarium: { doses: [] },
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Rust Remedy/);
+    expect(hint).not.toMatch(/uses up oxygen/i);
+  });
+
+  // ---- Re-dosing advice and computed O2 cost (sixth stretch) ----
+
+  it("White Spot needs a second dose: the hint says so", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }], // White Spot
+      aquarium: { doses: [] },
+    });
+    const hint = s.advice.join(" ");
+    // Measured over 20 seeds: White Spot needs 2 doses of
+    // Green Remedy, 2-3 of Methylene Blue. One dose is not enough.
+    expect(hint).toMatch(/one dose isn't enough|second dose|next dose|again|another dose/i);
+  });
+
+  it("Red Rust needs a second dose: the hint says so", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 5 }], // Red Rust
+      aquarium: { doses: [] },
+    });
+    const hint = s.advice.join(" ");
+    // Measured: Red Rust needs 2-3 doses of Rust Remedy.
+    expect(hint).toMatch(/one dose isn't enough|second dose|next dose|again|another dose/i);
+  });
+
+  it("Bellworm is cured in one dose: no re-dosing advice", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 2 }], // Bellworm
+      aquarium: { doses: [] },
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).not.toMatch(/one dose isn't enough|second dose|next dose|another dose/i);
+  });
+
+  it("when a dose is dissolving, says to give the next when it has dissolved", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }], // White Spot
+      aquarium: { doses: [{ id: 1100, ml: 150 }] }, // Green Remedy dissolving
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/wait/i);
+    // For a multi-dose disease, the hint should say to re-dose after.
+    expect(hint).toMatch(/next|again|another|second/i);
+  });
+
+  it("O2 cost is computed from medicine perMl data, not a hand-written list", () => {
+    // Green Remedy perMl.o2 = -0.05, Methylene Blue = -4.5, Rust Remedy = none.
+    // curesFor must order by the perMl data itself, not a literal list:
+    const byCost = [...MEDICINES]
+      .filter((m) => m.kind === 1 && (m.cures >> 0 & 1))
+      .sort((a, b) => Math.abs(a.perMl.o2 ?? 0) - Math.abs(b.perMl.o2 ?? 0))
+      .map((m) => m.name);
+    expect(curesFor(0)).toEqual(byCost);
+    expect(curesFor(0)[0]).toBe("Green Remedy"); // 0.05 < 4.5, from data
+    // The care hint never recommends the costly one, not even with a
+    // warning: Methylene Blue at the label dose costs 13.5 mg/L of O2 at
+    // 100 L and cures nothing Green Remedy doesn't, so
+    // naming it next to a cheap cure makes an obedient owner lose fish.
+    // (Changed from #601's version, which expected Methylene Blue to be
+    // named with an oxygen warning — that contradicts the decision.)
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }], // White Spot
+      aquarium: { doses: [] },
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/Green Remedy/);
+    expect(hint).not.toMatch(/Methylene Blue/);
   });
 });
 
@@ -302,7 +816,8 @@ describe("care from the life model", () => {
     const w = deriveWater({ ...water, pH: NaN, doses: [{ id: 1100, ml: 30.4 },
                                                        { id: 1 }] })!;
     expect(w.pH).toBe(7);
-    expect(w.doses).toEqual([{ name: "Green Remedy", ml: 30 }]);
+    expect(w.doses).toEqual([{ name: "Green Remedy", ml: 30, kind: 1,
+      cures: 0b11111, minutesLeft: 25 }]);
     expect(deriveWater(undefined)).toBeNull();
   });
 
