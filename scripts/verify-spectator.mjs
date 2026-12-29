@@ -27,6 +27,9 @@ const probe = `
 window.__probe = {
   tankOwner, setNames, applySoundConfig, applyLighting, applyEffects,
   toggleAutoFeed, setPaused, showAlert, dropAllowed,
+  saveTank, claim, sim, renameFish,
+  rename0: (name) => { const f = sim.fish[0]; if (f) renameFish(f, name); },
+  fishNames: () => sim.fish.map((f) => f.name ?? ""),
   configKeys: [LIGHTING_KEY, CRT_KEY, CRT_CFG_KEY, SOUND_KEY, EFFECTS_KEY,
     NAMES_KEY, AUTOFEED_KEY, CHANGE_KEY, MACHINE_KEY, SCOLD_KEY, HINTS_KEY,
     BOOT_KEY],
@@ -321,6 +324,46 @@ try {
         assert.equal(await evalJs(dragWithFile, spectator.sessionId),
                      false);
       });
+
+    // The handover: freeze the owner (no heartbeat, like a suspended
+    // tab), let the lease lapse, let the spectator take over and
+    // rename a fish, then wake the owner. Its reload must not save its
+    // older tank over the new owner's — on unfixed builds it does.
+    await test("a woken tab that lost the lease keeps the new owner's save",
+      async () => {
+        await evalJs("__probe.saveTank()", owner.sessionId);
+        assert.ok(await evalJs("__probe.fishNames().length >= 1",
+                               owner.sessionId),
+                  "the owner's tank has no fish to rename");
+        const storedName0 = () => evalJs(
+          `(() => { const s = JSON.parse(localStorage.getItem('finsical:tank'));
+                    return s && s.fish[0] ? s.fish[0].name : undefined; })()`,
+          spectator.sessionId);
+        // Freeze the owner: script execution stops, the heartbeat with it.
+        await call("Emulation.setScriptExecutionDisabled", { value: true },
+                   owner.sessionId);
+        // The lease lapses under the frozen tab...
+        await evalJs(`localStorage.setItem('finsical:tank-owner',
+          JSON.stringify({ id: 'ghost', at: Date.now() - 60_000 }))`,
+          spectator.sessionId);
+        // ...so the spectator's poll reloads it and claims the tank.
+        await waitFor("!!window.__probe && __probe.tankOwner === true",
+                      spectator.sessionId);
+        // The new owner renames the first fish; renameFish saves.
+        await evalJs("__probe.rename0('Robert')", spectator.sessionId);
+        assert.equal(await storedName0(), "Robert",
+                     "the new owner's save did not land");
+        // Wake the frozen tab: its heartbeat finds a rival's lease.
+        await call("Emulation.setScriptExecutionDisabled", { value: false },
+                   owner.sessionId);
+        // It reloads (as a spectator now); wait for the reloaded page.
+        await waitFor("!!window.__probe && __probe.tankOwner === false",
+                      owner.sessionId);
+        await sleep(500); // let any racing save land before reading
+        assert.equal(await storedName0(), "Robert",
+                     "the woken tab saved its older tank over the new " +
+                     "owner's");
+      });
   } finally {
     await call("Target.closeTarget", { targetId: spectator.targetId })
       .catch(() => {});
@@ -328,7 +371,7 @@ try {
 
   assert.deepEqual(errors, [], "page errors");
   assert.deepEqual(failures, [], failures.join("\n"));
-  assert.equal(passed.length, 7, "Missing checks");
+  assert.equal(passed.length, 8, "Missing checks");
   console.log(`${passed.length} live spectator scenarios passed`);
 } finally {
   await chrome?.close();

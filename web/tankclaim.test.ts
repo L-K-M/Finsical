@@ -15,7 +15,7 @@ function fakeStore(): { store: LeaseStore;
   };
 }
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe("tank lease", () => {
   it("denies a second tab while the owner's lease is fresh", () => {
@@ -167,5 +167,38 @@ describe("tank lease", () => {
     setRaw(JSON.stringify({ id: "b", at: Date.now() }));
     vi.advanceTimersByTime(LEASE_BEAT_MS);
     expect(lost).toBe(1);
+  });
+
+  it("owned is live: false from the moment the lease is lost, before onLost", () => {
+    // A tab that lost the lease must not save during its own reload —
+    // saveTank asks claim.owned, so it has to read false already inside
+    // onLost, and without a heartbeat having run first.
+    vi.useFakeTimers();
+    const { store, setRaw } = fakeStore();
+    let ownedAtLost: boolean | null = null;
+    const c = claimTank(() => { ownedAtLost = c.owned; }, store);
+    expect(c.owned).toBe(true);
+    setRaw(JSON.stringify({ id: "b", at: Date.now() })); // rival took over
+    expect(c.owned).toBe(false); // live read, no beat needed
+    vi.advanceTimersByTime(LEASE_BEAT_MS);
+    expect(ownedAtLost).toBe(false); // false already when onLost ran
+    expect(c.owned).toBe(false);
+  });
+
+  it("owned stays true through our own pagehide release", () => {
+    // pagehide releases the lease; the saveTank listener registered
+    // after claimTank's must still see owned=true on the way out.
+    const { store, setRaw } = fakeStore();
+    let pagehide: (() => void) | null = null;
+    const win = { addEventListener: (t: string, fn: () => void) => {
+      if (t === "pagehide") pagehide = fn;
+    } };
+    vi.stubGlobal("window", win);
+    const c = claimTank(() => {}, store);
+    expect(c.owned).toBe(true);
+    pagehide!();
+    expect(readLease(store.get())).toBeNull(); // released
+    expect(c.owned).toBe(true); // our own release is not a loss
+    vi.unstubAllGlobals();
   });
 });
