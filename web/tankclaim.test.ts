@@ -92,29 +92,59 @@ describe("tank lease", () => {
 
   it("claimTank retakes a stale rival's lease", () => {
     vi.useFakeTimers();
-    const { store, setRaw } = fakeStore();
-    setRaw(JSON.stringify({ id: "b", at: Date.now() - 86_400_000 }));
-    const c = claimTank(() => {}, store);
+    vi.setSystemTime(100_000);
+    const stale = JSON.stringify(
+      { id: "b", at: Date.now() - LEASE_TTL_MS - 1 });
+    const writes: string[] = [];
+    let reads = 0;
+    // The first two reads are the initial claim and its read-back. Both
+    // still see the stale rival, forcing claimTank's retake path. The
+    // final read confirms the retake's own write.
+    const store: LeaseStore = {
+      get: () => {
+        reads++;
+        return reads <= 2 ? stale : writes.at(-1) ?? null;
+      },
+      set: (v) => { writes.push(v); },
+      clear: () => { writes.length = 0; },
+    };
+    let lost = 0;
+    const c = claimTank(() => { lost++; }, store);
     expect(c.owned).toBe(true);
-    expect(readLease(store.get())?.id).not.toBe("b");
+    expect(writes).toHaveLength(2);
+    expect(readLease(writes[0]!)).not.toBeNull();
+    expect(readLease(writes[1]!)?.id)
+      .toBe(readLease(writes[0]!)?.id);
+    expect(readLease(writes[1]!)?.at).toBe(Date.now());
+    vi.advanceTimersByTime(LEASE_BEAT_MS);
+    expect(lost).toBe(0);
+    expect(writes).toHaveLength(3);
+    expect(readLease(writes[2]!)?.at).toBe(Date.now());
   });
 
   it("claimTank spectates when a rival overwrites the retake", () => {
     vi.useFakeTimers();
-    const { store, setRaw } = fakeStore();
-    setRaw(JSON.stringify({ id: "b", at: Date.now() - 86_400_000 }));
-    // The retake's own set() races a live rival's write — the read-back
-    // must see it and yield rather than report ownership anyway.
-    const racing: LeaseStore = {
-      get: store.get,
-      set: (v) => { store.set(v);
-                    setRaw(JSON.stringify({ id: "c",
-                                            at: Date.now() })); },
-      clear: store.clear,
+    vi.setSystemTime(100_000);
+    const stale = JSON.stringify(
+      { id: "b", at: Date.now() - LEASE_TTL_MS - 1 });
+    const fresh = JSON.stringify({ id: "c", at: Date.now() });
+    const writes: string[] = [];
+    let reads = 0;
+    // As above, but the retake's verification read sees a live rival.
+    // That is the branch which must yield instead of reporting ownership.
+    const store: LeaseStore = {
+      get: () => {
+        reads++;
+        return reads <= 2 ? stale : fresh;
+      },
+      set: (v) => { writes.push(v); },
+      clear: () => {},
     };
-    const c = claimTank(() => {}, racing);
+    const c = claimTank(() => {}, store);
     expect(c.owned).toBe(false);
-    expect(readLease(store.get())?.id).toBe("c");
+    expect(writes).toHaveLength(2);
+    expect(readLease(fresh)?.id).toBe("c");
+    expect(c.ownerGone()).toBe(false);
   });
 
   it("onLost fires when the lease is stolen mid-session", () => {
