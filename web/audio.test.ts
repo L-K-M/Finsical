@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FEEDBACK_MAX_S, gainForVolume, loadSoundConfig, panFor,
-         SLEEP_AFTER_MS, SOUND_DEFAULTS, sanitizeSoundConfig,
-         TankAudio } from "./audio.js";
+import { bufferBytes, FEEDBACK_MAX_S, gainForVolume, loadSoundConfig,
+         panFor, planSoundEvict, SLEEP_AFTER_MS, SOUND_CACHE_BYTES,
+         SOUND_DEFAULTS, sanitizeSoundConfig, TankAudio }
+  from "./audio.js";
 import type { AzpackManifest } from "../core/data/azpack.js";
 
 // A minimal stand-in for WebAudio: records connections, gain values,
@@ -1882,5 +1883,90 @@ describe("TankAudio device recovery", () => {
     await flush();
     expect(ac.state).toBe("suspended");
     expect(ac.loops()).toBe(1); // started before the drop, not restarted
+describe("sound cache budget (L-05 / P-04)", () => {
+  // A FakeBuffer's duration is its wav byte count at 8 kHz mono, so
+  // decoded PCM costs 8000 * 4 = 32000 bytes per wav byte.
+  const PCM_PER_WAV_BYTE = 8000 * 4;
+  const big = Math.ceil(SOUND_CACHE_BYTES / PCM_PER_WAV_BYTE / 2) + 1;
+
+  it("prices a decoded buffer in bytes: frames x channels x 4", () => {
+    expect(bufferBytes({ duration: 2, sampleRate: 8000,
+                         numberOfChannels: 1 })).toBe(64000);
+    expect(bufferBytes({ duration: 2, sampleRate: 44100,
+                         numberOfChannels: 2 })).toBe(705600);
+  });
+
+  it("planSoundEvict drops the oldest unprotected entries until the budget holds", () => {
+    const entries = [
+      { bank: "imported", name: "a", bytes: 10, protected: false },
+      { bank: "imported", name: "b", bytes: 10, protected: false },
+      { bank: "buffers", name: "c", bytes: 10, protected: false },
+      { bank: "buffers", name: "d", bytes: 10, protected: false },
+    ] as const;
+    // 40 bytes total, budget 25: a and b go (oldest first), c and d stay.
+    expect(planSoundEvict(entries, 25).map((e) => e.name))
+      .toEqual(["a", "b"]);
+    // Budget already met: nothing drops.
+    expect(planSoundEvict(entries, 40)).toEqual([]);
+  });
+
+  it("planSoundEvict never drops a protected entry, even over budget", () => {
+    const entries = [
+      { bank: "buffers", name: "loop", bytes: 100, protected: true },
+      { bank: "imported", name: "x", bytes: 10, protected: false },
+    ] as const;
+    expect(planSoundEvict(entries, 50).map((e) => e.name)).toEqual(["x"]);
+    // Even a protected entry alone over budget stays: a playing sound
+    // must never be pulled from under its source.
+    expect(planSoundEvict([entries[0]!], 10)).toEqual([]);
+  });
+
+  it("evicts the oldest unused sounds once the banks pass the budget", async () => {
+    const audio = new TankAudio();
+    // Each of these decodes to > budget/2, so two together exceed it.
+    await audio.addWavs(["s0", "s1", "s2"].map((name) => ({
+      name, wav: wav(big),
+    })));
+    const ac = FakeContext.last!;
+    const before = ac.sources.length;
+    audio.playImported("s0"); // oldest — evicted
+    expect(ac.sources.length).toBe(before);
+    audio.playImported("s2"); // newest — kept
+    expect(ac.sources.length).toBe(before + 1);
+  });
+
+  it("a sound that is playing (the ambient loop) is never evicted", async () => {
+    const audio = new TankAudio();
+    await audio.addWavs([{ name: LOOP, wav: wav(big) }]);
+    audio.startAmbient();
+    const ac = FakeContext.last!;
+    expect(ac.loops()).toBe(1);
+    // Push the banks past the budget with newer imports.
+    await audio.addWavs(["n0", "n1"].map((name) => ({ name, wav: wav(big) })));
+    // The loop's buffer survived: it still answers by name, and the
+    // loop itself was never stopped.
+    const before = ac.sources.length;
+    audio.playImported(LOOP);
+    expect(ac.sources.length).toBe(before + 1);
+    expect(ac.loops()).toBe(1);
+    // The newer unprotected imports were the ones evicted.
+    audio.playImported("n0");
+    expect(ac.sources.length).toBe(before + 1);
+  });
+
+  it("using a sound (feed) marks it recent, so it survives eviction", async () => {
+    const audio = new TankAudio();
+    // Under budget together: nothing evicts yet.
+    await audio.addWavs([{ name: "drop", wav: wav(1) },
+                          { name: "n0", wav: wav(big) }]);
+    audio.feed(); // touches "drop": now newest in the bank
+    const ac = FakeContext.last!;
+    const played = ac.sources.length;
+    expect(played).toBe(1);
+    // One more big import pushes past the budget: without the touch,
+    // "drop" would be the oldest and evict first; with it, "n0" goes.
+    await audio.addWavs([{ name: "n1", wav: wav(big) }]);
+    audio.feed();
+    expect(ac.sources.length).toBe(played + 1); // "drop" still there
   });
 });
