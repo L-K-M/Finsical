@@ -391,6 +391,31 @@ body.crt canvas#tank { opacity: 0; }
 #pfdefaults { position: absolute; right: 0; bottom: 0; }
 #pfdefaults[hidden] { display: none; }
 
+/* Narrow and short windows: the control panel was designed at 565x518,
+   but it also opens as a panel on phones and in small browser windows.
+   Below ~560px wide the three-slider rows no longer fit (3 x 125px +
+   2 x 20px gaps = 415px, and the 80px pane strip plus padding leave
+   less than that), so rows wrap instead of clipping the third column.
+   Below ~480px tall the six pane buttons (6 x 58px pitch) exceed the
+   strip, so it scrolls. These rules only change layout when the window
+   is too small for the designed metrics; at 565x518 and above nothing
+   moves. */
+@media (max-width: 560px), (max-height: 480px) {
+  /* Slider rows wrap instead of clipping the third column. */
+  .pfrow { flex-wrap: wrap; row-gap: 6px; }
+  /* The pane strip scrolls when six buttons exceed its height. */
+  #pfstrip { overflow-y: auto; }
+  /* Panes scroll when their content exceeds the area above the
+     caption, so no control is unreachable. */
+  .pfpane { overflow-y: auto; }
+  /* Lighting pop-ups stack instead of running off the right edge. */
+  .pflrow { flex-wrap: wrap; row-gap: 6px; }
+  /* The machine list narrows so the preview well keeps a usable
+     width beside it. */
+  #pfmachines { width: 140px; }
+  #pfpreview { left: 154px; }
+}
+
 /* ---- Tank Stats window (web/stats.ts) ----------------------------------
    A tab control filling the window above Copy Summary, its panels laid
    out like a Get Info window. The panels clip rather than scroll. */
