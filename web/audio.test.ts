@@ -538,6 +538,31 @@ describe("TankAudio behind a locked context", () => {
     await flush();
     expect(ac.loops()).toBe(1); // no stacking, no burst
   });
+
+  it("keeps a deferred tap's stereo pan when the lock lifts", async () => {
+    // The first knock after a browser unlock answers the gesture that
+    // is still held: it waits out the lock and replays — with its pan.
+    const { audio, ac } = await tank({ center: 1 });
+    ac.state = "suspended";
+    stubActivation(true);
+    audio.tap(10, 100, 320, 200); // hard against the left glass
+    await flush();
+    const src = ac.sources[0]!;
+    expect(src.out[0]).toBeInstanceOf(FakePanner);
+    expect((src.out[0] as FakePanner).pan.value).toBeCloseTo(-0.75);
+  });
+
+  it("keeps a deferred bubble's pitch jitter when the lock lifts", async () => {
+    const { audio, ac } = await tank({ bubble: 1 });
+    ac.state = "suspended";
+    stubActivation(true);
+    vi.spyOn(Math, "random").mockReturnValue(0.25); // rate 0.94 + 0.03
+    audio.bubble(0.5);
+    await flush();
+    const src = ac.sources[0]!;
+    expect(src.playbackRate.value).toBeCloseTo(0.97);
+    expect(src.out[0]).toBeInstanceOf(FakePanner);
+  });
 });
 
 describe("TankAudio ambient restarts", () => {

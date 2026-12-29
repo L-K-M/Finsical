@@ -665,6 +665,7 @@ addGroups(PICTURE_GROUPS, document.getElementById("pfpicture")!);
 const endDrags = () => {
   dragging.clear();
   volDragging = false;
+  resyncVolume();
   // Lighting pop-ups have no drag to end.
   if (!described || !("key" in described || "input" in described)) return;
   // WebKit doesn't focus a range input on click, so a release over the
@@ -933,11 +934,30 @@ function syncSound(): void {
   if (described) describe(described);
 }
 
+/** Re-sync the volume thumb from the tank when its drag latch clears.
+ * While the latch holds, state echoes skip the volume, so a post that
+ * never landed — the window was hidden before its animation frame
+ * ran — would leave the thumb showing a value the tank never took
+ * until some later push happened to arrive. Dropping the volume's echo
+ * latch and asking for fresh state lets the tank's answer correct the
+ * thumb in one round-trip. Trade-off: an older push still in flight
+ * can flicker the thumb back until this change's own post lands and
+ * echoes; a thumb stuck wrong is the worse failure. */
+function resyncVolume(): void {
+  if (pendingSound?.volume === undefined &&
+      soundTouched.volume === undefined) return;
+  delete soundTouched.volume;
+  bus.post({ op: "hello" });
+}
+
 /** Point the caption area at a control while it's hovered or focused. */
 function captioned(item: CheckItem, host: HTMLElement): void {
   item.input.addEventListener("focus", () => describe(item));
   item.input.addEventListener("blur", () => {
-    if (item.input === volInput) volDragging = false;
+    if (item.input === volInput) {
+      volDragging = false;
+      resyncVolume();
+    }
     if (described === item) describe(null);
   });
   host.addEventListener("pointerenter", () => describe(item));

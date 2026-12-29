@@ -709,7 +709,10 @@ export class TankAudio {
           if (loop && (gen !== this.ambientGen || !this.ambientWanted ||
                        this.ambientSrc)) return;
           if (!loop && oneShotGen !== this.oneShotGen) return;
-          const n = this.play(buf, gain, loop, false);
+          // The retry keeps the per-play color: a tap that waited out
+          // the lock still lands on its side of the glass, a bubble
+          // keeps its pitch jitter.
+          const n = this.play(buf, gain, loop, false, fx);
           if (n && loop) this.ambientSrc = n; // keep the loop stoppable
         })
         .catch(() => { /* resume blocked until a user gesture */ });
