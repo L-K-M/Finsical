@@ -168,7 +168,17 @@ export function itemsOf(s: TankState): Item[] {
   const showing = new Set(
     [s.scenery?.backdrop, s.scenery?.gravel].filter(
       (u): u is string => typeof u === "string" && u !== ""));
+  // Files unpacked from a dropped folder or disc image sit under one
+  // local:<name>/ prefix; they list as a single row whose Remove takes
+  // them all in one step, like a dropped .azpack folder.
+  const groups = new Map<string, number>();
+  const loose: Importable[] = [];
   for (const a of s.addons ?? []) {
+    const g = dropGroup(a.url);
+    if (g) groups.set(g, (groups.get(g) ?? 0) + 1);
+    else loose.push(a);
+  }
+  for (const a of loose) {
     if (a.section === "fish" && fish.some((f) => f.pack === a.url ||
         (f.pack === undefined && f.species === a.inner)))
       continue;
@@ -186,7 +196,32 @@ export function itemsOf(s: TankState): Item[] {
         ? { op: "useAddon", url: a.url } : undefined,
     });
   }
+  for (const [g, n] of groups) {
+    const name = g.slice(LOCAL.length, -1);
+    items.push({
+      key: `a:${g}`,
+      name,
+      kind: /\.(dmg|img|iso|toast|cdr)$/i.test(name) ? "Disc image" : "Folder",
+      status: `${n} file${n === 1 ? "" : "s"}`,
+      statusKey: [3, 0],
+      // The trailing slash marks the group: removeAddon takes every
+      // add-on under the prefix with it.
+      remove: { op: "removeAddon", url: g },
+    });
+  }
   return items;
+}
+
+/** store.ts's LOCAL_PREFIX, spelled out so this pure model stays free
+ *  of the store's IndexedDB imports. */
+const LOCAL = "local:";
+
+/** The group a dropped file belongs to: its url under local:<name>/,
+ *  trailing slash included, or null for anything else. */
+function dropGroup(url: string): string | null {
+  if (!url.startsWith(LOCAL)) return null;
+  const slash = url.indexOf("/", LOCAL.length);
+  return slash > 0 ? url.slice(0, slash + 1) : null;
 }
 
 /** Lexicographic compare for status keys — prefix-free. */

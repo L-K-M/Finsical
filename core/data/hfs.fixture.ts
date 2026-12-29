@@ -2,8 +2,9 @@
 // MDB, catalog B*-tree, extents overflow B*-tree), laid out per Inside
 // Macintosh: Files ch. 2 / Inside Macintosh: Devices. Nothing here is
 // copied from any existing implementation — the layouts are the published
-// format. Shared by core/data/hfs.test.ts. No game data: all file
-// contents are invented.
+// format. Shared by core/data/hfs.test.ts and web/drop-hfs.test.ts. No
+// game data: all file contents are invented.
+import type { ByteSource } from "./hfs.js";
 
 export const BLOCK = 512;
 
@@ -40,12 +41,41 @@ export interface FixtureFile {
   /** Place the data fork's first extent at this allocation block
    *  (for sparse big images). */
   atBlock?: number;
+  /** Declare the data fork this many bytes long while only `data`
+   *  (a real prefix) is written into the image: the rest of the fork
+   *  reads as zeros from a SparseSource, so a test can claim a huge
+   *  fork without holding it. */
+  dataLen?: number;
+  /** Write the leaf's catalog name as this raw string, whatever the
+   *  path says — HFS names may contain "/", which a path can't. */
+  rawName?: string;
 }
 
 export interface HfsImage {
   readonly size: number;
   /** [offset, bytes] pieces; everything else reads as zero. */
   readonly chunks: [number, Uint8Array][];
+}
+
+/** A ByteSource over pieces; everything else reads as zero, and every
+ *  read is recorded so tests can prove nothing read past the image. */
+export class SparseSource implements ByteSource {
+  maxReadEnd = 0;
+  reads = 0;
+  constructor(readonly img: HfsImage) {}
+  get size(): number { return this.img.size; }
+  slice(start = 0, end = this.img.size): Blob {
+    const s = Math.max(0, Math.min(start, this.img.size));
+    const e = Math.max(s, Math.min(end, this.img.size));
+    this.reads++;
+    this.maxReadEnd = Math.max(this.maxReadEnd, e);
+    const out = new Uint8Array(e - s);
+    for (const [off, b] of this.img.chunks) {
+      const a = Math.max(off, s), z = Math.min(off + b.length, e);
+      if (a < z) out.set(b.subarray(a - off, z - off), a - s);
+    }
+    return new Blob([out]);
+  }
 }
 
 /** Assemble the pieces into one array (small images only). */
@@ -190,6 +220,12 @@ export interface BuildOptions {
   volumeBlocks?: number;
   /** Image byte size when bigger than the volume (sparse tail). */
   imageSize?: number;
+  /** No partition map: a raw volume with its MDB at byte 1024, as
+   *  floppy images and many old .img/.toast files have it. */
+  raw?: boolean;
+  /** Make every directory with this name its own parent (a damaged
+   *  catalog record), to test path building. */
+  selfParentName?: string;
 }
 
 interface Plan {
@@ -203,7 +239,10 @@ interface Plan {
 export function buildHfsImage(files: FixtureFile[],
                               opts: BuildOptions = {}): HfsImage {
   const blockSize = opts.allocBlk ?? BLOCK;
-  const partStart = 4; // blocks 0-3: driver descriptor + partition map
+  // Partitioned image: blocks 0-3 hold the driver descriptor and the
+  // partition map. A raw volume starts at block 0 and keeps its MDB
+  // at byte 1024.
+  const partStart = opts.raw ? 0 : 4;
 
   // --- plan the directory tree --------------------------------------
   const nodes: Plan[] = [];
@@ -224,15 +263,20 @@ export function buildHfsImage(files: FixtureFile[],
       parent = cnid;
       prefix = dirPath;
     }
-    nodes.push({ name: parts[parts.length - 1]!, cnid: nextCnid++, parent,
+    nodes.push({ name: f.rawName ?? parts[parts.length - 1]!,
+                 cnid: nextCnid++, parent,
                  isDir: false, file: f,
-                 dataLen: f.data?.length ?? 0, dataPhys: 0,
+                 dataLen: f.dataLen ?? f.data?.length ?? 0, dataPhys: 0,
                  rsrcLen: f.rsrc?.length ?? 0, rsrcPhys: 0 });
   }
+  // A directory that is its own parent (a damaged catalog record).
+  if (opts.selfParentName !== undefined)
+    for (const n of nodes)
+      if (n.isDir && n.name === opts.selfParentName) n.parent = n.cnid;
 
   // --- lay out allocation blocks ------------------------------------
   const est = 64 + files.reduce((n, f) =>
-    n + Math.ceil((f.data?.length ?? 0) / blockSize) +
+    n + Math.ceil((f.dataLen ?? f.data?.length ?? 0) / blockSize) +
       Math.ceil((f.rsrc?.length ?? 0) / blockSize) + 2, 0);
   const volumeBlocks = Math.max(opts.volumeBlocks ?? 0, est, 64);
   const allocStart = 3 + Math.max(1, Math.ceil(volumeBlocks / 4096));
@@ -262,7 +306,11 @@ export function buildHfsImage(files: FixtureFile[],
     if (n.isDir || !n.file) continue;
     const f = n.file;
     for (const [fork, content] of [["data", f.data], ["rsrc", f.rsrc]] as const) {
-      if (!content?.length) continue;
+      // A dataLen override declares a sparse fork: only `data` is real
+      // content, the rest of the fork's extents read as zeros.
+      const logical = fork === "data"
+        ? (f.dataLen ?? content?.length ?? 0) : (content?.length ?? 0);
+      if (!logical) continue;
       if (fork === "data" && f.atBlock !== undefined)
         nextBlock = Math.max(nextBlock, f.atBlock);
       // One extent per fork, unless the fixture scatters the fork into
@@ -270,11 +318,16 @@ export function buildHfsImage(files: FixtureFile[],
       const scatter = fork === "data" && f.scatterExtents ? f.scatterExtents : 0;
       const exts: [number, number][] = [];
       if (!scatter) {
-        const blocks = Math.ceil(content.length / blockSize);
-        exts.push([nextBlock, blocks]);
-        nextBlock += blocks;
+        // Extent counts are u16: split a huge sparse fork.
+        let left = logical;
+        while (left > 0) {
+          const blocks = Math.min(0xffff, Math.ceil(left / blockSize));
+          exts.push([nextBlock, blocks]);
+          nextBlock += blocks;
+          left -= blocks * blockSize;
+        }
       } else {
-        let left = content.length;
+        let left = logical;
         for (let i = 0; i < scatter && left > 0; i++) {
           const blocks = Math.max(1, Math.ceil(left / blockSize / (scatter - i)));
           exts.push([nextBlock, blocks]);
@@ -312,21 +365,23 @@ export function buildHfsImage(files: FixtureFile[],
   const put = (volBlock: number, off: number, bytes: Uint8Array) =>
     pieces.push([volumeStart + volBlock * blockSize + off, bytes]);
 
-  { // block 0: driver descriptor record
-    const b = zeros(BLOCK);
-    b[0] = 0x45; b[1] = 0x52; // "ER"
-    pieces.push([0, b]);
-  }
-  { // block 1: the one partition map entry
-    const b = zeros(BLOCK);
-    const v = new DataView(b.buffer);
-    b[0] = 0x50; b[1] = 0x4d; // "PM"
-    v.setUint32(4, 1, false);             // pmMapBlkCnt
-    v.setUint32(8, partStart, false);     // pmPyPartStart
-    v.setUint32(12, totalBlocks, false);  // pmPartBlkCnt
-    b.set(pascal("Mac HD", 32), 16);
-    b.set(pascal("Apple_HFS", 32), 48);
-    pieces.push([BLOCK, b]);
+  if (!opts.raw) {
+    { // block 0: driver descriptor record
+      const b = zeros(BLOCK);
+      b[0] = 0x45; b[1] = 0x52; // "ER"
+      pieces.push([0, b]);
+    }
+    { // block 1: the one partition map entry
+      const b = zeros(BLOCK);
+      const v = new DataView(b.buffer);
+      b[0] = 0x50; b[1] = 0x4d; // "PM"
+      v.setUint32(4, 1, false);             // pmMapBlkCnt
+      v.setUint32(8, partStart, false);     // pmPyPartStart
+      v.setUint32(12, totalBlocks, false);  // pmPartBlkCnt
+      b.set(pascal("Mac HD", 32), 16);
+      b.set(pascal("Apple_HFS", 32), 48);
+      pieces.push([BLOCK, b]);
+    }
   }
 
   // Catalog B*-tree: node 0 header, leaves 1..leafCount, index levels

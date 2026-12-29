@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { ownBytes } from "../core/data/bytes.js";
+import { HFS_READ_CAP } from "../core/data/hfs.js";
 import { buildPict, rect } from "../core/data/pict.fixture.js";
 import { buildRsrc } from "../core/data/resfork.fixture.js";
 import { buildBmp8, buildChunkPack, cat, PAL, u16le, u32le }
   from "../core/data/fsh.fixture.js";
-import { buildHfsImage, toBytes } from "../core/data/hfs.fixture.js";
+import { buildHfsImage, SparseSource, toBytes } from "../core/data/hfs.fixture.js";
 import type { FixtureFile } from "../core/data/hfs.fixture.js";
-import { hfsUnreadableNote, sortClientDrop, unpackHfsImage }
-  from "./drop.js";
+import { hfsImageNote, hfsLeftOutNote, hfsUnreadableNote, sortClientDrop,
+         unpackHfsImage } from "./drop.js";
 
 type Entry = [number, string | null, number, Uint8Array];
 const CLUT: [number, number, number][] = [[255, 255, 255], [40, 80, 160]];
@@ -111,15 +112,90 @@ describe("unpackHfsImage", () => {
       .toBeNull();
   });
 
-  it("caps the extraction and says so", async () => {
-    const files: FixtureFile[] = [];
+  it("leaves out the files past the 512-file cap, and says so apart from unreadable", async () => {
+    const files: FixtureFile[] = [
+      // ranks first (a .pct name), but plain text: unreadable, not left out
+      { path: "0 notes.pct", data: text("hello") },
+    ];
     for (let i = 0; i < 600; i++)
       files.push({ path: `Backdrops/b${i}.bmp`, data: bmpImage(170, 110) });
     const r = await unpackHfsImage(blobOf(buildHfsImage(files)));
     expect(r).not.toBeNull();
     expect(r!.files.length).toBe(512);
     expect(r!.truncated).toBe(true);
-    expect(r!.unreadable.length).toBe(600 - 512);
+    expect(r!.leftOutReason).toBe("files");
+    expect(r!.leftOut.length).toBe(600 - 512);
+    // The 512 taken are all claimed BMPs; the text file is unreadable,
+    // not left out: the two lists never mix.
+    expect(r!.unreadable).toEqual(["0 notes.pct"]);
+    expect(r!.leftOut[0]).toBe("Backdrops/b512.bmp");
+    expect(hfsLeftOutNote("Test.dmg", r!.files.length,
+      r!.files.length + r!.unreadable.length + r!.leftOut.length,
+      r!.leftOut.length, r!.leftOutReason!, r!.totalBytes))
+      .toBe("One drop takes at most 512 files: 512 of 601 files in " +
+            "Test.dmg were taken, 88 more were left out in the image.");
+  });
+
+  it("leaves out files past the one 160 MB byte cap (sparse big forks)", async () => {
+    // Eight sparse 32 MB forks (only a real BMP prefix is stored): the
+    // reader's single HFS_READ_CAP stops the fifth read.
+    const files: FixtureFile[] = [];
+    for (let i = 0; i < 8; i++)
+      files.push({ path: `Big/b${i}.bmp`, data: bmpImage(170, 110),
+                   dataLen: 32 * 1024 * 1024, atBlock: 2000 + i * 3000 });
+    const img = buildHfsImage(files, { name: "Big", allocBlk: 16 * 1024,
+      volumeBlocks: 30000, imageSize: 600 * 1024 * 1024 });
+    const src = new SparseSource(img);
+    const r = await unpackHfsImage(src);
+    expect(r).not.toBeNull();
+    expect(r!.files.length).toBe(4);
+    expect(r!.totalBytes).toBe(4 * 32 * 1024 * 1024);
+    expect(r!.leftOut.length).toBe(4);
+    expect(r!.leftOutReason).toBe("bytes");
+    expect(r!.truncated).toBe(true);
+    expect(r!.unreadable).toEqual([]);
+    expect(r!.bytesRead).toBeLessThanOrEqual(HFS_READ_CAP);
+    expect(src.maxReadEnd).toBeLessThanOrEqual(img.size);
+    // Every taken fork starts with the real BMP prefix.
+    for (const f of r!.files)
+      expect([f.data[0], f.data[1]]).toEqual([0x42, 0x4d]);
+    expect(hfsLeftOutNote("Big.dmg", r!.files.length,
+      r!.files.length + r!.leftOut.length, r!.leftOut.length,
+      r!.leftOutReason!, r!.totalBytes))
+      .toBe("One drop takes at most 160 MB of file bytes: 128 MB in 4 " +
+            "files in Big.dmg were taken, 4 more were left out in the " +
+            "image.");
+  });
+
+  it("sanitizes the names an image carries before the owner sees them", async () => {
+    const files: FixtureFile[] = [
+      // a name containing slashes (legal in HFS, impossible in a path)
+      { path: "weird", rawName: "../../../etc/passwd", data: text("x") },
+      { path: "evil\u0007bell.pct", data: text("x") },    // control char
+      { path: "..", data: text("x") },                    // dot-dot name
+      { path: "gone", rawName: "", data: text("x") },     // empty name
+    ];
+    const r = await unpackHfsImage(blobOf(buildHfsImage(files)));
+    expect(r).not.toBeNull();
+    expect(r!.unreadable.sort()).toEqual(
+      ["evilbell.pct", "passwd", "untitled", "untitled"]);
+    const note = hfsUnreadableNote("Test.dmg", r!.unreadable);
+    expect(note).toContain("“passwd”");
+    expect(note).not.toContain("../../../etc/passwd");
+    expect(note).not.toContain("\u0007");
+    // A deep path is clipped in the note instead of flooding the message.
+    const deep = "a/".repeat(60) + "x.txt";
+    const clipped = hfsUnreadableNote("Test.dmg", [deep]);
+    expect(clipped.length).toBeLessThan(160);
+    expect(clipped).toContain("…");
+  });
+
+  it("does not double a folder that is its own parent", async () => {
+    const r = await unpackHfsImage(blobOf(buildHfsImage(
+      [{ path: "Loop/inner.pct", data: pict(320, 240) }],
+      { selfParentName: "Loop" })));
+    expect(r).not.toBeNull();
+    expect(r!.files.map((f) => f.name)).toEqual(["Loop/inner.pct"]);
   });
 
   it("20 damaged images: never throws, stays bounded", async () => {
@@ -138,9 +214,9 @@ describe("unpackHfsImage", () => {
         d[Math.floor(rand() * d.length)] = Math.floor(rand() * 256);
       const r = await unpackHfsImage(new Blob([ownBytes(d)]));
       if (!r) continue;
-      expect(r.files.length + r.unreadable.length + r.deleted)
-        .toBeLessThanOrEqual(10000);
-      expect(r.bytesRead).toBeLessThanOrEqual(96 * 1024 * 1024);
+      expect(r.files.length + r.unreadable.length + r.leftOut.length +
+             r.deleted).toBeLessThanOrEqual(10000);
+      expect(r.bytesRead).toBeLessThanOrEqual(HFS_READ_CAP);
       for (const f of r.files.slice(0, 4))
         expect(f.data.length).toBeLessThanOrEqual(32 * 1024 * 1024);
     }
@@ -155,5 +231,34 @@ describe("hfsUnreadableNote", () => {
     expect(hfsUnreadableNote("AquaZone CD.dmg", ["a", "b", "c", "d", "e", "f"]))
       .toBe('6 files are in AquaZone CD.dmg but not readable yet ' +
             '(“a”, “b”, “c”, “d”, “e”, …).');
+  });
+});
+
+describe("hfsImageNote", () => {
+  const kolyTail = () => {
+    const t = new Uint8Array(512);
+    t[0] = 0x6b; t[1] = 0x6f; t[2] = 0x6c; t[3] = 0x79; // "koly"
+    return t;
+  };
+  it("says a compressed .dmg is compressed, with the Disk Utility steps", () => {
+    const note = hfsImageNote("AquaZone CD.dmg", new Uint8Array(65536),
+                              kolyTail());
+    expect(note).toBe('“AquaZone CD.dmg” is a compressed disk image; ' +
+      'Finsical reads raw images only. On a Mac, open Disk Utility and ' +
+      'choose Images ▸ Convert…, pick this file, set Image Format to ' +
+      '“DVD/CD master”, then click Save, and drop the image it writes.');
+  });
+  it("says an HFS+ volume is HFS+, in words", () => {
+    const head = new Uint8Array(65536);
+    head[1024] = 0x48; head[1025] = 0x2b; // "H+"
+    expect(hfsImageNote("modern.dmg", head, new Uint8Array(512)))
+      .toBe('“modern.dmg” is an HFS+ (Mac OS Extended) volume; Finsical ' +
+            'reads HFS (Mac OS Standard) images only.');
+  });
+  it("is null for anything else", () => {
+    expect(hfsImageNote("notes.txt", new Uint8Array(65536),
+                       new Uint8Array(512))).toBeNull();
+    expect(hfsImageNote("tiny", new Uint8Array(64), kolyTail().subarray(0, 64)))
+      .toBeNull(); // a short file is no koly trailer block
   });
 });
