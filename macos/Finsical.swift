@@ -233,7 +233,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         // Windows (Cmd-`) unless it opts in, as the floating tank does.
         w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary,
                                 .participatesInCycle]
-        if fresh, let vis = (window.screen ?? NSScreen.main)?.visibleFrame {
+        // A saved frame that leaves only the window's lower half on a
+        // screen (parked on a display unplugged since) restores with
+        // its title bar off-screen, and a client window drags by the
+        // title bar only — so clients get their own rule (below), not
+        // the tank's whole-frame one (restoreTankFrame; the case drags
+        // from anywhere). host.show above has already expanded a
+        // window folded to its title bar, so w.frame is full height.
+        if fresh || !AppDelegate.grabbableClient(w.frame),
+           let vis = (window.screen ?? NSScreen.main)?.visibleFrame {
             w.setFrameTopLeftPoint(AppDelegate.besideTank(
                 window.frame, size: w.frame.size, visible: vis,
                 gap: clientGap))
@@ -255,18 +263,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         return NSPoint(x: x, y: top)
     }
 
-    /// Apply the saved tank frame, or center. OsmiumFrameStore.restore
-    /// accepts any 1 pt edge overlap with any screen — a tank parked
-    /// 99 % off a now-smaller display restores as an unreachable
-    /// sliver. Require a patch big enough to see and grab (the case
-    /// drags from anywhere, but 44 pt is the drag strip twice over).
+    /// Whether `f` shows a patch big enough to see and grab on some
+    /// screen (the case drags from anywhere, but 44 pt is the drag
+    /// strip twice over). OsmiumFrameStore.restore accepts any 1 pt
+    /// edge overlap, which strands a window parked 99 % off a
+    /// now-smaller or unplugged display as an unreachable sliver.
+    private static func grabbable(_ f: NSRect) -> Bool {
+        NSScreen.screens.contains {
+            let i = $0.visibleFrame.intersection(f)
+            return i.width >= 64 && i.height >= 44
+        }
+    }
+
+    /// A client window's title-bar height: the page's 22 px collapsed
+    /// window plus the shell's 1 pt shadow (Osmium's shadedH). A
+    /// windowshaded window is exactly this tall.
+    private static let clientTitleBar: CGFloat = 23
+
+    /// Whether `f` shows a grabbable piece of its title bar on some
+    /// screen: the top min(23, height) points must lie fully inside a
+    /// screen's visible frame (whole strip height, not a cut sliver)
+    /// and be at least 64 pt wide there. Same rule as the Linux
+    /// shell's client_grabbable_on_any. Client windows drag by their
+    /// title bar, so anything less strands an unmovable window.
+    private static func grabbableClient(_ f: NSRect) -> Bool {
+        let barH = min(clientTitleBar, f.height)
+        let strip = NSRect(x: f.minX, y: f.maxY - barH,
+                           width: f.width, height: barH)
+        return NSScreen.screens.contains {
+            let i = $0.visibleFrame.intersection(strip)
+            return i.width >= 64 && i.height >= barH
+        }
+    }
+
+    /// Apply the saved tank frame, or center.
     private func restoreTankFrame() {
         let key = "FinsicalTank"
-        guard let f = frames.frame(for: key),
-              NSScreen.screens.contains(where: {
-                  let i = $0.visibleFrame.intersection(f)
-                  return i.width >= 64 && i.height >= 44
-              })
+        guard let f = frames.frame(for: key), AppDelegate.grabbable(f)
         else { window.center(); return }
         window.setFrame(f, display: false)
     }
@@ -928,8 +961,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         let defaults = UserDefaults.standard
         window.level = defaults.bool(forKey: WindowPref.float)
             ? .floating : .normal
+        // Stay in the Cmd-` window cycle on every Space too — without
+        // participatesInCycle the tank alone would drop out of it while
+        // its client windows stay in.
         window.collectionBehavior = defaults.bool(forKey: WindowPref.allSpaces)
-            ? [.canJoinAllSpaces, .fullScreenAuxiliary]
+            ? [.canJoinAllSpaces, .fullScreenAuxiliary, .participatesInCycle]
             : [.managed, .participatesInCycle]
         // Client windows and lifted panels track the tank both ways —
         // an About left floating after Float turns off would cover
