@@ -89,7 +89,7 @@ import type { Footprint } from "./arrange.js";
 import { spotlightAlive } from "./spotlight.js";
 import { nextInfoFish } from "./infocycle.js";
 import { mountAnnouncer } from "./announce.js";
-import { THERMO_H, THERMO_W, thermoCanvas, thermoTip }
+import { THERMO_H, THERMO_W, thermoCanvas, thermoTip, sharedTempBand }
   from "./thermometer.js";
 import { decodeImage } from "./decode.js";
 import { bootActive, bootPhase, drawBoot, fadeProgress, paradeIcon }
@@ -5068,8 +5068,11 @@ function render(now: Date, target: RenderTarget = "screen"): void {
   // On the glass, so the murk can't cloud it; under the night veil,
   // since a liquid crystal shows by the room's light, not its own.
   if (effects.thermometer)
-    ctx.drawImage(thermoCanvas(sim.aquarium.water.temp), THERMO_X,
-                  THERMO_Y);
+    ctx.drawImage(thermoCanvas(sim.aquarium.water.temp,
+      sharedTempBand(sim.fish.map((f) => ({
+        life: { dead: f.life?.dead ?? null },
+        care: sim.careOf(f),
+      })))), THERMO_X, THERMO_Y);
 
   // A mouse or pen hovering the dark tank lights it like a torch, in
   // the colors the scene has before the night veil goes on.
