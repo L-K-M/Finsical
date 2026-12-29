@@ -12,6 +12,7 @@
     "verify:pr-integration": "node scripts/verify-pr-integration.mjs",
     "verify:spectator": "node scripts/verify-spectator.mjs",
     "verify:arrange": "node scripts/verify-arrange.mjs",
+    "verify:announce": "node scripts/verify-announce.mjs",
     "verify:tank-layouts": "node scripts/verify-tank-layouts.mjs",
     "verify:mac-scenery": "node scripts/verify-mac-scenery.mjs",
     "test:caustics": "node scripts/verify-caustics.mjs",
