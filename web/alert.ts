@@ -33,6 +33,11 @@ export interface AlertSpec {
    * selected; omitted, none. Return in it presses the default button
    * and Escape the cancel one. Read what was typed from `value`. */
   field?: AlertField;
+  /** Where the alert places itself: a rect, or null for the whole
+   * viewport. Omitted, the host's wired bounds apply (the tank page
+   * puts alerts on the machine's screen). For alerts too long for
+   * that desktop, such as the sit report in a small window. */
+  bounds?: AlertBox | null;
 }
 
 export interface AlertField {
@@ -71,6 +76,16 @@ export interface AlertBox {
  * to fit small windows (the Mac Plus tank window is 330 wide). */
 export function alertWidth(vw: number): number {
   return Math.max(0, Math.min(MAX_W, Math.floor(vw) - 2 * EDGE));
+}
+
+/** The box an alert places itself in: the spec's own bounds when it
+ * carries any (null meaning the whole viewport), else the host's
+ * wired bounds, else the viewport. */
+export function alertBoxFor(spec: AlertBox | null | undefined,
+                            hosted: AlertBox | null,
+                            vw: number, vh: number): AlertBox {
+  const b = spec === undefined ? hosted : spec;
+  return b ?? { left: 0, top: 0, width: vw, height: vh };
 }
 
 /** Where an alert w x h goes inside box `b`: centered across, and a
@@ -225,6 +240,9 @@ export function showAlert(spec: AlertSpec): Alert {
   // since been replaced (a second Return inside the first one's button
   // flash) does nothing instead of running the old step again.
   let generation = 0;
+  /** The current spec's own placement bounds; undefined while the spec
+   * carries none, so the host's wired bounds apply. */
+  let specBounds: AlertBox | null | undefined;
   const opener = document.activeElement as HTMLElement | null;
   const setProgress = (value: number | undefined): void => {
     bar.hidden = value === undefined;
@@ -234,10 +252,9 @@ export function showAlert(spec: AlertSpec): Alert {
   const place = () => {
     // Inside the host's desktop when it provides one (the machine's
     // screen rect), else the whole viewport: the modal's scrim still
-    // covers the page either way.
-    const b = alertBounds?.() ??
-      { left: 0, top: 0, width: window.innerWidth,
-        height: window.innerHeight };
+    // covers the page either way. A spec's own bounds win over both.
+    const b = alertBoxFor(specBounds, alertBounds?.() ?? null,
+      window.innerWidth, window.innerHeight);
     win.style.width = `${alertWidth(b.width)}px`;
     const o = alertOriginIn(b, win.offsetWidth, win.offsetHeight);
     win.style.left = `${o.left}px`;
@@ -248,6 +265,7 @@ export function showAlert(spec: AlertSpec): Alert {
 
   const alert: Alert = {
     update(s: AlertSpec) {
+      specBounds = s.bounds;
       icon.style.backgroundImage = `var(--osm-sprite-alert-${s.icon})`;
       text.textContent = s.text;
       setProgress(s.progress);

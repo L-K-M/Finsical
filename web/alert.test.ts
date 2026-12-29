@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alertOriginIn, alertWidth, focusStep } from "./alert.js";
+import { alertBoxFor, alertOriginIn, alertWidth, focusStep } from "./alert.js";
 
 // The modal stack's close() wiring needs a real browser to exercise
 // focus; pin its ordering by source instead (the overview.test.ts
@@ -21,6 +21,25 @@ describe("alertWidth", () => {
 
   it("never goes negative", () => {
     expect(alertWidth(10)).toBe(0);
+  });
+});
+
+describe("alertBoxFor", () => {
+  const viewport = { left: 0, top: 0, width: 1280, height: 800 };
+  const hosted = { left: 10, top: 20, width: 400, height: 300 };
+
+  it("prefers the spec's own bounds", () => {
+    const own = { left: 1, top: 2, width: 300, height: 200 };
+    expect(alertBoxFor(own, hosted, 1280, 800)).toEqual(own);
+  });
+
+  it("reads a spec's null as the whole viewport", () => {
+    expect(alertBoxFor(null, hosted, 1280, 800)).toEqual(viewport);
+  });
+
+  it("falls back to the host's bounds, then the viewport", () => {
+    expect(alertBoxFor(undefined, hosted, 1280, 800)).toEqual(hosted);
+    expect(alertBoxFor(undefined, null, 1280, 800)).toEqual(viewport);
   });
 });
 
