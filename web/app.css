@@ -46,7 +46,10 @@ body.dragging #screen::after {
 #dropmsg {
   position: absolute; left: 50%; bottom: 10px; z-index: 3;
   transform: translateX(-50%);
-  max-width: calc(100% - 20px); box-sizing: border-box;
+  /* width: max-content keeps the wrap at the glass's full width —
+   * with left: 50% alone, shrink-to-fit would only get the right
+   * half and the note would wrap twice as tall. */
+  width: max-content; max-width: calc(100% - 20px); box-sizing: border-box;
   padding: 2px 8px; border-radius: 4px;
   border: 1px solid rgba(255,255,255,.85);
   background: rgba(0,0,80,.78);

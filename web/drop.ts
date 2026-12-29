@@ -18,7 +18,7 @@ import { openFork } from "../core/data/resfork.js";
 import { decodeDroppedPack, dropSection } from "./packdecode.js";
 import type { DroppedPack } from "./packdecode.js";
 import { HfsBudgetError, HFS_READ_CAP, isHfsImageHead, isHfsPlusImageHead,
-         isKolyTrailer, openHfs } from "../core/data/hfs.js";
+         openHfs } from "../core/data/hfs.js";
 import type { ByteSource, HfsEntry } from "../core/data/hfs.js";
 import { TANK_SIZE } from "../core/tuning.js";
 import { isGravelImage } from "./render.js";
@@ -249,18 +249,22 @@ export function hfsLeftOutNote(imageName: string, taken: number,
     `image.`;
 }
 
-/** What to tell the owner about a dropped file that is a Mac disc
- *  image Finsical can't take: a compressed .dmg (UDIF "koly" trailer)
- *  or an HFS+ volume. Null when the file is neither. The Disk Utility
+/** The alert text for a dropped compressed .dmg (UDIF "koly" trailer):
+ *  one sentence for what is wrong, one with the steps. The Disk Utility
  *  steps are Apple's own menu words (Images > Convert, Image Format
- *  "DVD/CD master", Save). */
-export function hfsImageNote(name: string, head: Uint8Array,
-                             tail: Uint8Array): string | null {
-  if (isKolyTrailer(tail))
-    return `“${name}” is a compressed disk image; Finsical reads raw ` +
-      `images only. On a Mac, open Disk Utility and choose ` +
-      `Images ▸ Convert…, pick this file, set Image Format to ` +
-      `“DVD/CD master”, then click Save, and drop the image it writes.`;
+ *  "DVD/CD master", Save). This one needs the owner to act, so the tank
+ *  shows it as an alert with OK, not as a passing note. */
+export function hfsCompressedDmgNote(name: string): string {
+  return `“${name}” is a compressed disk image; Finsical reads raw ` +
+    `images only. On a Mac, open Disk Utility and choose ` +
+    `Images ▸ Convert…, pick this file, set Image Format to ` +
+    `“DVD/CD master”, click Save, and drop the image it writes.`;
+}
+
+/** The passing note for a dropped file that is an HFS+ (Mac OS
+ *  Extended) volume, which Finsical doesn't read — no action needed,
+ *  so it stays a note. Null when the head holds no HFS+ volume. */
+export function hfsImageNote(name: string, head: Uint8Array): string | null {
   if (isHfsPlusImageHead(head))
     return `“${name}” is an HFS+ (Mac OS Extended) volume; Finsical ` +
       `reads HFS (Mac OS Standard) images only.`;

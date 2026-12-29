@@ -7,8 +7,8 @@ import { buildBmp8, buildChunkPack, cat, PAL, u16le, u32le }
   from "../core/data/fsh.fixture.js";
 import { buildHfsImage, SparseSource, toBytes } from "../core/data/hfs.fixture.js";
 import type { FixtureFile } from "../core/data/hfs.fixture.js";
-import { hfsImageNote, hfsLeftOutNote, hfsUnreadableNote, sortClientDrop,
-         unpackHfsImage } from "./drop.js";
+import { hfsCompressedDmgNote, hfsImageNote, hfsLeftOutNote,
+         hfsUnreadableNote, sortClientDrop, unpackHfsImage } from "./drop.js";
 
 type Entry = [number, string | null, number, Uint8Array];
 const CLUT: [number, number, number][] = [[255, 255, 255], [40, 80, 160]];
@@ -234,31 +234,29 @@ describe("hfsUnreadableNote", () => {
   });
 });
 
-describe("hfsImageNote", () => {
-  const kolyTail = () => {
-    const t = new Uint8Array(512);
-    t[0] = 0x6b; t[1] = 0x6f; t[2] = 0x6c; t[3] = 0x79; // "koly"
-    return t;
-  };
-  it("says a compressed .dmg is compressed, with the Disk Utility steps", () => {
-    const note = hfsImageNote("AquaZone CD.dmg", new Uint8Array(65536),
-                              kolyTail());
-    expect(note).toBe('“AquaZone CD.dmg” is a compressed disk image; ' +
-      'Finsical reads raw images only. On a Mac, open Disk Utility and ' +
-      'choose Images ▸ Convert…, pick this file, set Image Format to ' +
-      '“DVD/CD master”, then click Save, and drop the image it writes.');
+describe("hfsCompressedDmgNote", () => {
+  it("is two sentences: what is wrong, then the Disk Utility steps", () => {
+    // The tank shows this as an alert with OK (the steps need action),
+    // not as a passing note.
+    expect(hfsCompressedDmgNote("AquaZone CD.dmg"))
+      .toBe('“AquaZone CD.dmg” is a compressed disk image; Finsical ' +
+            'reads raw images only. On a Mac, open Disk Utility and ' +
+            'choose Images ▸ Convert…, pick this file, set Image Format ' +
+            'to “DVD/CD master”, click Save, and drop the image it ' +
+            'writes.');
   });
-  it("says an HFS+ volume is HFS+, in words", () => {
+});
+
+describe("hfsImageNote", () => {
+  it("says an HFS+ volume is HFS+, in words (a passing note)", () => {
     const head = new Uint8Array(65536);
     head[1024] = 0x48; head[1025] = 0x2b; // "H+"
-    expect(hfsImageNote("modern.dmg", head, new Uint8Array(512)))
+    expect(hfsImageNote("modern.dmg", head))
       .toBe('“modern.dmg” is an HFS+ (Mac OS Extended) volume; Finsical ' +
             'reads HFS (Mac OS Standard) images only.');
   });
   it("is null for anything else", () => {
-    expect(hfsImageNote("notes.txt", new Uint8Array(65536),
-                       new Uint8Array(512))).toBeNull();
-    expect(hfsImageNote("tiny", new Uint8Array(64), kolyTail().subarray(0, 64)))
-      .toBeNull(); // a short file is no koly trailer block
+    expect(hfsImageNote("notes.txt", new Uint8Array(65536))).toBeNull();
+    expect(hfsImageNote("tiny", new Uint8Array(64))).toBeNull();
   });
 });
