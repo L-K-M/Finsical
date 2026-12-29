@@ -216,6 +216,16 @@ function parseTank(raw: unknown): SavedTank | null {
                  s.addons.length - addons.length, "malformed add-on(s)");
   return { ...s, addons };
 }
+/** Parse a raw save only when this build can read all of it: a valid
+ * tank whose add-ons all passed the shape check. */
+function wholeTank(raw: string | null): SavedTank | null {
+  if (raw === null) return null;
+  try {
+    const obj = JSON.parse(raw) as { addons?: unknown[] } | null;
+    const t = parseTank(obj);
+    return t && t.addons.length === obj?.addons?.length ? t : null;
+  } catch { return null; }
+}
 /** True for the whole session when SAVE_KEY holds a save from a newer
  * Finsical (a numeric v above SAVE_VERSION): this build shows a new
  * tank instead and lets nothing write over that save — not pagehide,
@@ -226,6 +236,10 @@ let saveIsNewer = false;
  * after the newer one was kept aside. The copy stays until a build
  * that can read it saves over SAVE_KEY. */
 let newerKeptAside = false;
+/** Raw sidecar of a newer tank this build can read and that is newer
+ * than the clean save in SAVE_KEY: offered once at launch to the owner
+ * until they choose Use Newer Tank or Keep This Tank. */
+let sidecarOffer: string | null = null;
 /** The words for that situation, at launch and again at Import. */
 const NEWER_SAVE_TEXT =
   "This tank was saved by a newer Finsical. This version can't read " +
@@ -249,6 +263,49 @@ function alertReplacedNewerSave(): void {
     buttons: [{ title: "OK", default: true, cancel: true }],
   });
 }
+/** Install the readable newer sidecar as the live save: the present
+ * tank goes to the backup (installSave), the sidecar becomes SAVE_KEY,
+ * and only after that write succeeds is the sidecar cleared. */
+function useNewerTank(raw: string): void {
+  if (installSave(saveStore, raw) === "failed") {
+    showAlert({
+      icon: "caution",
+      text: "The newer tank couldn't be saved — storage is full or " +
+            "blocked. Both tanks are still here.",
+      buttons: [{ title: "OK", default: true, cancel: true }],
+    });
+    return;
+  }
+  clearUnreadable(saveStore);
+  sidecarOffer = null;
+  // Reload fires pagehide/visibilitychange, whose saveTank calls
+  // would overwrite the installed newer tank with the older one.
+  suppressSave = true;
+  location.reload();
+}
+/** One alert at launch, owning window only, with a choice: Use Newer
+ * Tank replaces the current save (keeping it in the backup); Keep This
+ * Tank deletes the sidecar only when pressed. Closing the page without
+ * an answer keeps the sidecar and offers again next launch. */
+function offerNewerTank(raw: string): void {
+  showAlert({
+    icon: "caution",
+    text: "An older Finsical replaced this tank. The tank a newer " +
+          "Finsical saved is still here.",
+    buttons: [
+      { title: "Use Newer Tank", action: (alert) => {
+        alert.close();
+        useNewerTank(raw);
+      } },
+      { title: "Keep This Tank", default: true, cancel: true,
+        action: (alert) => {
+          alert.close();
+          sidecarOffer = null;
+          clearUnreadable(saveStore);
+        } },
+    ],
+  });
+}
 const saveStore = localStore();
 function loadTank(): SavedTank | null {
   const raw = readRaw(saveStore, SAVE_KEY);
@@ -270,14 +327,21 @@ function loadTank(): SavedTank | null {
     s = parseTank(obj);
     // Whole and intact: nothing to keep aside — except a newer
     // Finsical's copy still kept aside after an older build replaced
-    // SAVE_KEY. Keep it on every start until a build that can read it
-    // saves over SAVE_KEY; a stale sidecar from an earlier
-    // partly-unreadable save is dropped as before.
+    // SAVE_KEY. Keep a copy from a version this build cannot read yet
+    // until Finsical is updated; keep a whole copy this build can read
+    // when it is newer than the live save and offer it at launch.
+    // A sidecar of the same or lower version is stale and dropped.
     if (s && s.addons.length === obj?.addons?.length) {
-      if (isNewerSave(readRaw(saveStore, UNREADABLE_KEY)))
+      const sidecarRaw = readRaw(saveStore, UNREADABLE_KEY);
+      if (isNewerSave(sidecarRaw)) {
         newerKeptAside = true;
-      else
-        clearUnreadable(saveStore);
+      } else {
+        const sidecar = wholeTank(sidecarRaw);
+        if (sidecar !== null && sidecar.v > s.v)
+          sidecarOffer = sidecarRaw;
+        else
+          clearUnreadable(saveStore);
+      }
       return s;
     }
   } catch { /* unreadable: handled below */ }
@@ -542,6 +606,7 @@ if (!tankOwner) {
 // save, say that the newer tank is still kept aside.
 if (saveIsNewer) alertNewerSave();
 else if (newerKeptAside) alertReplacedNewerSave();
+else if (tankOwner && sidecarOffer !== null) offerNewerTank(sidecarOffer);
 
 /** `rec` as saved: a decor record carries where each of its copies
  * stands, in tank order. A record with no copies in the tank (its pack
@@ -604,6 +669,9 @@ function saveTank(): boolean {
   // — pagehide and the periodic save included. False tells the shells
   // the quit save did not land either.
   if (saveIsNewer) return false;
+  // The launch offer is still waiting for a choice: do not promote or
+  // overwrite the save the newer sidecar is compared against.
+  if (sidecarOffer !== null) return false;
   if (!tankOwner) return false;
   const ok = writeSave(saveStore, SAVE_KEY, JSON.stringify(tankSnapshot()));
   if (ok) saveWarned = false;
