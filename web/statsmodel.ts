@@ -7,7 +7,7 @@
  */
 import { DUSK_LIGHT, hourLabel, sanitizeLighting } from "../core/light.js";
 import { HUNGER_SEEK, QUALITY_SEEK } from "../core/tuning.js";
-import { MEDICINES, dissolveRate } from "../core/aquarium/disease.js";
+import { MEDICINES, DISEASES, dissolveRate } from "../core/aquarium/disease.js";
 import { diseaseName } from "./lifecopy.js";
 import { fishLabel } from "./fishname.js";
 import { sanitizeDiary } from "./diary.js";
@@ -157,25 +157,36 @@ export function deriveWater(a: AquariumInput | undefined): WaterStats | null {
   };
 }
 
-/** O2 cost per ml for each medicine, from core/aquarium/disease.ts.
- *  Measured: Methylene Blue at the label dose (300ml in 100L) drops O2
- *  from 7.86 to 0.20 mg/L over 4h with the filter on; with the filter
- *  off it kills all fish within 4h. Green Remedy's cost is negligible
- *  (the original patches it from -5 to -0.05). Rust Remedy adds CO2,
- *  not O2 cost. */
-const MEDICINE_O2_COST: Record<string, number> = {
-  "Green Remedy": 0.05,
-  "Methylene Blue": 4.5,
-  "Rust Remedy": 0,
-};
+/** O2 cost per ml for a medicine, computed from its perMl data in
+ *  core/aquarium/disease.ts. Measured: Methylene Blue at the label dose
+ *  (300ml in 100L) drops O2 from 7.86 to 0.20 mg/L over 4h with the
+ *  filter on; with the filter off it kills all fish within 4h. Green
+ *  Remedy's cost is negligible (the original patches it from -5 to
+ *  -0.05). Rust Remedy adds CO2, not O2 cost. */
+function medicineO2Cost(name: string): number {
+  const m = MEDICINES.find((x) => x.name === name);
+  return m ? Math.abs(m.perMl.o2 ?? 0) : 0;
+}
+
+/** How many label doses a disease needs before it is cured, estimated
+ *  from its starting severity. Measured over 20 seeds per row (see
+ *  Finsical-checks/medicines.txt): each 300ml dose releases about 15
+ *  effective batches, each reducing sickness by trunc(strength×ml/L),
+ *  minus regrowth during the ~5h treatment — a net of about 15 points
+ *  per dose. Diseases starting at severity 15 or above therefore need
+ *  a second dose; milder ones are cured in one. */
+function dosesNeeded(disease: number): number {
+  const d = DISEASES[disease];
+  if (!d) return 1;
+  return Math.max(1, Math.ceil(d.severity / 15));
+}
 
 /** Medicines that cure a disease, by name, safest first (lowest O2
  *  cost). Green Remedy covers everything Methylene Blue does and more,
  *  at a hundredth of the oxygen cost — it must be named first. */
 export function curesFor(disease: number): string[] {
   return MEDICINES.filter((m) => m.kind === 1 && (m.cures >> disease & 1))
-    .sort((a, b) => (MEDICINE_O2_COST[a.name] ?? 0) -
-                    (MEDICINE_O2_COST[b.name] ?? 0))
+    .sort((a, b) => medicineO2Cost(a.name) - medicineO2Cost(b.name))
     .map((m) => m.name);
 }
 
@@ -184,8 +195,8 @@ export function curesFor(disease: number): string[] {
  *  it can suffocate fish in a tank without filter aeration. */
 function formatCures(cures: string[]): string {
   if (cures.length === 0) return "no known cure";
-  const safe = cures.filter((c) => (MEDICINE_O2_COST[c] ?? 0) < 1);
-  const costly = cures.filter((c) => (MEDICINE_O2_COST[c] ?? 0) >= 1);
+  const safe = cures.filter((c) => medicineO2Cost(c) < 1);
+  const costly = cures.filter((c) => medicineO2Cost(c) >= 1);
   if (costly.length === 0) return cures.join(" or ");
   const safeText = safe.length > 0 ? safe.join(" or ") : null;
   const costlyText = costly.join(" or ");
@@ -319,8 +330,15 @@ function sickHint(sick: { name: string; disease: number }[],
 
     if (allCovered) {
       const cap = timeStr.charAt(0).toUpperCase() + timeStr.slice(1);
+      // For diseases that need more than one dose (measured: White Spot,
+      // Red Rust, Tailrot all need 2+), tell the owner to re-dose after
+      // this one dissolves — otherwise they wait forever.
+      const maxDoses = Math.max(...[...byDisease.keys()].map(dosesNeeded));
+      const redose = maxDoses > 1
+        ? ` One dose isn't enough: give the next when this one has dissolved.`
+        : "";
       return `${who} — ${medNames} is in the water and working. ` +
-        `${cap} until it has dissolved; wait, don't add more.`;
+        `${cap} until it has dissolved; wait, don't add more.${redose}`;
     }
 
     if (covered.size === 0) {
@@ -366,14 +384,22 @@ function sickHint(sick: { name: string; disease: number }[],
     common = common === null ? cures
       : common.filter((c) => cures.includes(c));
   }
-  if (common && common.length > 0)
-    return `${who} — treat the tank with ${formatCures(common)}.`;
+  if (common && common.length > 0) {
+    const maxDoses = Math.max(...[...byDisease.keys()].map(dosesNeeded));
+    const redose = maxDoses > 1
+      ? ` One dose isn't enough: give the next when this one has dissolved.`
+      : "";
+    return `${who} — treat the tank with ${formatCures(common)}.${redose}`;
+  }
 
   const cureParts: string[] = [];
   for (const [disease] of byDisease) {
     const cures = curesFor(disease);
+    const redose = dosesNeeded(disease) > 1
+      ? " (one dose isn't enough; give the next when it has dissolved)"
+      : "";
     cureParts.push(cures.length
-      ? `${diseaseName(disease)}: ${formatCures(cures)}`
+      ? `${diseaseName(disease)}: ${formatCures(cures)}${redose}`
       : `${diseaseName(disease)}: no known cure`);
   }
   return `${who} — ${cureParts.join("; ")}.`;

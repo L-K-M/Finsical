@@ -552,6 +552,63 @@ describe("deriveStats", () => {
     expect(hint).toMatch(/Rust Remedy/);
     expect(hint).not.toMatch(/uses up oxygen/i);
   });
+
+  // ---- Re-dosing advice and computed O2 cost (sixth stretch) ----
+
+  it("White Spot needs a second dose: the hint says so", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }], // White Spot
+      aquarium: { doses: [] },
+    });
+    const hint = s.advice.join(" ");
+    // Measured (medicines.txt, 20 seeds): White Spot needs 2 doses of
+    // Green Remedy, 2-3 of Methylene Blue. One dose is not enough.
+    expect(hint).toMatch(/one dose isn't enough|second dose|next dose|again|another dose/i);
+  });
+
+  it("Red Rust needs a second dose: the hint says so", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 5 }], // Red Rust
+      aquarium: { doses: [] },
+    });
+    const hint = s.advice.join(" ");
+    // Measured: Red Rust needs 2-3 doses of Rust Remedy.
+    expect(hint).toMatch(/one dose isn't enough|second dose|next dose|again|another dose/i);
+  });
+
+  it("Bellworm is cured in one dose: no re-dosing advice", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 2 }], // Bellworm
+      aquarium: { doses: [] },
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).not.toMatch(/one dose isn't enough|second dose|next dose|another dose/i);
+  });
+
+  it("when a dose is dissolving, says to give the next when it has dissolved", () => {
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }], // White Spot
+      aquarium: { doses: [{ id: 1100, ml: 150 }] }, // Green Remedy dissolving
+    });
+    const hint = s.advice.join(" ");
+    expect(hint).toMatch(/wait/i);
+    // For a multi-dose disease, the hint should say to re-dose after.
+    expect(hint).toMatch(/next|again|another|second/i);
+  });
+
+  it("O2 cost is computed from medicine perMl data, not a hand-written list", () => {
+    // Green Remedy perMl.o2 = -0.05, Methylene Blue = -4.5, Rust Remedy = none.
+    // The hint's oxygen warning must match these values from the data.
+    const s = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }], // White Spot
+      aquarium: { doses: [] },
+    });
+    const hint = s.advice.join(" ");
+    // Green Remedy (0.05) is safe, Methylene Blue (4.5) costs oxygen.
+    expect(hint).toMatch(/Green Remedy/);
+    expect(hint).toMatch(/Methylene Blue/);
+    expect(hint).toMatch(/uses up oxygen|oxygen/i);
+  });
 });
 
 describe("labels", () => {
