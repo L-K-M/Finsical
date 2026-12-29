@@ -78,6 +78,40 @@ describe("decodeBmp", () => {
     expect([...img.idx]).toEqual([1, 1, 1, 1]);
   });
 
+  it("clips an encoded run longer than the row", () => {
+    // one `FF 09` command (255 x palette 9) in a 4-px row, then EOL/EOB:
+    // the row keeps its first 4 pixels.
+    const px = new Uint8Array([255, 9, 0, 0, 0, 1]);
+    const pxOff = 14 + 40 + 256 * 4;
+    const bmp = buildBmp8(4, 1, new Uint8Array(4), PAL, 1);
+    const out = new Uint8Array(pxOff + px.length);
+    out.set(bmp.subarray(0, pxOff));
+    out.set(px, pxOff);
+    const img = decodeBmp(out)!;
+    expect([...img.idx]).toEqual([9, 9, 9, 9]);
+  });
+
+  it("caps the row buffer on a run-command flood", () => {
+    // 2M `FF 07` run commands with no end-of-line in a 8192-px row.
+    // clipRow keeps only the first w entries, so capping the pushes at
+    // w is output-identical — but the old loop grew the row by 255
+    // entries per 2 stream bytes (~510M entries, gigabytes; measured
+    // 573 MB heap from a 200 KB stream) before anything clipped it.
+    const w = 8192, nCmd = 2_000_000;
+    const px = new Uint8Array(nCmd * 2);
+    for (let i = 0; i < nCmd; i++) { px[i * 2] = 255; px[i * 2 + 1] = 7; }
+    const pxOff = 14 + 40 + 256 * 4;
+    const bmp = buildBmp8(w, 1, new Uint8Array(w), PAL, 1);
+    const out = new Uint8Array(pxOff + px.length);
+    out.set(bmp.subarray(0, pxOff));
+    new DataView(out.buffer).setUint32(2, out.length, true);
+    new DataView(out.buffer).setUint32(34, px.length, true);
+    out.set(px, pxOff);
+    const img = decodeBmp(out)!;
+    expect(img.w).toBe(w);
+    expect([...img.idx]).toEqual(new Array(w).fill(7));
+  });
+
   it("rejects non-BMP and unsupported depths", () => {
     expect(decodeBmp(new Uint8Array(60))).toBeNull();
     const bpp24 = buildBmp8(2, 1, new Uint8Array(2));
