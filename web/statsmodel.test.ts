@@ -268,13 +268,36 @@ describe("deriveStats", () => {
       ],
       aquarium: { chlorine: 0.5, oxygenSat: 0.2 },
     });
-    // Water: [chlorine+oxygen(1), dead(2)]. Fish: [sick(2)].
-    // Slot 1 = chlorine+oxygen (water, 1), slot 2 = sick (fish, 2).
-    // Dead fish (water[1]) is hidden — chlorine+oxygen is more urgent.
+    // Slot 1 = chlorine+oxygen. Slot 2 = the dead fish: one click takes
+    // it out, and then the sick fish has the place.
     expect(s.advice).toHaveLength(2);
     expect(s.advice[0]).toMatch(/[Cc]hlorine/);
     expect(s.advice[0]).toMatch(/oxygen/i);
-    expect(s.advice[1]).toMatch(/Guppy.*White Spot/);
+    expect(s.advice[1]).toMatch(/dead fish/);
+  });
+
+  it("a dead fish is never hidden behind hints that stay for days", () => {
+    const body = { species: "Tetra", hunger: 0.3, dead: 12 };
+    const cases: Parameters<typeof deriveStats>[0][] = [
+      // Chlorine gasses off slowly, and a hungry fish is hungry again
+      // tomorrow.
+      { fish: [body, { species: "Guppy", hunger: 0.95, state: "drift" }],
+        aquarium: { chlorine: 0.5 } },
+      // Low oxygen, and a fish whose medicine is still dissolving.
+      { fish: [body, { species: "Guppy", hunger: 0.3, sick: 0 }],
+        aquarium: { oxygenSat: 0.2, doses: [{ id: 1100, ml: 150 }] } },
+      // One starving fish among fed ones.
+      { fish: [body, { species: "Betta", hunger: 0.95, state: "drift" },
+               { species: "Guppy", hunger: 0.1, state: "drift" },
+               { species: "Molly", hunger: 0.1, state: "drift" }],
+        aquarium: { chlorine: 0.5 } },
+    ];
+    for (const c of cases) {
+      const { advice } = deriveStats({ ...base, ...c });
+      expect(advice).toHaveLength(2);
+      expect(advice[0]).toMatch(/[Cc]hlorine|[Oo]xygen/);
+      expect(advice[1]).toMatch(/A dead fish is fouling the water/);
+    }
   });
 
   it("F9: all sick fish are named, not just the first", () => {
@@ -404,6 +427,57 @@ describe("deriveStats", () => {
       fish: [{ species: "Guppy", hunger: 0.3, sick: 7 }],
     });
     expect(s.advice.join(" ")).toMatch(/no known cure/i);
+  });
+
+  it("an incurable fish never gets half a cure while a medicine dissolves", () => {
+    const greenRemedy = { doses: [{ id: 1100, ml: 150 }] };
+    // Alone: nothing to wait for, nothing to use afterwards.
+    const alone = deriveStats({ ...base, aquarium: greenRemedy,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 7 }],
+    }).advice.join(" ");
+    expect(alone).toMatch(/Guppy has ARDS/);
+    expect(alone).toMatch(/no known cure/i);
+    expect(alone).not.toMatch(/use no|wait/i);
+
+    // Beside a fish the dose does cure: that one's hint stays whole.
+    const mixed = deriveStats({ ...base, aquarium: greenRemedy,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 },
+             { species: "Tetra", hunger: 0.3, sick: 7 }],
+    }).advice.join(" ");
+    expect(mixed).toMatch(/Tetra has ARDS/);
+    expect(mixed).toMatch(/Green Remedy is in the water and working/);
+    expect(mixed).toMatch(/ARDS has no known cure/);
+    expect(mixed).not.toMatch(/needs/);
+
+    // Beside a fish that needs another medicine.
+    const wrong = deriveStats({ ...base, aquarium: greenRemedy,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 5 },
+             { species: "Tetra", hunger: 0.3, sick: 7 }],
+    }).advice.join(" ");
+    expect(wrong).toMatch(/then use Rust Remedy\./);
+    expect(wrong).toMatch(/doesn't treat Red Rust\./);
+    expect(wrong).toMatch(/ARDS has no known cure/);
+
+    // Nothing in the water: one medicine for the curable fish.
+    const dry = deriveStats({ ...base,
+      fish: [{ species: "Guppy", hunger: 0.3, sick: 0 },
+             { species: "Tetra", hunger: 0.3, sick: 7 }],
+    }).advice.join(" ");
+    expect(dry).toMatch(/treat the tank with Green Remedy/);
+    expect(dry).toMatch(/ARDS has no known cure/);
+  });
+
+  it("says which illness needs which medicine while one is working", () => {
+    const hint = (sick: number[], id: number): string =>
+      deriveStats({ ...base, aquarium: { doses: [{ id, ml: 150 }] },
+        fish: sick.map((d) => ({ species: `Fish ${d}`, hunger: 0.3, sick: d })),
+      }).advice.join(" ");
+    // Green Remedy works on White Spot; one medicine for both the others.
+    expect(hint([0, 5, 6], 1100))
+      .toMatch(/Red Rust and Red Rust B need Rust Remedy; wait/);
+    // Methylene Blue works on White Spot; two medicines for the others.
+    expect(hint([0, 2, 5], 1200))
+      .toMatch(/Bellworm needs Green Remedy; Red Rust needs Rust Remedy; wait/);
   });
 
   it("name cap: more than three sick fish with the same disease shows 'and N more'", () => {
