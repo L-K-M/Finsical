@@ -10,6 +10,13 @@
   and two startup screens after every crash. The tank page now notes
   its lease in the tab's session storage, and its successor takes that
   lease back.
+- An alert in a small tank window is readable again. Alerts sit on the
+  screen inside the computer case, but in a window shrunk to a
+  desk-corner size that screen is a hundred-odd pixels across: the
+  first-launch welcome ran off the bottom of the window with its buttons
+  out of sight, and a fish's death notice broke off mid-word. Whenever
+  the screen cannot hold a readable dialog, the alert now covers the
+  window instead.
 ## 0.10.0 - 2026-12-27
 
 - Linux releases include an `.rpm` for Fedora and openSUSE. It is the
