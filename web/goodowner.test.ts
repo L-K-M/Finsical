@@ -1,14 +1,15 @@
-/** The good-owner test (good-owner.txt): an owner who looks at the
- *  tank once or twice a day, reads exactly the care hints Tank Stats
- *  would show (the real deriveStats over a sendState-shaped payload)
- *  and does what they say — nothing else — must keep at least 90 %
- *  of 1, 6 and 24 fish alive for 90 days.
+/** The good-owner guard test: an owner who looks at the tank once or
+ *  twice a day, reads exactly the care hints Tank Stats would show
+ *  (the real deriveStats over a sendState-shaped payload) and does
+ *  what they say — nothing else — must keep at least 90 % of 1, 6 and
+ *  24 fish alive for 90 days.
  *
  *  Fails on main and on #562 (one pinch per press starves; the
  *  chlorine hint makes twice-daily owners dose Chlorine Remover,
- *  which adds ammonia). The full grid (3 rhythms x 4 sizes x 10
- *  seeds) runs as goodowner-scratch harness batches through the
- *  test-queue; this file is the fast guard for CI. */
+ *  which adds ammonia). The full 90-day grid (3 visit rhythms x 4
+ *  fish counts x 10 seeds, run as batched harness jobs outside CI)
+ *  pinned the numbers quoted in web/statsmodel.ts; this file is the
+ *  fast guard for CI. */
 import { describe, expect, it } from "vitest";
 import { Sim, PELLET_UNITS, MAX_UNEATEN } from "../core/sim.js";
 import { hungerOf } from "../core/aquarium/life.js";
@@ -17,7 +18,7 @@ import { MEDICINES } from "../core/aquarium/disease.js";
 import { deriveStats, type StatsInput } from "./statsmodel.js";
 
 const HUNGER_SNACK = 0.1; // foodFor's seek gate, core/sim.ts
-const STEP_MIN = 60;       // 60 tank minutes per step, as the harness
+const STEP_MIN = 60;       // 60 tank minutes per step, as the full-grid runs
 const ROT_MIN = 45 / 60;   // a pellet rots after 0.75 tank-min
 
 function payload(sim: Sim, food: number, foodSettled: number): StatsInput {
