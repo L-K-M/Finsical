@@ -79,6 +79,7 @@ import { THERMO_H, THERMO_W, thermoCanvas, thermoTip }
 import { decodeImage } from "./decode.js";
 import { bootActive, bootPhase, drawBoot, fadeProgress, paradeIcon }
   from "./boot.js";
+import { CardBox } from "./cardbox.js";
 import { acceptsTankIntent, fishThumbKey, inNativeShell, openBus }
   from "./bus.js";
 import { claimTank } from "./tankclaim.js";
@@ -1135,6 +1136,8 @@ let infoCard: {
   health: HTMLElement; hunger: HTMLElement; mood: HTMLElement; fish: Fish;
   /** The rename field, while the name is being edited. */
   edit: HTMLInputElement | null;
+  /** The card's cached box — measured only when its text changes. */
+  box: CardBox;
 } | null = null;
 
 /** Give `f` the name `raw` (cleaned; blank clears it back to the
@@ -1173,6 +1176,7 @@ function editInfoName(): void {
     card.edit = null;
     card.name.textContent = fishLabel(card.fish);
     if (input.isConnected) input.replaceWith(card.name);
+    card.box.invalidate(); // the field and the name differ in width
     if (infoCard === card) layoutInfo();
   };
   input.addEventListener("keydown", (e) => {
@@ -1190,6 +1194,7 @@ function editInfoName(): void {
   input.addEventListener("blur", () => finish(true));
   card.edit = input;
   card.name.replaceWith(input);
+  card.box.invalidate(); // the field is wider than the name button
   input.focus({ preventScroll: true });
   input.select();
 }
@@ -1239,7 +1244,7 @@ function openInfo(f: Fish): void {
   // #machine, so a card inside it slid under the glass reflections.
   document.body.appendChild(root);
   infoCard = { root, name, kind, health, hunger, mood, fish: f,
-              edit: null };
+              edit: null, box: new CardBox() };
   // The card gates the dot like the other overlays — the arrow comes
   // back until the card closes, not just on the next pointer move.
   laserCursor();
@@ -1259,7 +1264,15 @@ function layoutInfo(): void {
   // Fixed on body, so card space is viewport coordinates.
   const r = pictureRect();
   const at = tankToClient(f.x, f.y, r);
-  const cw = card.root.offsetWidth, ch = card.root.offsetHeight;
+  // The card's box changes only when its text does (or the rename
+  // field opens), so the CardBox measures it then — not every frame.
+  // A layout read here forces a synchronous layout whenever anything
+  // else wrote styles since the last frame (a pointermove positioning
+  // the fish tip, say), which is what made an open card cost a layout
+  // per frame.
+  const { w: cw, h: ch } = card.box.get(() => ({
+    w: card.root.offsetWidth, h: card.root.offsetHeight,
+  }));
   let px = at.x - cw / 2;
   let py = at.y - ch - 8;
   if (py < r.top) py = at.y + 16; // too near the surface: go under
@@ -1279,19 +1292,52 @@ function layoutInfo(): void {
     ? conditionLabel(conditionOf(f)) : stateLabel(f.state);
   // A rename from Overview lands here too. The title waits while the
   // field is up, so the edit isn't overwritten under the typing.
+  // Every write below can resize the card, so each one marks the
+  // cached box stale for the next frame's single re-measure.
+  let changed = false;
   const label = fishLabel(f);
-  if (!card.edit && card.name.textContent !== label)
+  if (!card.edit && card.name.textContent !== label) {
     card.name.textContent = label;
+    changed = true;
+  }
   const kind = f.name ? f.species || "Fish" : "";
-  if (card.kind.textContent !== kind) card.kind.textContent = kind;
-  card.kind.hidden = !kind;
-  if (card.health.textContent !== health)
+  if (card.kind.textContent !== kind) {
+    card.kind.textContent = kind;
+    changed = true;
+  }
+  if (card.kind.hidden !== !kind) {
+    card.kind.hidden = !kind;
+    changed = true;
+  }
+  if (card.health.textContent !== health) {
     card.health.textContent = health;
-  if (card.hunger.textContent !== hunger)
+    changed = true;
+  }
+  if (card.hunger.textContent !== hunger) {
     card.hunger.textContent = hunger;
-  card.hunger.hidden = !hunger;
-  if (card.mood.textContent !== mood) card.mood.textContent = mood;
+    changed = true;
+  }
+  if (card.hunger.hidden !== !hunger) {
+    card.hunger.hidden = !hunger;
+    changed = true;
+  }
+  if (card.mood.textContent !== mood) {
+    card.mood.textContent = mood;
+    changed = true;
+  }
+  if (changed) card.box.invalidate();
 }
+
+// The window changing (zoom, a display's scale, font metrics settling)
+// can resize the card without any text write: re-measure next frame.
+window.addEventListener("resize", () => {
+  if (infoCard) infoCard.box.invalidate();
+});
+// The bitmap fonts load asynchronously; a card opened before they
+// settle would keep a box measured against the fallback font.
+void document.fonts?.ready.then(() => {
+  if (infoCard) infoCard.box.invalidate();
+});
 
 // A knocking spree gets the public aquarium's sign (web/scold.ts).
 const SCOLD_KEY = "finsical:scoldSign";
