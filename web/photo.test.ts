@@ -87,16 +87,32 @@ describe("photoToIndexed", () => {
     expect(transitions).toBeGreaterThan(4);
   });
 
-  it("maps transparent pixels (alpha < 128) to index 0", () => {
+  it("composites transparent pixels over the tank blue, not black", () => {
     const img = photoToIndexed(
       rgba(4, 4, (x) => x < 2 ? [255, 0, 0, 0] : [255, 0, 0, 255]),
       4, 4);
-    // Left half transparent -> index 0.
-    expect(img.idx[0]).toBe(0);
-    expect(img.idx[1]).toBe(0);
-    // Right half opaque -> red index (not 0).
-    expect(img.idx[2]).not.toBe(0);
-    expect(img.idx[3]).not.toBe(0);
+    // Left half transparent -> composited over #1a3a5c (tank blue),
+    // which quantizes to a dark blue palette entry, not index 0 (black).
+    const leftPalette = img.palette[img.idx[0]!];
+    expect(leftPalette).toBeDefined();
+    // The composited colour should be closer to the tank blue than to
+    // pure black or pure red.
+    const [r, g, b] = leftPalette!;
+    expect(b).toBeGreaterThan(r); // blue-ish, not red or black
+    // Right half opaque -> red index.
+    const rightPalette = img.palette[img.idx[2]!];
+    expect(rightPalette![0]).toBeGreaterThan(rightPalette![2]); // red-ish
+  });
+
+  it("respects a custom transparentColor", () => {
+    const img = photoToIndexed(
+      rgba(2, 2, () => [0, 0, 0, 0]),
+      2, 2, { transparentColor: [255, 255, 255] });
+    // Fully transparent over white -> should quantize to a light entry.
+    const [r, g, b] = img.palette[img.idx[0]!]!;
+    expect(r).toBeGreaterThan(200);
+    expect(g).toBeGreaterThan(200);
+    expect(b).toBeGreaterThan(200);
   });
 
   it("handles a 1x1 image", () => {
@@ -383,5 +399,40 @@ describe("photoDimensions", () => {
     const dims = photoDimensions(pngHeader(8000, 8000));
     expect(dims).toEqual({ w: 8000, h: 8000 });
     expect(dims!.w * dims!.h).toBeGreaterThan(40_000_000);
+  });
+
+  it("skips JPEG fill bytes (FF FF) before a marker", () => {
+    // SOI + fill byte + APP0 + fill bytes + SOF0.
+    // Fill bytes (FF FF) are valid JPEG and Chromium decodes them.
+    const parts: number[] = [0xFF, 0xD8];
+    parts.push(0xFF, 0xFF, 0xE0, 0x00, 0x10); // fill + APP0
+    parts.push(...new Array(14).fill(0));
+    parts.push(0xFF, 0xFF, 0xFF, 0xC0, 0x00, 0x11, 0x08); // fills + SOF0
+    const v = new DataView(new ArrayBuffer(4));
+    v.setUint16(0, 600, false); v.setUint16(2, 800, false);
+    parts.push(v.getUint8(0), v.getUint8(1), v.getUint8(2), v.getUint8(3));
+    parts.push(0x03);
+    parts.push(...new Array(9).fill(0));
+    expect(photoDimensions(new Uint8Array(parts)))
+      .toEqual({ w: 800, h: 600 });
+  });
+
+  it("finds SOF past 64 KB (large APP segments)", () => {
+    // SOI + two 40 KB APP5 segments + SOF0. The SOF sits past 64 KB.
+    // The caller reads up to 256 KB, so the pre-decode gate still runs.
+    const parts: number[] = [0xFF, 0xD8];
+    for (let app = 0; app < 2; app++) {
+      parts.push(0xFF, 0xE5, 0x9C, 0x40); // APP5, length 40000
+      parts.push(...new Array(40000 - 2).fill(0));
+    }
+    parts.push(0xFF, 0xC0, 0x00, 0x11, 0x08); // SOF0
+    const v = new DataView(new ArrayBuffer(4));
+    v.setUint16(0, 600, false); v.setUint16(2, 800, false);
+    parts.push(v.getUint8(0), v.getUint8(1), v.getUint8(2), v.getUint8(3));
+    parts.push(0x03);
+    parts.push(...new Array(9).fill(0));
+    const data = new Uint8Array(parts);
+    expect(data.length).toBeGreaterThan(64 * 1024);
+    expect(photoDimensions(data)).toEqual({ w: 800, h: 600 });
   });
 });

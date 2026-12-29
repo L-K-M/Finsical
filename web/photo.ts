@@ -71,6 +71,8 @@ export function photoDimensions(
   // JPEG: FF D8 (SOI), then segments. Each segment is
   // FF <marker> <length:2 BE> <data:length-2>. SOF markers carry
   // the dimensions. Walk with a bound so damage cannot loop.
+  // Fill bytes (FF FF before a marker) are skipped — they are valid
+  // JPEG and Chromium decodes them fine.
   if (data.length >= 4 &&
       data[0] === 0xFF && data[1] === 0xD8 && data[2] === 0xFF) {
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
@@ -80,29 +82,36 @@ export function photoDimensions(
     for (let seg = 0; seg < maxSegments; seg++) {
       if (offset + 4 > data.length) return null; // truncated
       if (data[offset] !== 0xFF) return null; // damaged: expected marker
-      const marker = data[offset + 1]!;
+      // Skip fill bytes: FF FF ... FF <marker> — any number of FF
+      // bytes may precede the actual marker code.
+      let markerPos = offset + 1;
+      while (markerPos < data.length && data[markerPos] === 0xFF)
+        markerPos++;
+      if (markerPos >= data.length) return null; // truncated in fill
+      const marker = data[markerPos]!;
       // Standalone markers (no length): SOI, EOI, RST0-7, TEM.
       if (marker === 0xD8 || marker === 0xD9 ||
           (marker >= 0xD0 && marker <= 0xD7) || marker === 0x01) {
-        offset += 2;
+        offset = markerPos + 1;
         continue;
       }
-      if (offset + 4 > data.length) return null;
-      const segLen = view.getUint16(offset + 2, false);
+      if (markerPos + 3 > data.length) return null;
+      const segLen = view.getUint16(markerPos + 1, false);
       if (segLen < 2) return null; // damaged: length too small
       // SOF markers: C0-C3, C5-C7, C9-CB, CD-CF (not C4, C8, CC).
       const isSof = (marker >= 0xC0 && marker <= 0xCF) &&
         marker !== 0xC4 && marker !== 0xC8 && marker !== 0xCC;
       if (isSof) {
         // SOF: <len:2> <precision:1> <height:2 BE> <width:2 BE>
-        if (offset + 9 > data.length) return null; // truncated SOF
-        const h = view.getUint16(offset + 5, false);
-        const w = view.getUint16(offset + 7, false);
+        if (markerPos + 8 > data.length) return null; // truncated SOF
+        const h = view.getUint16(markerPos + 4, false);
+        const w = view.getUint16(markerPos + 6, false);
         if (w === 0 || h === 0) return null;
         return { w, h };
       }
-      // Skip this segment's data.
-      offset += 2 + segLen;
+      // Skip this segment's data. The segment starts at the FF that
+      // introduces the marker; its length covers marker + data.
+      offset = markerPos + 1 + segLen;
       if (offset > data.length) return null; // segment overruns file
     }
     return null; // no SOF found within bound
@@ -172,13 +181,21 @@ export interface PhotoConvertOptions {
   linearLight?: boolean;
   /** Palette to quantise to (defaults to MAC_PALETTE). */
   palette?: [number, number, number][];
+  /** Colour to composite transparent pixels over before quantizing.
+   *  Defaults to the tank's deep-water blue (#1a3a5c), so a logo-style
+   *  PNG with transparency blends into water rather than rendering as
+   *  a black hole. The main drop path pre-fills the canvas with this
+   *  same colour, so its pixels arrive already opaque. */
+  transparentColor?: [number, number, number];
 }
 
 /**
  * Convert RGBA pixels to an IndexedImage with Bayer 8x8 ordered
  * dithering. `rgba` is row-major, 4 bytes per pixel (R, G, B, A).
- * Transparent pixels (alpha < 128) map to palette index 0; the caller
- * is responsible for ensuring index 0 is the desired transparent key.
+ * Transparent pixels (alpha < 128) are composited over
+ * `opts.transparentColor` before quantizing — they never map to a
+ * palette entry directly, so the caller does not need to reserve
+ * index 0 as a transparent key.
  *
  * The dither threshold is added to each channel before quantization,
  * scaled by the cube step (51) so the pattern is visible but not
@@ -190,6 +207,7 @@ export function photoToIndexed(
     opts: PhotoConvertOptions = {}): IndexedImage {
   const palette = opts.palette ?? MAC_PALETTE;
   const linear = opts.linearLight ?? false;
+  const transparent = opts.transparentColor ?? [0x1a, 0x3a, 0x5c];
   const idx = new Uint8Array(w * h);
   const step = 51; // cube channel step, scales the dither threshold
 
@@ -203,10 +221,18 @@ export function photoToIndexed(
     for (let x = 0; x < w; x++) {
       const o = (y * w + x) * 4;
       const a = rgba[o + 3] ?? 255;
-      if (a < 128) { idx[y * w + x] = 0; continue; }
+      let r = rgba[o]!, g = rgba[o + 1]!, b = rgba[o + 2]!;
+
+      // Composite transparent and semi-transparent pixels over the
+      // tank-suitable colour rather than mapping them to index 0.
+      if (a < 255) {
+        const af = a / 255;
+        r = Math.round(r * af + transparent[0] * (1 - af));
+        g = Math.round(g * af + transparent[1] * (1 - af));
+        b = Math.round(b * af + transparent[2] * (1 - af));
+      }
 
       const threshold = BAYER_8X8[y % 8]![x % 8]! * step;
-      let r = rgba[o]!, g = rgba[o + 1]!, b = rgba[o + 2]!;
 
       if (linear) {
         // Dither in linear light, then convert back for palette match.
