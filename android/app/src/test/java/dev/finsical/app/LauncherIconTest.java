@@ -19,7 +19,7 @@ import org.junit.Test;
  */
 public class LauncherIconTest {
     private static final Path RES = Path.of("src/main/res");
-    private static final Path BUILD_SCRIPT = Path.of("../build.gradle.kts");
+    private static final Path BUILD_SCRIPT = Path.of("build.gradle.kts");
 
     private static String read(Path path) throws IOException {
         return Files.readString(path);
