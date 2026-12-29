@@ -84,6 +84,7 @@ import { THERMO_H, THERMO_W, thermoCanvas, thermoTip }
 import { decodeImage } from "./decode.js";
 import { bootActive, bootPhase, drawBoot, fadeProgress, paradeIcon }
   from "./boot.js";
+import { watchDevicePixelRatio } from "./resolution.js";
 import { acceptsTankIntent, fishThumbKey, inNativeShell, openBus }
   from "./bus.js";
 import { claimTank, LEASE_TTL_MS } from "./tankclaim.js";
@@ -3284,6 +3285,12 @@ function applyMachine(m: Machine): void {
   });
 }
 window.addEventListener("resize", layoutMachine);
+// A display's scale can change without a resize event — dragging the
+// window between a Retina and a non-Retina display with the same CSS
+// size, or a zoom that keeps it — and layoutMachine snapshots
+// devicePixelRatio into the raster's integer snap. Re-run it when the
+// ratio changes so the pixel art stays on the device grid.
+watchDevicePixelRatio(() => layoutMachine());
 // The first case commits synchronously: the shell must exist by the
 // page's load event (the native app reads it at didFinish), and the
 // decode staging that keeps a mid-session swap atomic has nothing to
