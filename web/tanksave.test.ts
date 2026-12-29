@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { AUTOSAVE_CAP, autosaveLabel, autosaveSummary, autosaveWhen,
-         BACKUP_KEY, clearUnreadable, installSave, isNewerSave, pushAutosave,
-         readAutosaves, readRaw, SAVE_KEY, SAVE_VERSION, stashUnreadable,
-         UNREADABLE_KEY, writeSave }
+import { AUTOSAVE_CAP, autosaveDue, autosaveLabel, autosaveSummary,
+         autosaveWhen, autosavesInTimeOrder, BACKUP_KEY, clearUnreadable,
+         installSave, isNewerSave, pushAutosave, readAutosaves, readRaw,
+         SAVE_KEY, SAVE_VERSION, stashUnreadable, UNREADABLE_KEY, writeSave }
   from "./tanksave.js";
 import type { StorageLike } from "./tanksave.js";
 
@@ -216,5 +216,29 @@ describe("newer saves", () => {
     expect(isNewerSave('{"v":"3"}')).toBe(false);          // not a number
     expect(isNewerSave('{"v":null}')).toBe(false);
     expect(isNewerSave('{"v":2.5,"fish":[]}')).toBe(true); // above 2, numeric
+  });
+});
+
+describe("autosave throttle and order", () => {
+  it("throttles a non-forced push to once per interval", () => {
+    // lastAt 0 is "never pushed"; epoch milliseconds dwarf the interval.
+    expect(autosaveDue(1_000_000, 0, false, 300_000)).toBe(true);
+    expect(autosaveDue(1_200_000, 1_000_000, false, 300_000)).toBe(false);
+    expect(autosaveDue(1_301_000, 1_000_000, false, 300_000)).toBe(true);
+    expect(autosaveDue(1_999_999, 1_000_000, true, 300_000)).toBe(true);
+  });
+
+  it("counts a clock set back as the interval having passed", () => {
+    // The wall clock went back an hour: the ring must not freeze until
+    // wall time catches up with the last entry.
+    expect(autosaveDue(1_000, 3_601_000, false, 300_000)).toBe(true);
+  });
+
+  it("sorts the ring into time order without touching the stored one", () => {
+    const ring = [{ at: 3_000, json: "c" }, { at: 1_000, json: "a" },
+                  { at: 2_000, json: "b" }];
+    expect(autosavesInTimeOrder(ring).map((a) => a.json))
+      .toEqual(["a", "b", "c"]);
+    expect(ring[0]!.at).toBe(3_000); // the input is unchanged
   });
 });

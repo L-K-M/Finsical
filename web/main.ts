@@ -83,9 +83,10 @@ import { bootActive, bootPhase, drawBoot, fadeProgress, paradeIcon }
 import { acceptsTankIntent, fishThumbKey, inNativeShell, openBus }
   from "./bus.js";
 import { claimTank } from "./tankclaim.js";
-import { autosaveLabel, autosaveSummary, clearUnreadable, installSave,
-         isNewerSave, localStore, pushAutosave, readAutosaves, readRaw,
-         SAVE_KEY, SAVE_VERSION, stashUnreadable, UNREADABLE_KEY, writeSave }
+import { autosaveDue, autosaveLabel, autosaveSummary, autosavesInTimeOrder,
+         clearUnreadable, installSave, isNewerSave, localStore, pushAutosave,
+         readAutosaves, readRaw, SAVE_KEY, SAVE_VERSION, stashUnreadable,
+         UNREADABLE_KEY, writeSave }
   from "./tanksave.js";
 import { docOpen, menuOpen, mountTankMenuBar, openClientWindow }
   from "./menubar.js";
@@ -599,10 +600,37 @@ function saveTank(): boolean {
 // before a destructive op, which passes force.
 const AUTOSAVE_EVERY_MS = 5 * 60_000;
 let lastAutosaveAt = 0;
-function autosave(json: string, force = false): void {
+/** Push one snapshot; false when the write didn't land (full or
+ * blocked store). A non-forced push is throttled by autosaveDue —
+ * a clock set back counts as the interval having passed, so it can't
+ * freeze the ring. */
+function autosave(json: string, force = false): boolean {
   const now = Date.now();
-  if (!force && now - lastAutosaveAt < AUTOSAVE_EVERY_MS) return;
-  if (pushAutosave(saveStore, json, now)) lastAutosaveAt = now;
+  if (!autosaveDue(now, lastAutosaveAt, force, AUTOSAVE_EVERY_MS))
+    return true; // throttled: nothing to write
+  if (!pushAutosave(saveStore, json, now)) return false;
+  lastAutosaveAt = now;
+  return true;
+}
+
+/** The words when the "as it was" copy could not be written. */
+const NO_COPY_TEXT =
+  "Finsical couldn't keep a copy of the tank as it was: storage is " +
+  "full or blocked.";
+/** Snapshot the tank as it is, then run `step`. When the store has no
+ * room for the copy, ask first — Empty Tank, Remove, Revert and fish
+ * removal go on without the copy only when the owner says so. */
+function withCopyThen(step: () => void): void {
+  if (autosave(JSON.stringify(tankSnapshot()), true)) { step(); return; }
+  showAlert({
+    icon: "caution",
+    text: NO_COPY_TEXT,
+    buttons: [
+      { title: "Go ahead", default: true,
+        action: (alert) => { alert.close(); step(); } },
+      { title: "Cancel", cancel: true },
+    ],
+  });
 }
 // ---- tank files -----------------------------------------------------------
 // A .fins file is the saved-tank JSON — how an aquarium moves between
@@ -665,7 +693,10 @@ tankFile.addEventListener("change", () => {
     }
     // The launch path does the rest: roster, add-ons, scenery. Write
     // and reload rather than swap a live tank out from under the sim.
-    // installSave keeps the outgoing tank recoverable under .bak first.
+    // The living tank joins the ring first, so Revert to… can bring
+    // it back (.bak stays as the second copy). installSave keeps the
+    // outgoing tank recoverable under .bak before writing.
+    autosave(JSON.stringify(tankSnapshot()), true);
     if (installSave(saveStore, JSON.stringify(parsed)) === "failed") {
       showAlert({ icon: "caution",
                   text: "The tank couldn't be saved — storage is " +
@@ -685,9 +716,9 @@ tankFile.addEventListener("change", () => {
 });
 function importTank(): void { tankFile.click(); }
 
-/** The autosave ring's entries that still parse as a tank, oldest first.
- * The buffer is as untrusted as localStorage: a damaged entry is skipped,
- * never installed. */
+/** The autosave ring's entries that still parse as a tank, oldest first
+ * in time. The buffer is as untrusted as localStorage: a damaged entry is
+ * skipped, never installed. */
 function revertEntries(): { at: number; json: string }[] {
   const out: { at: number; json: string }[] = [];
   for (const a of readAutosaves(saveStore)) {
@@ -695,13 +726,18 @@ function revertEntries(): { at: number; json: string }[] {
       if (parseTank(JSON.parse(a.json))) out.push(a);
     } catch { /* damaged entry: skip, don't abort the sheet */ }
   }
-  return out;
+  // A clock set back or a revert can leave the ring out of time order;
+  // the sheet reads in time order.
+  return autosavesInTimeOrder(out);
 }
 
 /** Tank ▸ Revert to…: a sheet of the ring's dated autosaves; picking one
  * throws away everything since it. */
 const REVERT_SHEET_MAX = 10;
 function revertTank(): void {
+  // A save from a newer Finsical must not be overwritten — not even by
+  // a revert.
+  if (saveIsNewer) { alertNewerSave(); return; }
   if (!tankOwner) {
     showAlert({
       icon: "note",
@@ -743,10 +779,14 @@ function revertTank(): void {
 }
 
 /** Install a picked autosave the way an import installs a .fins file:
- * the live tank joins the ring first (it stays the next revert point),
- * then SAVE_KEY takes the autosave and the page reloads into it. */
+ * the live tank joins the ring first (it stays the next revert point) —
+ * and when the store has no room for that copy, the owner is asked
+ * before the revert goes ahead. Then SAVE_KEY takes the autosave and
+ * the page reloads into it. */
 function revertTo(e: { at: number; json: string }): void {
-  autosave(JSON.stringify(tankSnapshot()), true);
+  withCopyThen(() => revertNow(e));
+}
+function revertNow(e: { at: number; json: string }): void {
   if (!writeSave(saveStore, SAVE_KEY, e.json)) {
     showAlert({ icon: "caution",
                 text: "The tank couldn't be saved — storage is " +
@@ -2381,12 +2421,17 @@ function onBusMessage(m: BusMsg): void {
     const f = sim.fish.find((x) => x.id === m.id);
     if (f) renameFish(f, m.name);
   } else if (m.op === "removeFish" && typeof m.id === "number") {
-    if (sim.removeFish(m.id)) {
-      audio.fishOut();
-      sweepThumbs();
-      saveTank();
-      requestPaint(); // the hole opens at once, even while paused
-    }
+    const id = m.id; // narrowed here; the closure below can't re-narrow m
+    // A fish leaving is worth a snapshot too — when the store has no
+    // room for it, ask before the fish is gone.
+    withCopyThen(() => {
+      if (sim.removeFish(id)) {
+        audio.fishOut();
+        sweepThumbs();
+        saveTank();
+        requestPaint(); // the hole opens at once, even while paused
+      }
+    });
   } else if (m.op === "removeAddon" &&
              typeof m.url === "string" && m.url !== "") {
     const url = m.url;
@@ -2490,8 +2535,17 @@ function removeAddon(url: string,
     postState();
     return;
   }
-  // A removal is the moment a revert earns its keep: snapshot first.
-  if (persist) autosave(JSON.stringify(tankSnapshot()), true);
+  // A removal is the moment a revert earns its keep: snapshot first —
+  // and when the store has no room for the copy, ask before removing.
+  if (persist) withCopyThen(() => removeAddonNow(url, opts, gone));
+  else removeAddonNow(url, opts, gone);
+}
+/** removeAddon's teardown, run after the "as it was" copy landed (or
+ * the owner went ahead without it). */
+function removeAddonNow(url: string,
+                        opts: { persist?: boolean; keepBytes?: boolean },
+                        gone: Importable[]): void {
+  const persist = opts.persist !== false;
   for (let i = installedAddons.length - 1; i >= 0; i--)
     if (installedAddons[i]!.url === url) installedAddons.splice(i, 1);
   // Species no remaining installed pack still provides — legacy fish
@@ -2569,9 +2623,12 @@ let tankEpoch = 0;
  * and the sound bank stay; scenery leaves with its add-on, so the
  * default gradient backdrop returns. */
 function emptyTank(): void {
+  // Empty Tank is the biggest throw-away there is: snapshot first —
+  // and when the store has no room for the copy, ask before emptying.
+  withCopyThen(emptyTankNow);
+}
+function emptyTankNow(): void {
   tankEpoch++;
-  // Empty Tank is the biggest throw-away there is: autosave first.
-  autosave(JSON.stringify(tankSnapshot()), true);
   // Nothing is left to reconcile: the empty roster is final (saves as
   // v=2), so a relaunch keeps the tank empty.
   rosterComplete = true;

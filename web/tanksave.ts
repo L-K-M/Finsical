@@ -103,6 +103,26 @@ export const AUTOSAVE_CAP = 20;
 
 export interface Autosave { at: number; json: string }
 
+/** True when an autosave should be written now: forced always; else
+ * only once `everyMs` has passed since `lastAt` — except when the
+ * wall clock went back (now < lastAt), which counts as the interval
+ * having passed, so a set-back clock can't freeze the ring until wall
+ * time catches up. */
+export function autosaveDue(now: number, lastAt: number, force: boolean,
+                            everyMs: number): boolean {
+  if (force) return true;
+  if (now < lastAt) return true;
+  return now - lastAt >= everyMs;
+}
+
+/** The ring in time order, oldest first — a clock set back or a
+ * revert can leave the stored order otherwise. The input is not
+ * mutated. */
+export function autosavesInTimeOrder(ring: readonly Autosave[]):
+    Autosave[] {
+  return [...ring].sort((a, b) => a.at - b.at);
+}
+
 /** The ring as stored; [] when absent or damaged. */
 export function readAutosaves(store: StorageLike): Autosave[] {
   const raw = readRaw(store, AUTOSAVE_KEY);
