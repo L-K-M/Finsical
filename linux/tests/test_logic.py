@@ -1095,6 +1095,39 @@ class TestMenuBar(unittest.TestCase):
         self.assertIsNone(logic.dbusmenu_shortcut("<Control>"))
 
 
+class TestWebFilesList(unittest.TestCase):
+    """Both packaging scripts must ship the same web files, and every
+    page web/ has must be in the list: a page the WEB_FILES lists miss
+    would be absent from the packages and 404 at run time (the build
+    scripts also compare dist/ against the list after npm run build)."""
+
+    def _web_files(self, name: str) -> tuple:
+        text = (LINUX_DIR / name).read_text(encoding="utf-8")
+        match = re.search(r"readonly WEB_FILES=\(([^)]*)\)", text)
+        assert match is not None, name
+        return tuple(match.group(1).split())
+
+    def test_both_scripts_list_the_same_web_files(self):
+        self.assertEqual(
+            self._web_files("build-deb.sh"),
+            self._web_files("build-tarball.sh"),
+        )
+
+    def test_every_web_page_and_its_bundle_are_listed(self):
+        listed = set(self._web_files("build-deb.sh"))
+        web_dir = LINUX_DIR.parent / "web"
+        pages = sorted(p.name for p in web_dir.glob("*.html"))
+        self.assertGreaterEqual(len(pages), 2)
+        for page in pages:
+            with self.subTest(page=page):
+                stem = page[: -len(".html")]
+                ts = "main.ts" if stem == "index" else stem + ".ts"
+                js = "bundle.js" if stem == "index" else stem + ".js"
+                self.assertTrue((web_dir / ts).is_file(), ts)
+                self.assertIn(page, listed)
+                self.assertIn(js, listed)
+
+
 class TestSandboxBlocked(unittest.TestCase):
     def test_blocked_only_when_restricted_and_unprofiled(self):
         self.assertTrue(logic.sandbox_blocked("1\n", "unconfined\n"))

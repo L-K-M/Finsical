@@ -65,6 +65,16 @@ RELEASE_DAY="$(date -u -d "@$SOURCE_DATE_EPOCH" +%F)"
 
 npm run build
 
+# dist/'s top-level files must be exactly WEB_FILES (assets/ and the
+# optional pack/ are copied whole below): a page or chunk the list
+# misses would ship a package that 404s at run time, so fail here.
+built_files="$(find dist -mindepth 1 -maxdepth 1 -type f -printf '%f\n' | sort)"
+listed_files="$(printf '%s\n' "${WEB_FILES[@]}" | sort)"
+if [[ "$built_files" != "$listed_files" ]]; then
+  diff <(printf '%s\n' "$built_files") <(printf '%s\n' "$listed_files") >&2 || true
+  die "dist/ top-level files differ from WEB_FILES; every built file must be listed there"
+fi
+
 umask 022
 WORK="$(mktemp -d)"
 trap 'rm -rf -- "$WORK"' EXIT
