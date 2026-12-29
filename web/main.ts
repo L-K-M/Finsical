@@ -46,7 +46,8 @@ import { clampDecorCopies, decorCopyRoom, decorRefusal, fetchAddon,
   from "./import.js";
 import { SWAY_AMP, SWAY_BANDS, swayOffset } from "./sway.js";
 import { fileSoundRecords, qualifySoundNames } from "../core/data/snd.js";
-import { isLocalPack, LOCAL_PREFIX, localPacks, packDelete, packGet, packPut,
+import { isLocalPack, LOCAL_PREFIX, localPacks, packDelete, packGet, packHas,
+         packPut,
          sndsGet, sndsMerge, sndsRemove } from "./store.js";
 import { coverCrop, decorCanvases, gravelKey, imageCanvas,
          isBackdropImage, isGravelImage,
@@ -1586,10 +1587,21 @@ interface OldBackdrop {
 }
 let oldBackdrop: OldBackdrop | null = null;
 
-/** Bumped by every change to the photo. A drop that began before the
- *  bump must not commit afterwards: Empty Tank, Remove and a newer
- *  photo all win over work still in flight. */
-let photoEpoch = 0;
+/** Bumped when the photo is taken away (Empty Tank, Remove, undo). A
+ *  drop that began before the bump must not commit afterwards. */
+let photoWipes = 0;
+
+/** Photo drops are numbered as they arrive, and the newest one wins
+ *  whichever is read first: a drop commits unless a later one has. */
+let photoDrops = 0;
+let photoCommitted = 0;
+
+/** One photo drop: its number, and the wipes seen when it began. */
+interface PhotoTicket { drop: number; wipes: number; }
+
+function photoCurrent(t: PhotoTicket): boolean {
+  return t.wipes === photoWipes && t.drop > photoCommitted;
+}
 
 /** The photo's store writes run one after another, so a put that lands
  *  after a wipe or a newer photo takes itself back out instead of
@@ -1657,14 +1669,14 @@ function photoStale(name: string): PhotoOutcome {
 /** Put `indexed` in as the photo backdrop under `name`, replacing an
  *  earlier photo. The bytes go in first: nothing the owner can see
  *  changes until they are stored, so a full store leaves the tank as
- *  it was, an earlier photo included. `token` is the photo's
- *  generation when the drop began. */
+ *  it was, an earlier photo included. `ticket` was taken when the
+ *  drop began. */
 async function installPhoto(name: string, indexed: IndexedImage,
-                            token: number): Promise<PhotoOutcome> {
+                            ticket: PhotoTicket): Promise<PhotoOutcome> {
   const bytes = new TextEncoder().encode(
     JSON.stringify(serializePhoto(indexed)));
   return photoWrite(async () => {
-    if (token !== photoEpoch) return photoStale(name);
+    if (!photoCurrent(ticket)) return photoStale(name);
     const record = installedAddons.find((a) => a.url === PHOTO_STORE_KEY);
     const prevName = record?.inner;
     const prevCv = backdropCv, prevSrc = backdropSrc;
@@ -1684,13 +1696,13 @@ async function installPhoto(name: string, indexed: IndexedImage,
         note: `Finsical couldn't save ${name} as the backdrop, so ` +
           "nothing was added; remove some add-ons to make room and " +
           "drop it again." };
-    if (token !== photoEpoch) {
-      // A wipe or a newer photo landed while the bytes were written:
-      // take them back out rather than overwrite what won.
+    if (!photoCurrent(ticket)) {
+      // The photo was taken away while the bytes were written: take
+      // them back out.
       await packDelete(PHOTO_STORE_KEY);
       return photoStale(name);
     }
-    photoEpoch++;
+    photoCommitted = ticket.drop;
     pickBackdrop([indexed], PHOTO_STORE_KEY, true);
     if (record) record.inner = name;
     else installedAddons.push(
@@ -1713,7 +1725,7 @@ async function installPhoto(name: string, indexed: IndexedImage,
  *  The backdrop falls back to the most recent remaining pack, as
  *  removing any scenery add-on does. */
 function uninstallPhoto(opts: { persist?: boolean } = {}): void {
-  photoEpoch++;
+  photoWipes++;
   oldBackdrop = null;
   for (let i = installedAddons.length - 1; i >= 0; i--)
     if (installedAddons[i]!.url === PHOTO_STORE_KEY)
@@ -1739,7 +1751,7 @@ function uninstallPhoto(opts: { persist?: boolean } = {}): void {
  *  what the drop came to, in one sentence. */
 async function handlePhotoDrop(name: string, file: File):
     Promise<PhotoOutcome> {
-  const token = photoEpoch;
+  const ticket: PhotoTicket = { drop: ++photoDrops, wipes: photoWipes };
   // Size gate before decoding: a huge file must not reach the decoder.
   if (file.size > PHOTO_MAX_BYTES)
     return { added: false, name,
@@ -1810,7 +1822,7 @@ async function handlePhotoDrop(name: string, file: File):
   const indexed = photoToIndexed(new Uint8Array(imageData.data.buffer),
     targetW, targetH, { linearLight: true });
 
-  const outcome = await installPhoto(name, indexed, token);
+  const outcome = await installPhoto(name, indexed, ticket);
   const isGif = /\.gif$/i.test(name) || file.type === "image/gif";
   return isGif ? { ...outcome, gif: true } : outcome;
 }
@@ -1819,11 +1831,12 @@ async function handlePhotoDrop(name: string, file: File):
  *  and the store disagree about: a record without bytes is a row with
  *  no picture, bytes without a record are an orphan, and a choice
  *  naming a photo nobody has is dead. All three are cleared here, so
- *  the tank never lists or remembers a photo it cannot show. */
+ *  the tank never lists or remembers a photo it cannot show. A store
+ *  that does not answer proves none of that: the photo stays listed
+ *  and the next launch tries again. */
 async function restorePhotoBackdrop(): Promise<void> {
   const record = installedAddons.find((a) => a.url === PHOTO_STORE_KEY);
-  let raw: Uint8Array | null = null;
-  try { raw = await packGet(PHOTO_STORE_KEY); } catch { raw = null; }
+  const raw = await packGet(PHOTO_STORE_KEY).catch(() => null);
   const indexed = raw ? deserializePhoto(raw) : null;
   if (record && indexed) {
     try {
@@ -1833,6 +1846,13 @@ async function restorePhotoBackdrop(): Promise<void> {
     } catch (e) {
       console.warn("photo backdrop restore failed:", e);
     }
+  }
+  // Only the owning window may settle what a save and the store
+  // disagree about; a view-only window's save can be out of date.
+  if (!tankOwner) return;
+  if (!raw && await packHas(PHOTO_STORE_KEY).catch(() => null) !== false) {
+    if (record) console.warn("photo backdrop: the store did not answer");
+    return;
   }
   let repaired = false;
   for (let i = installedAddons.length - 1; i >= 0; i--)
@@ -1864,7 +1884,7 @@ function undoPhotoBackdrop(): boolean {
     return false;
   }
   oldBackdrop = null;
-  photoEpoch++;
+  photoWipes++;
   backdropCv = prev.cv;
   backdropSrc = prev.src;
   if (prev.photoBytes) {

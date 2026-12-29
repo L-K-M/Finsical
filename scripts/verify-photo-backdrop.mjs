@@ -160,16 +160,17 @@ if (!localStorage.getItem('__fixture')) {
 }
 window.__decodeCalls = 0;
 window.__holdDecode = false;
-let releaseDecode = null;
-window.__releaseDecode = () => {
-  const done = releaseDecode; releaseDecode = null;
+const heldDecodes = [];
+/** Let a held decode go on, the oldest unless another is named. */
+window.__releaseDecode = (index = 0) => {
+  const [done] = heldDecodes.splice(index, 1);
   if (done) done();
 };
 const createBitmap = window.createImageBitmap.bind(window);
 window.createImageBitmap = async (...args) => {
   window.__decodeCalls++;
   if (window.__holdDecode)
-    await new Promise((done) => { releaseDecode = done; });
+    await new Promise((done) => { heldDecodes.push(done); });
   return createBitmap(...args);
 };
 window.__failPhotoPut = false;
@@ -182,6 +183,18 @@ IDBObjectStore.prototype.put = function (value, key) {
   }
   return result;
 };
+// A store that fails every question about the photo, as a browser whose
+// storage process is still coming back does.
+if (localStorage.getItem('__failPhotoRead'))
+  for (const op of ['get', 'count']) {
+    const ask = IDBObjectStore.prototype[op];
+    IDBObjectStore.prototype[op] = function (key) {
+      const result = ask.call(this, key);
+      if (typeof key === 'string' && key.startsWith('local:photo'))
+        this.transaction.abort();
+      return result;
+    };
+  }
 window.__exportBlob = null;
 const createObjectUrl = URL.createObjectURL.bind(URL);
 URL.createObjectURL = (blob) => { window.__exportBlob = blob; return createObjectUrl(blob); };
@@ -380,6 +393,33 @@ try {
       assert.equal(s.src, PHOTO);
       assert.ok(isColor(s.pixel, GREEN), `pixel ${s.pixel}`);
     });
+
+  for (const [order, releases] of [
+    ["the older", [["first.png", 0], ["second.png", 0]]],
+    ["the newer", [["second.png", 1], ["first.png", 0]]],
+  ])
+    await test(`of two photos dropped in a row the newer stays, with ${order} read first`,
+      async () => {
+        const tank = await openTank();
+        await evalJs("window.__decodeCalls = 0; window.__holdDecode = true;",
+                     tank);
+        await drop([["first.png", [...FIRST]]], tank);
+        await waitFor("window.__decodeCalls === 1", tank);
+        await drop([["second.png", [...SECOND]]], tank);
+        await waitFor("window.__decodeCalls === 2", tank);
+        for (const [name, index] of releases) {
+          await evalJs(`window.__releaseDecode(${index})`, tank);
+          await waitFor(`__probe.dropText().includes(${JSON.stringify(name)})`,
+                        tank);
+        }
+        for (const when of ["now", "after a restart"]) {
+          const s = await state(tank);
+          assert.ok(isColor(s.pixel, GREEN), `${when}: pixel ${s.pixel}`);
+          assert.deepEqual(s.addons.filter((a) => a.url === PHOTO)
+            .map((a) => a.inner), ["second.png"], when);
+          if (when === "now") await reload(tank);
+        }
+      });
 
   await test("Empty Tank while a photo is decoding wins, and stays won",
     async () => {
@@ -665,6 +705,26 @@ try {
       })()`, tank);
       await reload(tank);
       await assertNoPhoto(tank, "a record without bytes");
+    });
+
+  await test("a launch that cannot read the store keeps the photo for the next one",
+    async () => {
+      const tank = await openTank();
+      await dropPhoto("first.png", FIRST, tank);
+      await waitFor(`__probe.state().src === ${JSON.stringify(PHOTO)}`, tank);
+      const bytes = await stored(PHOTO, tank);
+      await evalJs("localStorage.setItem('__failPhotoRead', '1')", tank);
+      await reload(tank);
+      assert.notEqual((await state(tank)).src, PHOTO,
+                      "the store was read after all");
+      await evalJs("localStorage.removeItem('__failPhotoRead')", tank);
+      for (const when of ["the next launch", "the one after"]) {
+        await reload(tank);
+        const s = await state(tank);
+        assert.equal(s.src, PHOTO, `${when}: the photo is gone`);
+        assert.ok(isColor(s.pixel, RED), `${when}: pixel ${s.pixel}`);
+        assert.equal(await stored(PHOTO, tank), bytes, when);
+      }
     });
 } finally {
   await chrome?.close();
