@@ -82,8 +82,8 @@ import { bootActive, bootPhase, drawBoot, fadeProgress, paradeIcon }
 import { acceptsTankIntent, fishThumbKey, inNativeShell, openBus }
   from "./bus.js";
 import { claimTank } from "./tankclaim.js";
-import { clearUnreadable, installSave, localStore, readRaw, SAVE_KEY,
-         stashUnreadable, writeSave }
+import { clearUnreadable, installSave, isNewerSave, localStore, readRaw,
+         SAVE_KEY, SAVE_VERSION, stashUnreadable, UNREADABLE_KEY, writeSave }
   from "./tanksave.js";
 import { docOpen, menuOpen, mountTankMenuBar, openClientWindow }
   from "./menubar.js";
@@ -203,7 +203,7 @@ interface SavedTank {
  * belong to a newer version, not to us. */
 function parseTank(raw: unknown): SavedTank | null {
   const s = raw as SavedTank;
-  if ((s?.v !== 1 && s?.v !== 2) ||
+  if ((s?.v !== 1 && s?.v !== SAVE_VERSION) ||
       !Array.isArray(s.fish) || !Array.isArray(s.addons))
     return null;
   // Fish entries only need to be objects: the restore path's filter +
@@ -216,10 +216,37 @@ function parseTank(raw: unknown): SavedTank | null {
                  s.addons.length - addons.length, "malformed add-on(s)");
   return { ...s, addons };
 }
+/** True for the whole session when SAVE_KEY holds a save from a newer
+ * Finsical (a numeric v above SAVE_VERSION): this build shows a new
+ * tank instead and lets nothing write over that save — not pagehide,
+ * not Revert, not Import. */
+let saveIsNewer = false;
+/** The words for that situation, at launch and again at Import. */
+const NEWER_SAVE_TEXT =
+  "This tank was saved by a newer Finsical. This version can't read " +
+  "it, shows a new tank and will not save over it. Update Finsical.";
+function alertNewerSave(): void {
+  showAlert({
+    icon: "caution",
+    text: NEWER_SAVE_TEXT,
+    buttons: [{ title: "OK", default: true, cancel: true }],
+  });
+}
 const saveStore = localStore();
 function loadTank(): SavedTank | null {
   const raw = readRaw(saveStore, SAVE_KEY);
   if (raw === null) return null;
+  // A newer Finsical wrote this save. Show a new tank and keep the
+  // original aside — and via saveIsNewer this session never writes
+  // over it, so the sidecar is never cleared while SAVE_KEY still
+  // holds it. The tank survives until Finsical is updated.
+  if (isNewerSave(raw)) {
+    saveIsNewer = true;
+    console.warn("tank save is from a newer Finsical; kept as",
+                 UNREADABLE_KEY);
+    stashUnreadable(saveStore, raw);
+    return null;
+  }
   let s: SavedTank | null = null;
   try {
     const obj = JSON.parse(raw) as { addons?: unknown[] } | null;
@@ -487,6 +514,9 @@ if (!tankOwner) {
     buttons: [{ title: "OK", default: true, cancel: true }],
   });
 }
+// A save from a newer Finsical is unreadable here: say so at launch,
+// before anything can change.
+if (saveIsNewer) alertNewerSave();
 
 /** `rec` as saved: a decor record carries where each of its copies
  * stands, in tank order. A record with no copies in the tank (its pack
@@ -545,6 +575,10 @@ function noteSaveFailure(): void {
  * landed write. */
 function saveTank(): boolean {
   if (suppressSave) return true; // the import flow wrote SAVE_KEY itself
+  // A save from a newer Finsical stays untouched for the whole session
+  // — pagehide and the periodic save included. False tells the shells
+  // the quit save did not land either.
+  if (saveIsNewer) return false;
   if (!tankOwner) return false;
   const ok = writeSave(saveStore, SAVE_KEY, JSON.stringify(tankSnapshot()));
   if (ok) saveWarned = false;
@@ -591,6 +625,9 @@ tankFile.addEventListener("change", () => {
   const f = tankFile.files?.[0];
   tankFile.value = ""; // picking the same file twice must re-fire
   if (!f || !tankOwner) return;
+  // Importing over a newer Finsical's save would destroy it — refuse
+  // with the same words as at launch.
+  if (saveIsNewer) { alertNewerSave(); return; }
   // A saved tank is a few KB of JSON; anything bigger isn't one, and
   // a huge file would freeze the tab in JSON.parse before parseTank
   // ever saw it.

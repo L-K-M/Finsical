@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { BACKUP_KEY, clearUnreadable, installSave, readRaw, SAVE_KEY,
-         stashUnreadable, UNREADABLE_KEY, writeSave }
+import { BACKUP_KEY, clearUnreadable, installSave, isNewerSave, readRaw,
+         SAVE_KEY, SAVE_VERSION, stashUnreadable, UNREADABLE_KEY, writeSave }
   from "./tanksave.js";
 import type { StorageLike } from "./tanksave.js";
 
@@ -100,5 +100,29 @@ describe("installSave", () => {
     expect(failing.data.get(SAVE_KEY)).toBe('{"v":2,"old":true}');
     expect(failing.data.get(BACKUP_KEY)).toBe('{"v":2,"old":true}');
     expect(store.getItem(SAVE_KEY)).toBe('{"v":2,"old":true}');
+  });
+});
+
+describe("newer saves", () => {
+  it("names the newest save version this build writes", () => {
+    expect(SAVE_VERSION).toBe(2); // parseTank in main.ts accepts 1 and 2
+  });
+
+  it("reads a numeric v above SAVE_VERSION as a newer Finsical's save", () => {
+    expect(isNewerSave('{"v":3,"fish":[],"addons":[]}')).toBe(true);
+    expect(isNewerSave('{"v":99,"fish":["Ann","Bob","Cy"],"futureField":1}'))
+      .toBe(true);
+  });
+
+  it("reads this build's own versions and junk as not newer", () => {
+    expect(isNewerSave('{"v":1,"fish":[],"addons":[]}')).toBe(false);
+    expect(isNewerSave('{"v":2,"fish":[],"addons":[]}')).toBe(false);
+    expect(isNewerSave(null)).toBe(false);
+    expect(isNewerSave("{not json")).toBe(false);
+    expect(isNewerSave("null")).toBe(false);
+    expect(isNewerSave('{"fish":[]}')).toBe(false);      // no v at all
+    expect(isNewerSave('{"v":"3"}')).toBe(false);          // not a number
+    expect(isNewerSave('{"v":null}')).toBe(false);
+    expect(isNewerSave('{"v":2.5,"fish":[]}')).toBe(true); // above 2, numeric
   });
 });

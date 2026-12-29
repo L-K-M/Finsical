@@ -14,6 +14,22 @@ export const UNREADABLE_KEY = SAVE_KEY + ".unreadable";
 /** The outgoing tank, kept when an imported .fins replaces it. */
 export const BACKUP_KEY = SAVE_KEY + ".bak";
 
+/** The newest save version this build writes — main.ts's parseTank
+ * accepts v 1 and SAVE_VERSION. A save with a higher numeric v was
+ * written by a newer Finsical. */
+export const SAVE_VERSION = 2;
+
+/** True when `raw` parses as JSON with a numeric v above SAVE_VERSION:
+ * a tank saved by a newer Finsical. This build must show its own new
+ * tank instead, never write over that save, and keep it aside. */
+export function isNewerSave(raw: string | null): boolean {
+  if (raw === null) return false;
+  try {
+    const v = (JSON.parse(raw) as { v?: unknown } | null)?.v;
+    return typeof v === "number" && Number.isFinite(v) && v > SAVE_VERSION;
+  } catch { return false; }
+}
+
 /** localStorage narrowed to the save's operations — injectable for
  * tests. setItem may throw (quota exceeded, storage blocked); the reads
  * never do, but a hostile environment can, so callers still guard. */
