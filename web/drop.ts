@@ -252,7 +252,7 @@ export function hfsUnreadableNote(imageName: string,
   const n = unreadable.length;
   const shown = unreadable.slice(0, 5).map((p) => `“${p}”`).join(", ");
   return `${n} file${n === 1 ? " is" : "s are"} in ${imageName} but ` +
-    `not readable yet${n > 1 ? ` (${shown}${n > 5 ? ", …" : ""})` : ""}.`;
+    `not readable yet (${shown}${n > 5 ? ", …" : ""}).`;
 }
 
 /** Sniff and open a dropped disc image and take over what the present

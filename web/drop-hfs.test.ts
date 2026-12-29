@@ -150,7 +150,8 @@ describe("unpackHfsImage", () => {
 describe("hfsUnreadableNote", () => {
   it("names what is not readable yet", () => {
     expect(hfsUnreadableNote("AquaZone CD.dmg", ["Read Me.txt"]))
-      .toBe("1 file is in AquaZone CD.dmg but not readable yet.");
+      .toBe('1 file is in AquaZone CD.dmg but not readable yet ' +
+            '(“Read Me.txt”).');
     expect(hfsUnreadableNote("AquaZone CD.dmg", ["a", "b", "c", "d", "e", "f"]))
       .toBe('6 files are in AquaZone CD.dmg but not readable yet ' +
             '(“a”, “b”, “c”, “d”, “e”, …).');
