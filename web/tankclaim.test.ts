@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { beatLease, claimTank, LEASE_BEAT_MS, LEASE_TTL_MS,
-         readLease, releaseLease, tryClaim }
+         readLease, releaseLease, takesBack, tryClaim }
   from "./tankclaim.js";
-import type { LeaseStore } from "./tankclaim.js";
+import type { HeldStore, LeaseStore } from "./tankclaim.js";
 
 /** A localStorage-shaped fake: a single slot the tests can corrupt. */
 function fakeStore(): { store: LeaseStore;
@@ -13,6 +13,16 @@ function fakeStore(): { store: LeaseStore;
              clear: () => { v = null; } },
     setRaw: (x) => { v = x; },
   };
+}
+
+/** A sessionStorage-shaped fake for the lease id a context last held. */
+function fakeHeld(v: string | null = null): HeldStore {
+  return { get: () => v, set: (x) => { v = x; }, remove: () => { v = null; } };
+}
+
+/** Milliseconds since the stored lease was last stamped. */
+function leaseAge(store: LeaseStore): number {
+  return Date.now() - (readLease(store.get())?.at ?? 0);
 }
 
 afterEach(() => vi.useRealTimers());
@@ -184,6 +194,55 @@ describe("tank lease", () => {
     const c = claimTank(() => {}, racing);
     expect(c.owned).toBe(false);
     expect(readLease(racing.get())?.id).toBe("c");
+  });
+
+  it("the page reloaded after a crash takes its own dead lease back", () => {
+    vi.useFakeTimers();
+    // A renderer crash ends the page without a pagehide, so its lease
+    // is still fresh when the shell reloads: 0.5 s later on macOS.
+    const { store, setRaw } = fakeStore();
+    setRaw(JSON.stringify({ id: "a", at: Date.now() - 500 }));
+    let lost = 0;
+    const held = fakeHeld("a");
+    const c = claimTank(() => { lost++; }, store, held);
+    expect(c.owned).toBe(true);
+    expect(c.ownerGone()).toBe(false);
+    const id = readLease(store.get())?.id;
+    expect(id).not.toBe("a");
+    expect(held.get()).toBe(id); // the new page now holds this id
+    // It is the owner for real: its beat keeps the lease alive.
+    vi.advanceTimersByTime(LEASE_BEAT_MS);
+    expect(lost).toBe(0);
+    expect(leaseAge(store)).toBeLessThan(LEASE_BEAT_MS);
+  });
+
+  it("a stranger's fresh lease is not taken back, held id or none", () => {
+    const { store } = fakeStore();
+    tryClaim(store, "a", Date.now());
+    // Another tab: nothing held, or it held a lease that is long gone.
+    for (const v of [null, "b"]) {
+      const c = claimTank(() => {}, store, fakeHeld(v));
+      expect(c.owned).toBe(false);
+      expect(readLease(store.get())?.id).toBe("a"); // owner untouched
+    }
+  });
+
+  it("taking a dead lease back still yields to a live rival's write", () => {
+    vi.useFakeTimers();
+    const { store, setRaw } = fakeStore();
+    setRaw(JSON.stringify({ id: "a", at: Date.now() - 500 }));
+    // Our write over the dead lease races a live tab's claim.
+    const racing: LeaseStore = {
+      get: store.get,
+      set: (v) => { store.set(v);
+                    setRaw(JSON.stringify({ id: "c", at: Date.now() })); },
+      clear: store.clear,
+    };
+    const held = fakeHeld("a");
+    const c = claimTank(() => {}, racing, held);
+    expect(c.owned).toBe(false);
+    expect(readLease(store.get())?.id).toBe("c");
+    expect(held.get()).toBe("a"); // not ours to remember
   });
 
   it("onLost fires when the lease is stolen mid-session", () => {
