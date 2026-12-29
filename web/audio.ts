@@ -94,6 +94,51 @@ export const SLEEP_AFTER_MS = LEVEL_GLIDE_S * 6 * 1000;
  * matter what it is named. */
 export const EVENT_MAX_S = 20;
 
+/** Byte budget for decoded PCM across both sound banks (`buffers` +
+ * `imported`): a window left open for weeks must not accumulate every
+ * sound it has ever decoded. Float32 per channel: ~10 s of 44.1 kHz
+ * stereo is ~1.7 MB, so this is roughly two to three minutes of music.
+ * The oldest unused sounds evict first; a sound that is playing never
+ * evicts (see planSoundEvict). */
+export const SOUND_CACHE_BYTES = 24 * 1024 * 1024;
+
+/** Decoded size of a buffer in bytes: frames x channels x float32. */
+export function bufferBytes(b: { duration: number; sampleRate: number;
+                                   numberOfChannels: number }): number {
+  return Math.round(b.duration * b.sampleRate) * b.numberOfChannels * 4;
+}
+
+/** One bank entry considered for eviction, in eviction-priority order
+ *  (oldest/least-recently-used first — Map order, with find()/pick
+ *  moving a used entry to the end). */
+export interface SoundEntry {
+  bank: "imported" | "buffers";
+  name: string;
+  bytes: number;
+  /** True while a live source plays this buffer: never evicted. */
+  protected: boolean;
+}
+
+/** The entries to drop so the banks total at most `budget` bytes:
+ *  oldest unprotected first, stopping as soon as the budget holds.
+ *  Protected entries are skipped even when that leaves the total over
+ *  budget — a playing sound must never be pulled from under its
+ *  source (the source keeps the object alive, but the bank could not
+ *  find it again for a loop restart). */
+export function planSoundEvict(entries: readonly SoundEntry[],
+                               budget: number): SoundEntry[] {
+  let total = 0;
+  for (const e of entries) total += e.bytes;
+  const drop: SoundEntry[] = [];
+  for (const e of entries) {
+    if (total <= budget) break;
+    if (e.protected) continue;
+    drop.push(e);
+    total -= e.bytes;
+  }
+  return drop;
+}
+
 // The original game's sounds, by the names its 'snd ' resources carry
 // (core/data/sndbank.ts), lowercased for lookup.
 /** The filter's bubbling: the one sound the original loops, under all
@@ -282,6 +327,7 @@ export class TankAudio {
       }));
       for (const d of decoded) if (d) this.buffers.set(d.name, d.data);
     }
+    this.evictSounds();
     this.ambientAfterMerge();
   }
 
@@ -303,10 +349,45 @@ export class TankAudio {
       }));
       for (const d of decoded) if (d) this.imported.set(d.name, d.data);
     }
+    this.evictSounds();
     // A dropped bubbling sound can replace what's looping (or supply the
     // loop an earlier startAmbient found missing) — restart when the
     // buffer that would play now differs from the one currently selected.
     this.ambientAfterMerge();
+  }
+
+  /** Mark `name` in `map` as just used: Map order is the LRU order, so
+   *  delete+set moves it to the newest end. */
+  private touch(map: Map<string, AudioBuffer>, name: string): void {
+    const b = map.get(name);
+    if (b !== undefined) { map.delete(name); map.set(name, b); }
+  }
+
+  /** Drop the oldest unused decoded sounds until both banks together
+   *  fit SOUND_CACHE_BYTES. A buffer backing a live source (the ambient
+   *  loop, install feedback, a one-shot in flight) is protected: the
+   *  source keeps its object alive regardless, but the bank must still
+   *  find it for a loop restart. Evicting only drops the map entry. */
+  private evictSounds(): void {
+    const live = new Set<AudioBuffer>();
+    if (this.ambientSrc?.buffer) live.add(this.ambientSrc.buffer);
+    if (this.feedbackSrc?.buffer) live.add(this.feedbackSrc.buffer);
+    for (const s of this.oneShots) {
+      // Oscillators in the set carry no buffer; only buffer sources do.
+      const b = (s as { buffer?: AudioBuffer | null }).buffer;
+      if (b) live.add(b);
+    }
+    // Imported (user-dropped) entries evict before manifest ones; within
+    // a bank, Map order is oldest first because find()/pick touch on use.
+    const entries: SoundEntry[] = [];
+    for (const bank of ["imported", "buffers"] as const) {
+      const map = bank === "imported" ? this.imported : this.buffers;
+      for (const [name, buf] of map)
+        entries.push({ bank, name, bytes: bufferBytes(buf),
+                       protected: live.has(buf) });
+    }
+    for (const e of planSoundEvict(entries, SOUND_CACHE_BYTES))
+      (e.bank === "imported" ? this.imported : this.buffers).delete(e.name);
   }
 
   /** The restart rule after load() or addWavs() merged sounds in: a
@@ -576,6 +657,7 @@ export class TankAudio {
    * ambientAfterMerge rule without its non-empty guard. */
   removeWavs(names: Iterable<string>): void {
     for (const n of names) this.imported.delete(n);
+    this.evictSounds();
     // No non-empty guard here: deleting the loop's own sound must stop it.
     if (this.ambientWanted && this.ambientPick() !== this.ambientKey)
       this.restartAmbient();
@@ -589,6 +671,7 @@ export class TankAudio {
     this.feedbackGen++;
     this.stopFeedbackSource();
     const buf = this.imported.get(name);
+    if (buf) this.touch(this.imported, name); // played now — newest in LRU
     // Not through play() — but a feedback that answers the install
     // gesture itself may still wait out the lock, like play()'s
     // gesture retry. Without an activation (a remote relay, a drop
@@ -658,8 +741,10 @@ export class TankAudio {
             const n = name.toLowerCase();
             if (n === skip) continue;
             if (buf.duration <= EVENT_MAX_S
-                && (exact ? n === sub : substringHit(name, sub)))
+                && (exact ? n === sub : substringHit(name, sub))) {
+              this.touch(map, name); // used now — newest in the LRU
               return buf;
+            }
           }
     return null;
   }
@@ -672,7 +757,10 @@ export class TankAudio {
     const want = name.toLowerCase();
     for (const map of [this.imported, this.buffers])
       for (const [n, buf] of map)
-        if (n.toLowerCase() === want) return { name: n, buf };
+        if (n.toLowerCase() === want) {
+          this.touch(map, n); // the ambient pick counts as a use
+          return { name: n, buf };
+        }
     return null;
   }
 
