@@ -133,8 +133,8 @@ function medicineO2Cost(name: string): number {
 }
 
 /** How many label doses a disease needs before it is cured, estimated
- *  from its starting severity. Measured over 20 seeds per row (see
- *  Finsical-checks/medicines.txt): each 300ml dose releases about 15
+ *  from its starting severity. Measured over 20 seeds per disease:
+ *  each 300ml dose releases about 15
  *  effective batches, each reducing sickness by trunc(strength×ml/L),
  *  minus regrowth during the ~5h treatment — a net of about 15 points
  *  per dose. Diseases starting at severity 15 or above therefore need
@@ -433,8 +433,9 @@ function advice(st: TankStats, water: number): string[] {
   // "until they stop begging": begging ends at hunger 0.75, which is
   // one pellet for a small fish and measured to underfeed, while the
   // stomach empties in 18 h and three or four pellets a day rot on the
-  // gravel and foul the water (good-owner.txt). Two pellets per fish
-  // a day is the measured sweet spot.
+  // gravel and foul the water (16-63 % alive at 12-24 fish after 90
+  // days). Two pellets per fish a day is the measured sweet spot
+  // (92-100 % alive at 1-24 fish in the same runs).
   if (canFeed) {
     if (st.avgHunger !== null && st.avgHunger >= HUNGER_FEED)
       fishProblems.push({ urgency: 4, hint:
