@@ -16,6 +16,7 @@
     "verify:focus": "node scripts/verify-focus.mjs",
     "verify:menubar-touch": "node scripts/verify-menubar-touch.mjs",
     "verify:announce": "node scripts/verify-announce.mjs",
+    "verify:tank-focus": "node scripts/verify-tank-focus.mjs",
     "verify:tank-layouts": "node scripts/verify-tank-layouts.mjs",
     "verify:mac-scenery": "node scripts/verify-mac-scenery.mjs",
     "verify:crt-mapping": "node scripts/verify-crt-mapping.mjs",
