@@ -43,7 +43,8 @@ what they do, and the numbers are reimplemented game rules.
   per routine.
 - On launch the time since the last save is replayed in six-hour steps
   (`Simulate_All` with the catch-up flag): minimum intervals are waived,
-  fish don't chase food and medicines don't act on fish.
+  fish don't chase food and medicines act on fish in the same steps in
+  which they dissolve (see "Where Finsical differs" below).
 
 ## Water
 
@@ -169,9 +170,15 @@ no depth, so Finsical seeds one by the art's height.
 - **Waste breaks down linearly.** The original measured its waste from
   when it first appeared, so release sped up with age; Finsical uses the
   intended rate of a unit per six minutes.
-- **Medicine during catch-up** dissolves into the water without acting
-  on fish; the original kept it undissolved and then released the whole
-  dose at once as an overdose.
+- **Medicine during catch-up** acts on fish in the same steps in which
+  it dissolves; the original kept the dose undissolved until the next
+  live visit and then released the whole dose at once as an overdose.
+  Finsical's clock cap (MAX_DOSE_CLOCK) keeps each catch-up release the
+  same size as a 60-minute live step, so a closed laptop cannot release
+  an overdose — it simply lets the medicine finish curing while the
+  owner is away. (Before this change, Finsical dissolved the dose
+  during catch-up without acting on fish: the owner returned to
+  medicine gone and fish still sick.)
 - **The heater keeps regulating after a water change**; the original
   dropped its thermostat object until the tank was reloaded.
 - **New tanks start with aged water** (no chlorine), so a first tank
