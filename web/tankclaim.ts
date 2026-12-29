@@ -152,7 +152,12 @@ export function claimTank(onLost: () => void,
   if (typeof window !== "undefined") {
     window.addEventListener("pagehide", () => {
       clearInterval(beat);
-      releasing = true; // our own release is not a loss
+      // Our own release is not a loss — but only while the lease
+      // still names this tab. A tab whose hidden heartbeat never ran
+      // has already lost it: leaving releasing false keeps `owned`
+      // false for the saveTank listener that follows, so its older
+      // tank can't overwrite the new owner's.
+      if (readLease(storage.get())?.id === id) releasing = true;
       releaseLease(storage, id);
     });
     // A pagehide into the bfcache released the lease and stopped the

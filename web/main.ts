@@ -455,10 +455,9 @@ const claim = claimTank(() => {
   suppressSave = true;
   location.reload();
 });
-const tankOwner = claim.owned;
 /** Local view controls may change; only the owner persists shared preferences. */
 function savePreference(key: string, value: string): void {
-  if (!tankOwner) return;
+  if (!claim.owned) return;
   try { localStorage.setItem(key, value); }
   catch { /* storage unavailable */ }
 }
@@ -476,7 +475,7 @@ function readJsonPreference(key: string): unknown {
   try { return JSON.parse(localStorage.getItem(key) ?? "null"); }
   catch { return null; /* storage or JSON: defaults */ }
 }
-if (!tankOwner) {
+if (!claim.owned) {
   setInterval(() => { if (claim.ownerGone()) location.reload(); },
               1_500);
   showAlert({
@@ -568,7 +567,18 @@ document.body.appendChild(tankFile);
 tankFile.addEventListener("change", () => {
   const f = tankFile.files?.[0];
   tankFile.value = ""; // picking the same file twice must re-fire
-  if (!f || !tankOwner) return;
+  if (!f) return;
+  // A tab that lost the lease (or opened view-only) can't import: say
+  // so instead of letting the write land in the owner's save.
+  if (!claim.owned) {
+    showAlert({
+      icon: "note",
+      text: "Finsical is already open in another window. This copy is " +
+            "view only — it can't import a tank.",
+      buttons: [{ title: "OK", default: true, cancel: true }],
+    });
+    return;
+  }
   // A saved tank is a few KB of JSON; anything bigger isn't one, and
   // a huge file would freeze the tab in JSON.parse before parseTank
   // ever saw it.
@@ -984,7 +994,7 @@ const GRAB_SLOP_TOUCH = 5;
  * save), nor can an empty floor: each refusal says why. */
 function setArrange(on: boolean): boolean {
   if (on === arranging) return arranging;
-  if (on && !tankOwner) {
+  if (on && !claim.owned) {
     dropSay("This copy of the tank is view only.");
     return false;
   }
@@ -1947,7 +1957,7 @@ async function handleSounds(
   await audio.addWavs(recs)
     .catch((e) => console.warn("sound decode skipped:", e));
   // Persist best-effort — a quota failure logs, never breaks import.
-  if (tankOwner)
+  if (claim.owned)
     void sndsMerge(recs).catch((e) =>
       console.warn("snd persist failed:", e));
   // The Add-to-Tank click and the file drop are gestures; a context
@@ -1971,7 +1981,7 @@ const importPanel = mountImportPanel({
     if (bootT0 !== null) { paradeIcons.push(paradeIcon(it.section)); }
   },
   refuse: (it, fish) =>
-    !tankOwner ? "This copy of the tank is view only."
+    !claim.owned ? "This copy of the tank is view only."
       : fishRefusal(it.section, fish) ?? decorRefusal(decors, it),
   preview: previewOf,
 });
@@ -2022,7 +2032,7 @@ let stateTimer = 0, stateDue = 0, lastStatePost = 0;
  * shorter wait, never later. */
 function postState(minWait = STATE_MIN_MS): void {
   // A spectator stays silent — the owning tab answers the panels.
-  if (!tankOwner) return;
+  if (!claim.owned) return;
   const now = Date.now();
   const due = Math.max(now, lastStatePost + minWait);
   if (stateTimer && due >= stateDue) return;
@@ -2206,7 +2216,7 @@ function fishOutAfter(remove: () => void): void {
 }
 
 function onBusMessage(m: BusMsg): void {
-  if (!tankOwner) return; // view-only: the owner answers everything
+  if (!claim.owned) return; // view-only: the owner answers everything
   // A client can outlive this page load, so it cannot mutate its successor.
   if (!acceptsTankIntent(m, boot)) return;
   if (m.op === "hello") postState(HELLO_MIN_MS);
@@ -3517,7 +3527,7 @@ void (async () => {
     // An offer still due brings the sounds with the rest. A view-only
     // tab installs nothing: its writes (welcome state, starter sounds)
     // would land in the owner tab's origin without ever being saved here.
-    if (tankOwner)
+    if (claim.owned)
       backfillStarterSounds({
         welcomePending: offer !== null,
         hasSounds: storedSounds > 0 ||
@@ -3546,7 +3556,7 @@ void (async () => {
 const ORPHAN_AGE_MS = 10 * 60_000;
 async function sweepDroppedFiles(): Promise<void> {
   // A view-only tab's list isn't the saved one.
-  if (!tankOwner) return;
+  if (!claim.owned) return;
   const now = Date.now();
   for (const { url, at } of await localPacks()) {
     if (now - at < ORPHAN_AGE_MS || droppedInFlight.has(url) ||
@@ -3561,7 +3571,7 @@ async function sweepDroppedFiles(): Promise<void> {
 // stand-ins leave once a real fish is in; declining keeps them.
 // Only the owning tab may offer: the welcome writes shared state
 // (web/welcome.ts), and an answer here would stand in for the owner.
-if (offer && tankOwner) {
+if (offer && claim.owned) {
   showWelcome(offer, {
     install: (it) => installAddon(it, false),
     installed: stillListed,
@@ -3600,7 +3610,7 @@ async function walkEntry(ent: FileSystemEntry, prefix: string,
 // stands down too — its drops land nowhere a save can record, so the
 // cue must not promise one either.
 const dropAllowed = (): boolean =>
-  !alertOpen() && !docOpen() && tankOwner;
+  !alertOpen() && !docOpen() && claim.owned;
 let dragDepth = 0;
 const setDragging = (on: boolean): void => {
   document.body.classList.toggle("dragging", on);
