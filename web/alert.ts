@@ -124,7 +124,7 @@ const dialogKeys = new WeakMap<Alert, {
 // left alone (the alert window's own keydown handler covers those),
 // hidden or disconnected buttons do nothing, and only the frontmost
 // alert answers.
-window.addEventListener("keydown", (e) => {
+function dispatchKeys(e: KeyboardEvent): void {
   if (e.defaultPrevented || e.repeat) return;
   const alert = frontmost();
   if (!alert) return;
@@ -145,7 +145,17 @@ window.addEventListener("keydown", (e) => {
     b.classList.remove("osm-pressed");
     if (!b.disabled) b.click();
   }, 133); // FLASH_MS in osmium-ui
-});
+}
+
+// Registered when the first alert opens, not at import: this module
+// is also imported in Node (welcome.test.ts), where there is no
+// window. Once only, however many alerts open over the session.
+let keysBound = false;
+function ensureKeysBound(): void {
+  if (keysBound) return;
+  keysBound = true;
+  window.addEventListener("keydown", dispatchKeys);
+}
 
 /** True while any alert is up: the tank ignores taps meanwhile. */
 export function alertOpen(): boolean {
@@ -181,6 +191,7 @@ export function showAlert(spec: AlertSpec): Alert {
     registerSprites(ALERT_ICONS, ALERT_PALETTE);
     registered = true;
   }
+  ensureKeysBound();
   const scrim = div("alertscrim");
   const win = div("alertwin osm-system");
   win.setAttribute("role", "alertdialog");
