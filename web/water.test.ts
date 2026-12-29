@@ -6,7 +6,7 @@ import type { Lighting } from "../core/light.js";
 import { makeRng } from "../core/rng.js";
 import {
   bubbleOffset, bubblePops, bubbleSize, CAUSTIC_TILE_H, CAUSTIC_TILE_W, drawAir,
-  causticShimmer, causticTile, causticValue, feedPinch, feedRoom, murkParams,
+  causticShimmer, causticTile, causticValue, feederPinch, feedPinch, feedRoom, murkParams,
   MURK_BOTTOM, MURK_TOP, paintSmudges, pelletDrift, PINCH_CENTER_SPREAD,
   PINCH_MAX, PINCH_SPREAD, REFRACT_ROWS,
   refractShift, SMUDGE_ALPHA, SMUDGE_SPREAD, smudgePrint, sunFactor,
@@ -416,5 +416,26 @@ describe("glass smudges", () => {
     // Resets globalAlpha to 1 when it finishes — the file's draw
     // helpers share that convention; it does not restore a prior value.
     expect(ctx.globalAlpha).toBe(1);
+  });
+});
+
+describe("feederPinch (look before it feeds)", () => {
+  it("drops nothing while food still lies on the gravel", () => {
+    const rand = makeRng(11);
+    for (const uneaten of [1, 2, 6])
+      expect(feederPinch(rand, 5, uneaten)).toEqual([]);
+  });
+
+  it("drops nothing when nobody is hungry", () => {
+    expect(feederPinch(makeRng(12), 0, 0)).toEqual([]);
+  });
+
+  it("sizes the portion to the number of fish that eat", () => {
+    expect(feederPinch(makeRng(13), 1, 0).length).toBe(1);
+    expect(feederPinch(makeRng(13), 3, 0).length).toBe(3);
+    // a full tank is capped, not flooded
+    expect(feederPinch(makeRng(13), 24, 0).length).toBe(PINCH_MAX);
+    // the pellets are an ordinary pinch (first lands at once)
+    expect(feederPinch(makeRng(14), 4, 0)[0]!.delay).toBe(0);
   });
 });

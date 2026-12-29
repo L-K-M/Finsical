@@ -206,6 +206,16 @@ export interface PinchPellet {
   delay: number;
 }
 
+/** The auto-feeder's look before it feeds: nothing while food still
+ * lies on the gravel (it would only rot and foul the water), nothing
+ * when nobody is hungry, and otherwise a portion sized to the number
+ * of fish that will eat. Returns the pinch to drop — possibly empty. */
+export function feederPinch(rand: () => number, hungry: number,
+                            uneaten: number): PinchPellet[] {
+  if (uneaten > 0 || hungry <= 0) return [];
+  return feedPinch(rand, hungry);
+}
+
 /** A pinch of food scattered around the drop point: one pellet per
  * hungry fish, at least one and at most PINCH_MAX. A fixed 3-5 pellets
  * a feed gave a sated tank enough rotting waste to foul it within
