@@ -10,6 +10,7 @@ import type { SavedAquarium } from "../core/aquarium/aquarium.js";
 import { DEFAULT_CARE, sanitizeCare } from "../core/data/species.js";
 import type { SpeciesCare } from "../core/data/species.js";
 import { conditionLabel, eventText, noticeText } from "./lifecopy.js";
+import { MEDICINES } from "../core/aquarium/disease.js";
 import { decodeIndexedPng, loadAzpack, SpriteSheet } from "../core/data/azpack.js";
 import { isPack } from "../core/data/fsh.js";
 import { isBmp } from "../core/data/bmp.js";
@@ -422,7 +423,13 @@ function collectEvents(): void {
   for (const e of ev) {
     if (e.kind === "recovered") audio.recovery();
     const f = sim.fish.find((x) => x.id === e.fish);
-    pendingNotices.push(eventText(e, f?.name || f?.species || "A fish"));
+    const text = eventText(e, f?.name || f?.species || "A fish");
+    pendingNotices.push(text);
+    // The diary keeps what the notices only pass by: a fish falling
+    // ill, getting better or dying, named as its keeper knows it and
+    // with its cause. A death is noted here rather than from the
+    // swimmer's "dead" transition, so the cause is at hand.
+    recordMilestone(text, e.fish);
   }
   if (ev.length) { requestPaint(); saveTank(); }
 }
@@ -3226,6 +3233,8 @@ function changeWater(cfg: Partial<WaterChange> = {}): void {
   savePreference(CHANGE_KEY, JSON.stringify(waterChangeCfg));
   sim.changeWater(f, t);
   collectEvents();
+  recordMilestone(`Changed ${Math.round(f * 100)}% of the water at ` +
+                  `${t.toFixed(1)} °C`);
   audio.changeWater();
   requestPaint(); // the murk clears at once, even while paused
   saveTank(); // persists + pushes fresh state to open panels
@@ -3244,9 +3253,12 @@ function setHeater(t: unknown): void {
 function addMedicine(id: unknown, ml: unknown): void {
   if (typeof id !== "number" || typeof ml !== "number") return;
   runLife();
-  if (sim.aquarium.addMedicine(id, Math.min(10000, ml))) {
+  const amount = Math.min(10000, ml);
+  if (sim.aquarium.addMedicine(id, amount)) {
     audio.unlock();
     audio.feed();
+    const name = MEDICINES.find((m) => m.id === id)?.name;
+    if (name) recordMilestone(`Added ${Math.round(amount)} ml of ${name}`);
     saveTank();
   }
 }
@@ -4550,6 +4562,9 @@ let bellCalmTicks = 0;
  * bubble — a thin stream in daylight, not a fountain. */
 const PLANT_BUBBLE = 0.006;
 
+/** A line in the tank's diary (web/diary.ts keeps it with the save):
+ *  stamped now, in local time. What happens while the tank is away is
+ *  noted when the page catches up, not when it happened. */
 function recordMilestone(event: string, fishId?: number): void {
   const d = new Date(), p = (n: number) => String(n).padStart(2, "0");
   const ts = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ` +
@@ -4575,7 +4590,6 @@ function tickSim(): void {
     else if (e.type === "dead") {
       audio.dead();
       rosterChanged = true; // the roster shrank — don't resurrect it on reload
-      recordMilestone(`Fish ${e.fish.species || "Unknown"} died`, e.fish.id);
     } else if (e.type === "birth") {
       bindExtents(e.fish);
       splashAt(e.fish.x, e.fish.y, PUSH.newFish);

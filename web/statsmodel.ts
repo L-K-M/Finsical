@@ -10,7 +10,8 @@ import { HUNGER_SEEK, QUALITY_SEEK } from "../core/tuning.js";
 import { MEDICINES } from "../core/aquarium/disease.js";
 import { diseaseName } from "./lifecopy.js";
 import { fishLabel } from "./fishname.js";
-import { sanitizeDiary } from "./diary.js";
+import { latestEntry, sanitizeDiary } from "./diary.js";
+import type { DiaryEntry } from "./diary.js";
 
 export interface StatsFish {
   species?: string;
@@ -70,10 +71,13 @@ export interface TankStats {
   /** "Night (lights on at 08:00)" under the timer, else the phase. */
   lightLabel: string;
   uptimeMin: number;
-  /** Highest tank-age milestone reached, if any (the Fish Diary). */
+  /** Highest tank-age milestone reached, if any: shown while the
+   *  diary has nothing yet. */
   milestone: string | null;
-  /** Most recent milestone entry, or null. */
-  latestMilestone: string | null;
+  /** The diary's latest entry of note (diary.ts latestEntry), or null. */
+  latestDiary: string | null;
+  /** The diary, newest first, as Tank Stats' diary window lists it. */
+  diary: DiaryEntry[];
   /** Ordered care hints — the most urgent first, capped at two. */
   advice: string[];
   /** Names and diseases of the sick fish, and the count of bodies. */
@@ -156,7 +160,8 @@ export function deriveStats(s: StatsInput): TankStats {
     lightLabel: lightLabel(phase, s.lighting),
     uptimeMin,
     milestone: milestone(uptimeMin),
-    latestMilestone: diary[diary.length - 1]?.event ?? null,
+    latestDiary: latestEntry(diary)?.event ?? null,
+    diary: diary.slice().reverse(),
     advice: [],
     sick: fish.filter((f) => Number.isInteger(f.sick))
       .map((f) => ({ name: fishLabel(f), disease: f.sick! })),
