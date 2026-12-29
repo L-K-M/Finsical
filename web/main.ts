@@ -77,6 +77,8 @@ import { spotlightAlive } from "./spotlight.js";
 import { mountAnnouncer } from "./announce.js";
 import { THERMO_H, THERMO_W, thermoCanvas, thermoTip }
   from "./thermometer.js";
+import { idealBand, thermoReading, THERMO_MOVE_PX, THERMO_PRESS_MS }
+  from "./thermoread.js";
 import { decodeImage } from "./decode.js";
 import { bootActive, bootPhase, drawBoot, fadeProgress, paradeIcon }
   from "./boot.js";
@@ -750,28 +752,11 @@ function syncFeedHover(): void {
 
 // The tank's pointer handlers listen on #tank and on #crt, which
 // covers the glass while the tube draws.
-function onTankDown(e: PointerEvent): void {
-  if (bootT0 !== null) { skipBoot(); return; } // a click skips the boot
-  if (e.button !== 0) return; // ignore right/middle clicks
-  const p = tankPoint(e.clientX, e.clientY);
-  if (!p) return; // letterbox bar
-  if (alertOpen()) return; // the alert's scrim covers the tank anyway
-  audio.unlock(); // an ⌥-click is a gesture too
-  if (e.altKey) {
-    // ⌥-click is "Get Info": open the card on the fish under the
-    // pointer, or dismiss it when the water is empty.
-    const f = fishAtPoint(p);
-    if (f) openInfo(f); else closeInfo();
-    return;
-  }
-  // Arranging owns the press: it picks up a piece or does nothing, and
-  // runs paused too, since a piece's place is not sim time.
-  if (arranging) { grabDecor(e, p); return; }
-  // A paused tank ignores knocks and feeding — the ripples, splashes
-  // and pellets would freeze mid-animation and fire all at once on
-  // resume. ⌥-click Get Info above still works: the card reads the
-  // frozen sim fine.
-  if (paused) return;
+/** The feed-or-knock action on a press in the water, shared by the
+ * mouse's pointerdown and a touch tap's pointerup — the strip's long
+ * press defers the action so it can read instead. `p` is in tank
+ * coordinates. */
+function tankPressAction(p: { x: number; y: number }): void {
   if (isFeedZone(p.x, p.y, waterline)) {
     const pellet = sim.dropFood(p.x);
     if (pellet) {
@@ -803,6 +788,92 @@ function onTankDown(e: PointerEvent): void {
   }
   requestPaint();
 }
+
+function onTankDown(e: PointerEvent): void {
+  if (bootT0 !== null) { skipBoot(); return; } // a click skips the boot
+  if (e.button !== 0) return; // ignore right/middle clicks
+  const p = tankPoint(e.clientX, e.clientY);
+  if (!p) return; // letterbox bar
+  if (alertOpen()) return; // the alert's scrim covers the tank anyway
+  audio.unlock(); // an ⌥-click is a gesture too
+  if (e.altKey) {
+    // ⌥-click is "Get Info": open the card on the fish under the
+    // pointer, or dismiss it when the water is empty.
+    const f = fishAtPoint(p);
+    if (f) openInfo(f); else closeInfo();
+    return;
+  }
+  // Arranging owns the press: it picks up a piece or does nothing, and
+  // runs paused too, since a piece's place is not sim time.
+  if (arranging) { grabDecor(e, p); return; }
+  // The strip reads on a long press, even while paused — the hover
+  // tip reads it then too. A short tap still knocks, on release; a
+  // press that drifts was a drag and does nothing. Mouse pointers act
+  // on pointerdown as before: they can hover the reading.
+  if (e.pointerType === "touch" && e.isPrimary && overThermometer(p) &&
+      !anyOverlayOpen()) {
+    startThermoPress(e, p);
+    return;
+  }
+  // A paused tank ignores knocks and feeding — the ripples, splashes
+  // and pellets would freeze mid-animation and fire all at once on
+  // resume. ⌥-click Get Info above still works: the card reads the
+  // frozen sim fine.
+  if (paused) return;
+  tankPressAction(p);
+}
+
+// ---- the strip's long press -------------------------------------------
+// A touch press on the thermometer strip defers the knock so a long
+// press can read the strip instead — the way #535's long press opens
+// Get Info on the water. If #535 lands, its touch deferral covers the
+// strip too: the strip check in onTankDown must stay first, so the
+// reading wins over the card (the strip is on the glass, in front of
+// every fish, as tipForPoint already rules).
+let thermoPress: { pointerId: number; x: number; y: number;
+                   clientX: number; clientY: number; fired: boolean;
+                   timer: ReturnType<typeof setTimeout> } | null = null;
+
+function clearThermoPress(): void {
+  if (thermoPress) clearTimeout(thermoPress.timer);
+  thermoPress = null;
+}
+
+function startThermoPress(e: PointerEvent,
+                          p: { x: number; y: number }): void {
+  clearThermoPress();
+  // Capture pointerId now: the event object may be recycled by the
+  // time the timer fires, and a recycled event's pointerId can read
+  // as a different value (#535's wiring notes the same).
+  const pointerId = e.pointerId;
+  const press = { pointerId, x: p.x, y: p.y, clientX: e.clientX,
+                  clientY: e.clientY, fired: false,
+                  timer: setTimeout(() => {
+    if (thermoPress !== press) return;
+    press.fired = true;
+    readThermometer({ clientX: press.clientX, clientY: press.clientY });
+  }, THERMO_PRESS_MS) };
+  thermoPress = press;
+}
+
+window.addEventListener("pointermove", (e) => {
+  const press = thermoPress;
+  if (!press || e.pointerId !== press.pointerId) return;
+  if (Math.hypot(e.clientX - press.clientX, e.clientY - press.clientY) >
+      THERMO_MOVE_PX) clearThermoPress(); // a drag, not a press
+});
+window.addEventListener("pointerup", (e) => {
+  const press = thermoPress;
+  if (!press || e.pointerId !== press.pointerId) return;
+  clearThermoPress();
+  // A tap acts at the press point (where the finger landed, not the
+  // lift point); a long press already read, a drifted press did nothing.
+  if (!press.fired && !paused && !arranging && !alertOpen())
+    tankPressAction({ x: press.x, y: press.y });
+});
+window.addEventListener("pointercancel", (e) => {
+  if (thermoPress?.pointerId === e.pointerId) clearThermoPress();
+});
 // The nearest calm fish notices the hovering pointer and drifts over
 // to look — hunger and panic still outrank curiosity in the sim. The
 // pointer's last real move is kept here: a resting pointer loses the
@@ -3438,6 +3509,8 @@ window.addEventListener("keydown", (e) => {
     // Reuse without re-navigating: a reload would wipe the 90 s trend
     // window stats.ts keeps for the arrows.
     openClientWindow("stats");
+  } else if (bare && k === "t") {
+    readThermometer(); // bare T: the strip's reading, out loud
   }
 });
 
@@ -4113,6 +4186,51 @@ function overThermometer(p: { x: number; y: number }): boolean {
   return effects.thermometer &&
     p.x >= THERMO_X && p.x < THERMO_X + THERMO_W &&
     p.y >= THERMO_Y && p.y < THERMO_Y + THERMO_H;
+}
+
+/** The ideal band the fish here share, for the strip's reading. */
+function currentIdealBand() {
+  return idealBand(sim.fish.map((f) => {
+    const care = sim.careOf(f);
+    return { dead: f.life?.dead, min: care.tolerance.temp.idealMin,
+             max: care.tolerance.temp.idealMax };
+  }));
+}
+
+/** The strip's centre in client px, through the tube's warp when it
+ * is on (tankToClient maps it; pictureRect picks the surface). */
+function thermoClientCenter(): { clientX: number; clientY: number } {
+  const c = tankToClient(THERMO_X + THERMO_W / 2, THERMO_Y + THERMO_H / 2,
+                         pictureRect());
+  return { clientX: c.x, clientY: c.y };
+}
+
+/** Hide the reading's tip after a while: a keyboard press has no
+ * pointerleave to take it down, and a lifted finger leaves none
+ * either (onTankLeave's touch path restores the mouse's hover). */
+let readingTipTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Read the strip out loud and on the glass: bare T, or a long press
+ * on the strip. The words go to the one live region and to the one
+ * tooltip the page already has (#fishtip, the hover's), so a sighted
+ * keyboard user sees what a screen reader hears — no second tooltip
+ * system. `at` is where a press landed; a key press points at the
+ * strip itself. */
+function readThermometer(at?: { clientX: number; clientY: number }): void {
+  if (!effects.thermometer) {
+    say("The thermometer strip is off. The switch is in Preferences," +
+        " on the Effects pane.");
+    return;
+  }
+  const text = thermoReading(sim.aquarium.water.temp,
+                             sim.aquarium.heater.target,
+                             currentIdealBand());
+  say(text);
+  fishTip.textContent = text;
+  placeTip(at ?? thermoClientCenter());
+  clearTimeout(readingTipTimer);
+  readingTipTimer = setTimeout(() => { fishTip.style.display = "none"; },
+                               6000);
 }
 
 // Reduced motion freezes the ambient light (caustics, shafts, glint).

@@ -279,6 +279,7 @@ function shortcutsContent(c: HTMLElement): void {
     ["N", "Show or hide every fish's name"],
     ["J", "Shine a laser dot for the fish to chase"],
     ["S", "Open Tank Stats"],
+    ["T", "Read the thermometer strip"],
     ["⌘I / Ctrl-I", "Import add-ons"],
     ["Esc", "Close the front window"],
     ["Feed", "Click above the waterline"],
