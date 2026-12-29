@@ -1361,19 +1361,41 @@ class TestCrashExhaustedPanel(unittest.TestCase):
         self.assertTrue(limiter.allow_reload(41))
 
     def test_the_panel_words_are_the_agreed_ones(self):
-        """The macOS and Android shells show the same sentence and the
-        same two buttons (agreed through the review report files)."""
+        """The coordinator's words, identical on all three shells; each
+        shell pins them in one test like this one."""
+        self.assertEqual(logic.CRASH_PANEL_TITLE, "Finsical")
         self.assertEqual(
-            logic.CRASH_EXHAUSTED_SENTENCE,
-            "The tank's page keeps crashing, so Finsical stopped "
-            "reloading it.",
+            logic.CRASH_PANEL_TEXT,
+            "The tank keeps stopping, so Finsical no longer restarts "
+            "it by itself.",
+        )
+        self.assertEqual(
+            logic.CRASH_SAVED_FOUND, "The last saved tank is still here."
+        )
+        self.assertEqual(
+            logic.CRASH_SAVED_NONE, "No saved tank was found."
         )
         self.assertEqual(logic.CRASH_TRY_AGAIN_LABEL, "Try Again")
         self.assertEqual(
-            logic.CRASH_EXPORT_SAVED_LABEL,
-            "Export the Last Saved Tank\u2026",
+            logic.CRASH_EXPORT_SAVED_LABEL, "Export Saved Tank\u2026"
         )
-        self.assertNotIn("\n", logic.CRASH_EXHAUSTED_SENTENCE)
+        self.assertEqual(
+            logic.CRASH_START_EMPTY_LABEL, "Start with an Empty Tank"
+        )
+        self.assertNotIn("\n", logic.CRASH_PANEL_TEXT)
+        # The old save is kept under a second key, like the .unreadable
+        # sidecar, and never deleted.
+        self.assertEqual(
+            logic.TANK_STORE_SIDECAR_KEY, logic.TANK_STORE_KEY + ".unreadable"
+        )
+        self.assertIn(
+            logic.TANK_STORE_SIDECAR_KEY, logic.CRASH_EMPTY_KEPT_DETAIL
+        )
+
+    def test_start_empty_is_offered_after_the_second_failure_in_a_row(self):
+        self.assertFalse(logic.start_empty_offered(1))
+        self.assertTrue(logic.start_empty_offered(2))
+        self.assertTrue(logic.start_empty_offered(3))
 
     def test_the_store_key_is_the_page_s_save_key(self):
         """The helper page reads the same localStorage key the tank page
@@ -1423,6 +1445,63 @@ class TestStoredTankHelper(unittest.TestCase):
                 root.respond("/" + logic.STORED_TANK_PAGE).status,
                 logic.HTTP_NOT_FOUND,
             )
+
+    def test_the_start_empty_url_stays_on_the_app_origin(self):
+        self.assertTrue(
+            logic.START_EMPTY_URL.startswith(logic.APP_URL)
+        )
+        self.assertEqual(
+            logic.START_EMPTY_URL,
+            f"{logic.SCHEME}://app/{logic.START_EMPTY_PAGE}",
+        )
+
+    def test_the_start_empty_page_keeps_the_old_save_under_the_sidecar(self):
+        page = logic.start_empty_page().decode("utf-8")
+        script = logic.start_empty_script()
+        self.assertIn(script, page)
+        self.assertIn(logic.TANK_STORE_KEY, script)
+        self.assertIn(logic.TANK_STORE_SIDECAR_KEY, script)
+        self.assertIn("localStorage.removeItem", script)
+        self.assertIn(logic.START_EMPTY_OP, script)
+        # The page never deletes the sidecar: it only writes it.
+        self.assertNotIn(
+            "removeItem(" + repr(logic.TANK_STORE_SIDECAR_KEY), script
+        )
+        self.assertLess(len(page), 1024)
+
+    def test_the_start_empty_path_is_not_a_web_root_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = logic.WebRoot(d)
+            self.assertEqual(
+                root.respond("/" + logic.START_EMPTY_PAGE).status,
+                logic.HTTP_NOT_FOUND,
+            )
+
+    def test_parse_started_empty(self):
+        ok, kept, key = logic.parse_started_empty(
+            {"op": logic.START_EMPTY_OP, "kept": True,
+             "key": logic.TANK_STORE_SIDECAR_KEY}
+        )
+        self.assertTrue(ok)
+        self.assertTrue(kept)
+        self.assertEqual(key, logic.TANK_STORE_SIDECAR_KEY)
+        self.assertEqual(
+            logic.parse_started_empty(
+                {"op": logic.START_EMPTY_OP, "kept": False, "key": "k"}
+            ),
+            (True, False, "k"),
+        )
+        self.assertEqual(
+            logic.parse_started_empty({"op": "storedTank", "json": None}),
+            (False, False, ""),
+        )
+        self.assertEqual(logic.parse_started_empty("nope"), (False, False, ""))
+        self.assertEqual(
+            logic.parse_started_empty(
+                {"op": logic.START_EMPTY_OP, "kept": "yes", "key": 5}
+            ),
+            (False, False, ""),
+        )
 
     def test_parse_stored_tank(self):
         self.assertEqual(
