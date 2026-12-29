@@ -940,6 +940,20 @@ def tank_call_script(function: str) -> str:
     )
 
 
+def save_reply_warning(value: Any, error_message: Optional[str]) -> Optional[str]:
+    """What a quit-time save() reply means, as a warning to log — None
+    when the save landed. The page's save returns false when its write
+    did not land (full or blocked storage), and the call errors when
+    the page could not run it at all; either way the quit must not pass
+    as a saved tank."""
+    if error_message is not None:
+        return f"the tank could not save before quitting: {error_message}"
+    if value is False:
+        return ("the tank save did not land before quitting "
+                "(storage full or blocked)")
+    return None
+
+
 # ---------------------------------------------------------------------------
 # The tank's silhouette
 

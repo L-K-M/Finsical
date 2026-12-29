@@ -825,6 +825,22 @@ class TestScripts(unittest.TestCase):
             "'window.finsical.toggleArrange missing') })()",
         )
 
+    def test_save_reply_warning(self):
+        # A landed save (true, or the old undefined) logs nothing.
+        self.assertIsNone(logic.save_reply_warning(True, None))
+        self.assertIsNone(logic.save_reply_warning(None, None))
+        # A false reply means the page's write did not land.
+        self.assertEqual(
+            logic.save_reply_warning(False, None),
+            "the tank save did not land before quitting "
+            "(storage full or blocked)",
+        )
+        # A JS error from the call itself.
+        self.assertEqual(
+            logic.save_reply_warning(None, "boom"),
+            "the tank could not save before quitting: boom",
+        )
+
     def test_scripts_have_balanced_brackets(self):
         scripts = [
             logic.tank_call_script(f) for f in sorted(logic.TANK_FUNCTIONS)

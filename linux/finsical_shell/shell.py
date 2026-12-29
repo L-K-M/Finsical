@@ -216,10 +216,11 @@ class FinsicalApp(Gtk.Application):
         if self.tank is None:
             finish(False)
             return
-        def saved(_value: Any, error: Optional[GLib.Error]) -> None:
-            if error is not None:
-                log.warning("the tank could not save before quitting: %s",
-                            error.message)
+        def saved(value: Any, error: Optional[GLib.Error]) -> None:
+            warning = logic.save_reply_warning(
+                value, error.message if error is not None else None)
+            if warning is not None:
+                log.warning("%s", warning)
             finish(False)
 
         self.tank.page.evaluate(logic.tank_call_script("save"), saved)

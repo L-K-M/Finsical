@@ -1,0 +1,77 @@
+/**
+ * Where the tank save lives in localStorage, kept out of main.ts so vitest
+ * can drive it with a fake store (the tankclaim.test.ts LeaseStore pattern).
+ * main.ts owns the schema (SavedTank/parseTank); this module owns the keys
+ * and whether a write actually landed.
+ *
+ * The keys are part of the on-disk contract — verify scripts and older
+ * builds read the same literals, so they stay here, defined once.
+ */
+export const SAVE_KEY = "finsical:tank";
+/** A partly-unreadable save kept aside, so a parser bug or a corrupt
+ * write can't destroy the user's tank for good. */
+export const UNREADABLE_KEY = SAVE_KEY + ".unreadable";
+/** The outgoing tank, kept when an imported .fins replaces it. */
+export const BACKUP_KEY = SAVE_KEY + ".bak";
+
+/** localStorage narrowed to the save's operations — injectable for
+ * tests. setItem may throw (quota exceeded, storage blocked); the reads
+ * never do, but a hostile environment can, so callers still guard. */
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+/** The page's localStorage as a StorageLike. Reads swallow storage-off
+ * errors (private mode); writes propagate, so writeSave can report them. */
+export function localStore(): StorageLike {
+  return {
+    getItem: (k) => {
+      try { return localStorage.getItem(k); } catch { return null; }
+    },
+    setItem: (k, v) => { localStorage.setItem(k, v); },
+    removeItem: (k) => { try { localStorage.removeItem(k); }
+                         catch { /* storage off */ } },
+  };
+}
+
+/** Read a raw value; null when absent or unreadable. */
+export function readRaw(store: StorageLike, key: string): string | null {
+  try { return store.getItem(key); } catch { return null; }
+}
+
+/** Write `json` at `key`. False when the write threw — a full or blocked
+ * store must read as "not saved", never as success. */
+export function writeSave(store: StorageLike, key: string,
+                          json: string): boolean {
+  try { store.setItem(key, json); return true; }
+  catch { return false; }
+}
+
+/** Keep a partly-unreadable save aside under UNREADABLE_KEY. Best-effort:
+ * the sidecar is a courtesy copy, its failure changes nothing. */
+export function stashUnreadable(store: StorageLike, raw: string): void {
+  try { store.setItem(UNREADABLE_KEY, raw); } catch { /* best-effort */ }
+}
+
+/** Drop the sidecar once the live save reads clean again, so a recovered
+ * tank doesn't leave the ghost copy behind forever. */
+export function clearUnreadable(store: StorageLike): void {
+  try { store.removeItem(UNREADABLE_KEY); } catch { /* storage off */ }
+}
+
+export type InstallResult = "written" | "failed";
+
+/** Install an imported tank: the outgoing save stays recoverable under
+ * BACKUP_KEY (skipped when there is none — an empty string isn't valid
+ * JSON and would need special-casing later), then the new JSON goes in.
+ * "failed" means SAVE_KEY still holds the outgoing tank. */
+export function installSave(store: StorageLike,
+                            json: string): InstallResult {
+  try {
+    const prior = store.getItem(SAVE_KEY);
+    if (prior !== null) store.setItem(BACKUP_KEY, prior);
+  } catch { /* backup is best-effort */ }
+  return writeSave(store, SAVE_KEY, json) ? "written" : "failed";
+}
