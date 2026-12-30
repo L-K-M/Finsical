@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { MACHINES } from "./machines.js";
 
-// Ideas.txt #15: no test proves every machine name fits the list.
+// Every machine name has to fit the list.
 // The Preferences machine list is 190px wide at the designed layout
 // (#pfmachines) and 140px at the narrow layout (#524's media query).
 // Rows have 4px left padding (app.css: #pfmachines .osm-row).
