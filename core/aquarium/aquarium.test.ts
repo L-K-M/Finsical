@@ -415,6 +415,21 @@ describe("review round 1", () => {
       expect(vitalityAt(99, age, DEFAULT_CARE)).toBeLessThanOrEqual(99);
   });
 
+  it("uses the original breathing rate for each tank volume", () => {
+    for (const litres of [50, 100, 200]) {
+      const rand = makeRng(31);
+      const a = new Aquarium(rand, tapWater(litres, 26.5, true));
+      a.filter.power = 0;
+      const r = resident(1, rand);
+      const before = a.water.o2;
+      a.advanceMinutes(1, [r]);
+
+      // docs/ORIGINAL-SIM.md specifies a volume divisor for oxygen uptake.
+      const uptake = (26.5 * 0.0076 + 0.00496) / 60 * r.weight * 0.096 / litres;
+      expect(before - a.water.o2).toBeCloseTo(uptake, 9);
+    }
+  });
+
   it("suffocation kills during catch-up as it would live", () => {
     const a = new Aquarium(makeRng(31));
     const r = resident(1, makeRng(31));
@@ -573,6 +588,30 @@ describe("time", () => {
     for (let i = 0; i < 200 && !s.life.dead; i++) b.advanceMinutes(1, [s]);
     expect(s.life.dead?.cause).toBe(Cause.oxygen);
     expect(b.minutes - s.life.dead!.at).toBe(1);
+  });
+
+  it("keeps partial minutes across saves, pauses and speed changes", () => {
+    let split = new Aquarium(makeRng(14));
+    const continuous = new Aquarium(makeRng(14));
+    for (const speed of [1, 0, 0.5, 2.5]) {
+      for (const a of [split, continuous]) {
+        a.setSpeed(speed);
+        a.advance(30, []);
+      }
+      split = Aquarium.fromJSON(JSON.parse(JSON.stringify(split)), makeRng(14));
+    }
+    expect(continuous.minutes).toBe(2);
+    expect(split.minutes).toBe(continuous.minutes);
+  });
+
+  it("starts at a minute boundary for older saves and invalid fractions", () => {
+    for (const carry of [undefined, -1, 1, 1.25, NaN, Infinity, "0.75"]) {
+      const a = Aquarium.fromJSON({ minutes: 12, carry }, makeRng(14));
+      a.advanceMinutes(0.5, []);
+      expect(a.minutes).toBe(12);
+      a.advanceMinutes(0.5, []);
+      expect(a.minutes).toBe(13);
+    }
   });
 
   it("survives a save and restore", () => {
