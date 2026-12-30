@@ -1097,19 +1097,26 @@ class TestWebFilesList(unittest.TestCase):
             self._web_files("build-tarball.sh"),
         )
 
-    def test_every_web_page_and_its_bundle_are_listed(self):
+    def test_every_web_page_and_its_scripts_are_listed(self):
         listed = set(self._web_files("build-deb.sh"))
         web_dir = LINUX_DIR.parent / "web"
-        pages = sorted(p.name for p in web_dir.glob("*.html"))
-        self.assertGreaterEqual(len(pages), 2)
+        pages = sorted(web_dir.glob("*.html"))
+        with_script = 0
         for page in pages:
-            with self.subTest(page=page):
-                stem = page[: -len(".html")]
-                ts = "main.ts" if stem == "index" else stem + ".ts"
-                js = "bundle.js" if stem == "index" else stem + ".js"
-                self.assertTrue((web_dir / ts).is_file(), ts)
-                self.assertIn(page, listed)
-                self.assertIn(js, listed)
+            with self.subTest(page=page.name):
+                self.assertIn(page.name, listed)
+                # Read which scripts the page loads: a page may also draw
+                # itself without a bundle.
+                scripts = re.findall(
+                    r'<script[^>]*\ssrc="([^"]+)"',
+                    page.read_text(encoding="utf-8"),
+                )
+                with_script += bool(scripts)
+                for js in scripts:
+                    ts = "main.ts" if js == "bundle.js" else js[:-3] + ".ts"
+                    self.assertTrue((web_dir / ts).is_file(), ts)
+                    self.assertIn(js, listed)
+        self.assertGreaterEqual(with_script, 2)
 
 
 class TestSandboxBlocked(unittest.TestCase):
