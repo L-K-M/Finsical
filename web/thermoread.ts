@@ -67,7 +67,7 @@ export function thermoReading(water: number, heater: number,
 }
 
 /** How long a press on the strip must be held to count as a long
- * press, ms — the same figure #535 uses for Get Info on the water. */
+ * press, ms. */
 export const THERMO_PRESS_MS = 500;
 /** How far a press may drift before it was a drag, not a press, px. */
 export const THERMO_MOVE_PX = 10;

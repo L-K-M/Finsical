@@ -82,7 +82,7 @@ describe("thermoReading", () => {
 });
 
 describe("the long-press constants", () => {
-  it("matches the Get Info long press (#535)", () => {
+  it("asks for half a second within a finger's width", () => {
     expect(THERMO_PRESS_MS).toBe(500);
     expect(THERMO_MOVE_PX).toBe(10);
   });
