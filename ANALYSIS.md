@@ -752,6 +752,11 @@ Two main-branch defects remain explicit findings that no draft may hide:
 
 ### Open draft table
 
+These drafts came into `main` together, through the branch
+`review/all-drafts-2026-12`. Five are not among them, because they need a
+decision first: #560, #568, #579, #590 and #596. The text below describes them
+as they were during the review.
+
 Every open draft from #477 to #612 appears once. `new`, `moved` and the conflict counts refer to the pair snapshot; rows whose head changed after it say so. Conflicts with drafts that are closed by now (#503, #534, #535, #562) no longer matter.
 
 | Draft (current head) | What it does | Stack / decision | Pair status |
