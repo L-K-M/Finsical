@@ -127,10 +127,11 @@ describe("deriveStats", () => {
     expect(s.advice[0]).toMatch(/hungry/);
   });
 
-  it("feeding hints name the amount and the cap, never 'until they stop begging' (good-owner.txt)", () => {
+  it("feeding hints name the amount and the cap, never 'until they stop begging'", () => {
     // One press of F drops a single pinch, and begging ends at hunger
     // 0.75 — one pellet for a small fish — which measured to underfeed.
-    // Three or four pellets a day rot and foul the water. So the hint
+    // Three or four pellets a day rot and foul the water (16-63 % alive
+    // at 12-24 fish after 90 days). So the hint
     // must name the amount (about two pellets per fish) and the cap
     // (more only rots), not the begging stop.
     const s = deriveStats({
@@ -365,7 +366,7 @@ describe("deriveStats", () => {
   it("cures: one medicine treats all diseases present — name only the safe one", () => {
     // White Spot (0) and Tailrot (1): Green Remedy and Methylene Blue
     // both cure both, but Methylene Blue at the label dose costs
-    // 13.5 mg/L of oxygen at 100 L (good-owner.txt) — naming it makes
+    // 13.5 mg/L of oxygen at 100 L — naming it makes
     // an obedient owner lose fish to the remedy. Only the cheap cure
     // may be named.
     const s = deriveStats({ ...base,
@@ -413,7 +414,7 @@ describe("deriveStats", () => {
         });
         const hint = s.advice.join(" ");
         // Only cheap (low oxygen cost) cures may be named — a costly
-        // cure next to a cheap one kills obedient owners (good-owner.txt).
+        // cure next to a cheap one costs an obedient owner's fish.
         const cheap = (names: string[]) => names.filter((n) =>
           (MEDICINES.find((m) => m.name === n)?.perMl.o2 ?? 0) > -1);
         const cures1 = cheap(curesFor(d1));
@@ -644,9 +645,9 @@ describe("deriveStats", () => {
 
   it("never names Methylene Blue when Green Remedy covers the disease", () => {
     // Methylene Blue at the label dose costs 13.5 mg/L of oxygen at
-    // 100 L and has suffocated fish in the good-owner runs; naming it
+    // 100 L and has suffocated fish in simulated runs; naming it
     // next to Green Remedy made obedient owners dose it. Only the
-    // cheap cure may appear (good-owner.txt).
+    // cheap cure may appear.
     const s = deriveStats({ ...base,
       fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }], // White Spot
       aquarium: { doses: [] },
@@ -658,11 +659,11 @@ describe("deriveStats", () => {
 
   it("chlorine from a normal water change stays silent; a big change says 'nothing to do', never a dose", () => {
     // A 20-25% change of 1.1 mg/L tap chlorine leaves 0.22-0.28 mg/L,
-    // which gasses off within a day and measured kills no fish
-    // (good-owner.txt) — the hint must stay silent there. Chlorine
-    // Remover at the label dose adds 1.25 mg/L ammonia and costs
-    // 2.5 mg/L oxygen per dose at 100 L, so the hint must never
-    // advise it; that dose killed the twice-daily owners' fish.
+    // which gasses off within a day and measured kills no fish in any
+    // 90-day run, even at 50-90% changes — the hint must stay silent
+    // there. Chlorine Remover at the label dose adds 1.25 mg/L ammonia
+    // and costs 2.5 mg/L oxygen per dose at 100 L, so the hint must
+    // never advise it; that dose killed the twice-daily owners' fish.
     const mild = deriveStats({ ...base,
       fish: [{ hunger: 0.2, state: "drift" }],
       aquarium: { chlorine: 0.25 },
@@ -736,7 +737,7 @@ describe("deriveStats", () => {
       aquarium: { doses: [] },
     });
     const hint = s.advice.join(" ");
-    // Measured (medicines.txt, 20 seeds): White Spot needs 2 doses of
+    // Measured over 20 seeds: White Spot needs 2 doses of
     // Green Remedy, 2-3 of Methylene Blue. One dose is not enough.
     expect(hint).toMatch(/one dose isn't enough|second dose|next dose|again|another dose/i);
   });
@@ -773,7 +774,13 @@ describe("deriveStats", () => {
 
   it("O2 cost is computed from medicine perMl data, not a hand-written list", () => {
     // Green Remedy perMl.o2 = -0.05, Methylene Blue = -4.5, Rust Remedy = none.
-    // The hint's oxygen warning must match these values from the data.
+    // curesFor must order by the perMl data itself, not a literal list:
+    const byCost = [...MEDICINES]
+      .filter((m) => m.kind === 1 && (m.cures >> 0 & 1))
+      .sort((a, b) => Math.abs(a.perMl.o2 ?? 0) - Math.abs(b.perMl.o2 ?? 0))
+      .map((m) => m.name);
+    expect(curesFor(0)).toEqual(byCost);
+    expect(curesFor(0)[0]).toBe("Green Remedy"); // 0.05 < 4.5, from data
     const s = deriveStats({ ...base,
       fish: [{ species: "Guppy", hunger: 0.3, sick: 0 }], // White Spot
       aquarium: { doses: [] },
