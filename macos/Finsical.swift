@@ -873,13 +873,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         }
     }
 
-    @objc func takePicture() {
-        let js = "window.finsical?.takePicture ? window.finsical.takePicture()" +
-                 " : (() => { throw new Error('window.finsical.takePicture missing') })()"
-        webView?.evaluateJavaScript(js) { _, error in
-            if let error { NSLog("Finsical: takePicture JS failed: \(error.localizedDescription)") }
-        }
-    }
+    @objc func takePicture() { callTank("takePicture") }
 
     /// Tank ▸ Export Tank…: the page posts the saved-tank JSON over the
     /// bus (saveTank) for the save panel below. Tank ▸ Import Tank…:

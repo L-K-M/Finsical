@@ -33,6 +33,7 @@ readonly ICON_SOURCE="$REPOSITORY_ROOT/media-sources/icon-finsical.png"
 readonly ICON_SIZES=(16 22 24 32 48 64 128 256 512)
 # What `npm run build` puts in dist/, as macos/Makefile ships it.
 readonly WEB_FILES=(index.html overview.html addons.html prefs.html stats.html
+                    crashed.html
                     bundle.js overview.js addons.js prefs.js stats.js
                     pack-decoder.worker.js app.css osmium.css icon.svg)
 # GTK 4.12 and WebKitGTK's 6.0 API (2.40): app.py MIN_GTK, MIN_WEBKIT.
