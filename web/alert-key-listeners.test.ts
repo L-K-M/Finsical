@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-// Ideas.txt #20: every alert's button set left a window keydown
+// Every alert's button set used to leave a window keydown
 // listener for the whole session — bindDialogKeys has no unbind.
 // The fix replaces per-alert bindDialogKeys calls with one page-owned
 // listener that dispatches to the frontmost alert, bound when the
