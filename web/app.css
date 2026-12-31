@@ -46,7 +46,10 @@ body.dragging #screen::after {
 #dropmsg {
   position: absolute; left: 50%; bottom: 10px; z-index: 3;
   transform: translateX(-50%);
-  max-width: calc(100% - 20px); box-sizing: border-box;
+  /* width: max-content keeps the wrap at the glass's full width —
+   * with left: 50% alone, shrink-to-fit would only get the right
+   * half and the note would wrap twice as tall. */
+  width: max-content; max-width: calc(100% - 20px); box-sizing: border-box;
   padding: 2px 8px; border-radius: 4px;
   border: 1px solid rgba(255,255,255,.85);
   background: rgba(0,0,80,.78);
@@ -58,10 +61,34 @@ body.dragging #screen::after {
    sounds. The press is the gesture that lets them start. */
 #audio-hint { position: fixed; z-index: 6; bottom: 12px; right: 12px; }
 #audio-hint[hidden] { display: none; }
+/* At a short viewport the case fills the window and the corner button
+   would overlap its lower bezel. Dock it in the menu bar row instead,
+   left of the clock, where a Mac OS 8 sound control would live. */
+@media (max-height: 400px) {
+  #audio-hint {
+    bottom: auto; top: 1px; right: 66px; z-index: 16;
+    padding: 0 4px; font-size: 9px;
+  }
+}
 /* Keep the live region in the accessibility tree when idle — a
    display:none region that pops in already-populated isn't reliably
    announced. dropSay clears the text when the chip hides. */
 #dropmsg[hidden] { display: block; opacity: 0; }
+/* The empty-tank hint (web/emptyhint.ts, syncEmptyHint): a quiet line
+   centered on the glass when the tank holds no fish and no real fish
+   has ever been added. Same chip style as the drop result, but
+   persistent — it stays until the first fish arrives. */
+#emptyhint {
+  position: absolute; left: 50%; top: 50%; z-index: 3;
+  transform: translate(-50%, -50%);
+  max-width: calc(100% - 40px); box-sizing: border-box;
+  padding: 4px 10px; border-radius: 4px;
+  border: 1px solid rgba(255,255,255,.85);
+  background: rgba(0,0,80,.78);
+  font: var(--osm-font-small); color: rgba(255,255,255,.95);
+  text-align: center; pointer-events: none; line-height: 1.4;
+}
+#emptyhint[hidden] { display: none; }
 /* Arrange Decorations speaks from the top: the floor is where the
    pieces it describes stand. */
 #dropmsg.top { bottom: auto; top: 10px; }
@@ -106,12 +133,87 @@ body.crt canvas#crt {
 }
 body.crt canvas#tank { opacity: 0; }
 
+/* Keyboard focus on the glass: index.html gives canvas#tank its
+   tabindex, and these rings show where the Tab key put it — Osmium's
+   accent and weight (osmium.css). On the plain glass the ring frames
+   the picture itself, just inside the canvas edge, where the bezel
+   cannot cover it; with the tube on, #tank is transparent, so the
+   ring moves to the aperture and paints over #crt. The browser's own
+   outline is suppressed so exactly one ring shows per mode. */
+canvas#tank:focus-visible { outline: 2px solid #6666cc; outline-offset: -3px; }
+canvas#tank:focus:not(:focus-visible) { outline: none; }
+body.crt canvas#tank:focus-visible { outline: none; }
+body.crt #screen:has(#tank:focus-visible)::before {
+  content: ""; position: absolute; inset: 3px; z-index: 4;
+  border: 2px solid #6666cc; pointer-events: none;
+}
+@media (forced-colors: active) {
+  canvas#tank:focus-visible { outline-color: Highlight; }
+  body.crt #screen:has(#tank:focus-visible)::before { border-color: Highlight; }
+}
+
 /* ---- browser menu bar (web/menubar.ts) ---------------------------------
    The browser tank page is the whole desktop, so it gets the desktop's
    menu bar: Platinum bar, pull-downs, a clock in the corner. Sits
    above the machine art (z 2) and the overlay windows (z 10) — Mac OS
    keeps the bar live while a window is open — below alerts (z 20). */
 #menubar { position: fixed; top: 0; left: 0; right: 0; z-index: 15; }
+/* Touch screens: menu titles get a finger-sized hit box without
+   repainting the bar. The bar box grows to 44px (20px strip + 24px
+   clear padding) so layoutMachine() reserves the room and the tank's
+   feed rows start below the hit areas; the paint stays the 20px
+   Platinum strip — same line offsets, the #ddd fill clipped to the
+   top 20px, the padding left transparent. Titles keep their text at
+   the top; only their box grows, and the open highlight repaints
+   just the top 20px. Menu lists are pushed below the bar box (see
+   the role="menu" rule below). Window placement clears the grown bar
+   box via the bar-aware minimums in menubar.ts and import.ts
+   (no-ops while the bar is 20px). */
+@media (pointer: coarse) {
+  :root { --menubar-box-h: 44px; }
+  #menubar {
+    padding-bottom: calc(var(--menubar-box-h) - 20px);
+    background:
+      linear-gradient(#000, #000) 0 19px / 100% 1px no-repeat,
+      linear-gradient(#999, #999) 1px 18px / calc(100% - 1px) 1px no-repeat,
+      linear-gradient(#999, #999) right 0 top 1px / 1px 18px no-repeat,
+      linear-gradient(#fff, #fff) 0 0 / 100% 1px no-repeat,
+      linear-gradient(#fff, #fff) 0 0 / 1px 18px no-repeat,
+      linear-gradient(#ddd, #ddd) 0 0 / 100% 20px no-repeat;
+    background-color: transparent;
+  }
+  /* The title box grows downward for the hit area, but a button
+     centers its line in the content box — padding-bottom grows by the
+     same amount so the content box stays the original 16px at y 2..18
+     and the text (and the Apple-menu icon) render exactly as on the
+     19px box. */
+  #menubar .osm-menubar-title {
+    height: calc(var(--menubar-box-h) - 1px);
+    padding-bottom: calc(var(--menubar-box-h) - 19px);
+  }
+  #menubar .osm-menubar-title.osm-open {
+    background:
+      linear-gradient(#6666cc, #6666cc) 0 0 / 100% 1px no-repeat,
+      linear-gradient(#000088, #000088) 0 19px / 100% 1px no-repeat,
+      linear-gradient(#333399, #333399) 0 0 / 100% 20px no-repeat;
+    background-color: transparent;
+  }
+  /* Menu lists hang below the grown bar box, not from bar.top + 19
+     (osmium-ui's MENU_TOP): with titles reaching the box bottom a list
+     at y=19 would overlap their hit boxes, and osmium-ui's outside-
+     press check is geometric — presses on the overlapped items would
+     be mistaken for title presses and never choose. !important beats
+     the inline top osmium-ui sets; pop-up lists are role="listbox"
+     and keep their own positioning. Long menus scroll inside the
+     room below the bar instead of running off the screen (osmium-ui
+     does not fit menubar lists; on short screens their last items
+     were unreachable even before this change). */
+  body > ul.osm-menu[role="menu"] {
+    top: var(--menubar-box-h) !important;
+    max-height: calc(100vh - var(--menubar-box-h) - 4px) !important;
+    overflow-y: auto !important;
+  }
+}
 #menubar .mbclock {
   position: absolute; right: 12px; top: 2px;
   font: var(--osm-font-system); color: #000;
@@ -164,6 +266,17 @@ body.crt canvas#tank { opacity: 0; }
   display: flex; justify-content: center; align-items: center; gap: 12px;
   margin-top: 12px;
 }
+/* The fish diary (web/stats.ts): a stamp and an entry to a line, the
+   entry on a hanging indent so a wrapped line stays under itself. */
+.dbdiary .dbdiaryrow { display: flex; gap: 10px; line-height: 13px; }
+/* paintDiary (web/stats.ts) sets the width to the widest stamp. */
+.dbdiary .dbdiarydate {
+  flex: none; width: var(--diary-date-w, auto); white-space: nowrap;
+}
+.dbdiary .dbdiaryevent { flex: 1; min-width: 0; }
+.dbdiary .dbdiaryempty { line-height: 15px; }
+/* Its OK at the bottom right, where a Mac OS 8 dialog keeps it. */
+.dbdiary .dbfoot { justify-content: flex-end; }
 .dbkeys .dbkeyrow { display: flex; margin-top: 6px; line-height: 15px; }
 .dbkeys .dbkey {
   flex: none; width: 92px; font: var(--osm-font-system); font-weight: bold;
@@ -190,7 +303,12 @@ body.crt canvas#tank { opacity: 0; }
      Osmium draws its windows. */
   background: #ddd; border: 1px solid #000;
   box-shadow: 1px 1px 0 #000;
-  font: var(--osm-font-small); line-height: 12px;
+  font: var(--osm-font-small);
+  /* 12px at the 10px strike, but never less than 1.2em: a browser
+     minimum font size raises the text without raising a px line-height,
+     and fixed 12px rows then overprint each other. max() keeps the
+     default rendering pixel-identical (1.2em = 12px at 10px). */
+  line-height: max(12px, 1.2em);
   /* The tank page is color-scheme: dark, whose default text is white. */
   color: #000;
   /* A window, not a web page: the arrow, no text selection, and the
@@ -199,7 +317,7 @@ body.crt canvas#tank { opacity: 0; }
   -webkit-font-smoothing: none; font-synthesis: none;
 }
 .fintitle {
-  position: relative; height: 13px;
+  position: relative; height: max(13px, 1.3em);
   border-bottom: 1px solid #000;
   background: #ddd;
 }
@@ -227,22 +345,30 @@ body.crt canvas#tank { opacity: 0; }
      title bar's face so the stripes part around it. */
   position: relative;
   display: block; width: max-content; max-width: calc(100% - 32px);
-  height: 13px; box-sizing: border-box;
+  height: max(13px, 1.3em); box-sizing: border-box;
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   padding: 0 3px;
   /* A button (the rename) that reads as the window's title. */
   margin: 0 auto; border: 0; background: #ddd; color: #000;
-  font: inherit; line-height: 12px; cursor: default;
+  font: inherit; line-height: max(12px, 1.2em); cursor: default;
 }
 /* The rename field sits on the title bar between the close box and the
    right edge, a plain Mac text field like .ifilter. */
 .finedit {
-  position: absolute; left: 14px; right: 3px; top: 0; height: 13px;
+  position: absolute; left: 14px; right: 3px; top: 0;
+  height: max(13px, 1.3em);
   box-sizing: border-box; padding: 0 2px; border-radius: 0;
   border: 1px solid #000; background: #fff; color: #000;
-  font: var(--osm-font-small); line-height: 11px; appearance: none;
+  font: var(--osm-font-small); line-height: max(11px, 1.1em); appearance: none;
 }
-.finedit:focus { outline: none; }
+.finedit:focus {
+  /* Ringed like the add-on filter and alert fields: a keyboard user
+     renaming a fish must see where the focus is. */
+  outline: 2px solid #6666cc; outline-offset: 1px;
+}
+@media (forced-colors: active) {
+  .finedit:focus { outline: 2px solid Highlight; }
+}
 /* The card's arrow and no-selection are for its chrome; the rename
    field keeps a text field's I-beam and selection. */
 .finedit { cursor: text; user-select: text; -webkit-user-select: text; }
@@ -312,7 +438,7 @@ body.crt canvas#tank { opacity: 0; }
 #pflamp { display: flex; width: max-content; margin-left: 88px; }
 /* In the flow under the switch — an absolute overlay would run into
    the preset row or a trait group whenever it wraps to a third line. */
-#crt-warn { margin-top: 6px; }
+#crt-warn { margin: 6px 0; line-height: max(13px, 1.15em); }
 /* One-click picture-tube presets under the CRT switch. */
 #pfpresets {
   display: flex; flex-wrap: wrap; gap: 6px;
@@ -331,6 +457,10 @@ body.crt canvas#tank { opacity: 0; }
 /* 24, as on the Monitor pane: at 30 the third group's bottom ran into
    the caption's separator once the Vertical skew row joined it. */
 #pfpicture .pfgroup + .pfgroup { margin-top: 24px; }
+/* The capture checkbox lives on the Monitor pane under the CRT switch
+   and the whine, its fellow tube-dependent options; 6 px apart, the
+   Sound pane's checkbox rhythm. */
+#pfcrtpicture { display: flex; width: max-content; margin-top: 6px; }
 .pfrow { display: flex; gap: 20px; }
 .pfrow + .pfrow { margin-top: 6px; }
 .pfslider { flex: none; width: 125px; }
@@ -377,18 +507,23 @@ body.crt canvas#tank { opacity: 0; }
 .pfhour { width: 76px; }
 
 /* Caption area along the bottom, with Defaults at its right. */
-#pffoot { position: absolute; left: 14px; right: 14px; bottom: 10px; height: 52px; }
+#pffoot {
+  position: absolute; left: 14px; right: 14px; bottom: 10px; height: 52px;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px;
+  grid-template-rows: 8px minmax(0, 1fr);
+}
+#pffoot .osm-separator { grid-column: 1 / -1; }
 #pfdesc {
-  position: absolute; left: 0; right: 0; top: 8px;
-  font: var(--osm-font-small); line-height: 13px;
+  grid-column: 1 / -1;
+  font: var(--osm-font-small); line-height: max(13px, 1.1em);
   /* Three lines, ending in an ellipsis like every other truncating
    * surface — overflow:hidden alone would cut a fourth line's glyph
    * tops mid-character. */
   display: -webkit-box; -webkit-box-orient: vertical;
   -webkit-line-clamp: 3; overflow: hidden;
 }
-#pffoot.pfdefaults #pfdesc { right: 76px; }
-#pfdefaults { position: absolute; right: 0; bottom: 0; }
+#pffoot.pfdefaults #pfdesc { grid-column: 1; }
+#pfdefaults { align-self: end; }
 #pfdefaults[hidden] { display: none; }
 
 /* ---- Tank Stats window (web/stats.ts) ----------------------------------
@@ -399,29 +534,54 @@ body.crt canvas#tank { opacity: 0; }
 .spanel { box-sizing: border-box; height: 100%; padding: 10px 12px 0; overflow: hidden; }
 #sfoot { flex: none; display: flex; align-items: center; gap: 10px; padding: 10px 0; }
 #squiet[hidden] { display: none; }
+#scopymsg { min-width: 0; overflow: hidden; white-space: nowrap; }
 /* Bar, right-aligned percentage, trend arrow; the bar sits on rows
    1..14 of its 17px field row, centered on the text's cap height. */
 .smeter { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
 .smeter .osm-progress { flex: 1; min-width: 16px; margin-top: 1px; }
-.spct { flex: none; width: 31px; text-align: right; }
-.strend { flex: none; width: 9px; text-align: center; }
+.spct { flex: none; width: max(31px, 3.1em); text-align: right; }
+.strend { flex: none; width: max(9px, 0.9em); text-align: center; }
 /* No CSS size — the canvas renders at its intrinsic 44x14 backing
    store, so a border-box reset can't squeeze the 1-bit columns. */
 .sspark { flex: none; margin-top: 1px; border: 1px solid #000; image-rendering: pixelated; }
 /* A history with nothing in it yet keeps the sparkline's column. */
 .sspark-none { box-sizing: content-box; width: 44px; height: 14px; visibility: hidden; }
-.sval { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* Values wrap rather than ellipsize: at a browser minimum font size
+   the max-content label column grows and a nowrap value would be cut
+   off. Rows grow with it (the .osm-fields rule below), so nothing is
+   hidden. At the default 10px strike nothing wraps that did not
+   already fit. */
+.sval { overflow-wrap: break-word; }
+/* Osmium's .osm-fields pins rows to 17px and the line-height to 17px;
+   a browser minimum font size raises the 10px text without raising
+   either, so rows overprint each other. minmax() lets a row grow past
+   17px and max() scales the line-height (1.7em = 17px at 10px, so the
+   default rendering is pixel-identical). Overrides osmium.css, which
+   loads first; .osm-fields is used only by this window. */
+.osm-fields {
+  grid-auto-rows: minmax(17px, auto);
+  line-height: max(17px, 1.7em);
+}
 #srows { margin-bottom: 6px; }
 #scare { margin-top: 3px; }
 .skrow { display: flex; align-items: center; gap: 4px; margin: 3px 0; }
 .skrow > .osm-label, .skrow > .osm-popup-title {
-  flex: none; width: 66px; text-align: right;
+  flex: none; width: max(66px, 5.5em); text-align: right;
 }
 /* One font down the column: Heater: and Filter: as the pop-ups'
    titles below them are, not bold Geneva. */
 .skrow > .osm-label { font: var(--osm-font-system); }
+/* The system font's 16px line-height at its 12px strike, scaled with
+   the text (4em/3 = 16px at 12px): a browser minimum font size would
+   otherwise leave 18px text on 16px lines, overprinting the next row. */
+.skrow > .osm-label, .skrow > .osm-popup-title {
+  line-height: max(16px, calc(4em / 3));
+}
 .skright { justify-content: flex-end; }
-.skval { min-width: 48px; text-align: center; }
+/* 13px lines at the 10px body strike, scaled with the text (1.3em),
+   so a value that wraps to two lines at a large minimum font size
+   wraps cleanly instead of overprinting the row below. */
+.skval { min-width: 48px; text-align: center; line-height: max(13px, 1.3em); }
 .skat { margin: 0 2px; }
 .osm-button.sstep { min-width: 0; }
 .scarehead { line-height: 17px; }
@@ -437,9 +597,12 @@ body.crt canvas#tank { opacity: 0; }
 #osummary, #oheads, #obar { flex: none; }
 .ohead-name { flex: 1; min-width: 150px; padding-left: 50px; }
 .ohead-kind { flex: none; width: 96px; }
-/* Runs over the scroll bar. In a narrow window Status gives way first
-   and Name keeps its room, as in the Finder. */
-.ohead-status { flex: 0 1 151px; min-width: 0; }
+/* Same 136px basis as the cells below. The header also needs the
+   scrollbar pad that overview.ts measures (osmium-ui shifts
+   .osm-list-view left by 15px for its custom scrollbar; #oheads has
+   no scrollbar). Basis match + pad match = columns align on both
+   edges. In a narrow window Status gives way first, as in the Finder. */
+.ohead-status { flex: 0 1 136px; min-width: 0; }
 #olist { flex: 1; min-height: 0; border: 0; background: #eee; }
 /* Edge to edge in the window, a focus ring would only show top and
    bottom; the selection already marks the keyboard's place. */
@@ -453,6 +616,16 @@ body.crt canvas#tank { opacity: 0; }
 .ocell-name { position: relative; flex: 1; min-width: 150px; padding-left: 50px; }
 .ocell-kind { flex: none; width: 96px; }
 .ocell-status { flex: 0 1 136px; min-width: 0; }
+/* At a 340px window the columns overflow by ~66px (Name min 150 +
+   Kind 96 + Status 136 against ~316px of content area) and Status
+   absorbs all of it, shrinking to ~70px — "Swimming, full" truncates
+   to "Swimmin…". The Kind column carries short values ("Fish",
+   "Plant"); below 400px, narrow it to 72px so Status keeps ~94px and
+   the common status labels fit. "Accessory" (9 chars) still fits in
+   72px minus padding. */
+@media (max-width: 400px) {
+  .ohead-kind, .ocell-kind { width: 72px; }
+}
 /* The name truncates itself, so a selected name's ellipsis stays white
    on the highlight. */
 .oname {
@@ -490,8 +663,9 @@ body.crt canvas#tank { opacity: 0; }
 .osm-selected .oname { background: #000; color: #fff; box-shadow: 1px 0 #000, -1px 0 #000; }
 .osm-selected .othumb img { filter: brightness(0.5); }
 #obar {
-  height: 31px; border-top: 1px solid #000; box-sizing: border-box;
-  display: flex; align-items: center; gap: 10px; padding: 0 22px;
+  min-height: 31px; border-top: 1px solid #000; box-sizing: border-box;
+  display: flex; align-items: center; justify-content: flex-end;
+  flex-wrap: wrap; gap: 4px 10px; padding: 4px 22px;
 }
 #obar .osm-button { flex: none; }
 #obar .osm-button[hidden] { display: none; }
@@ -645,6 +819,13 @@ body.zen.zen-idle canvas#tank, body.zen.zen-idle canvas#crt {
    outside it), and the credit with both. */
 .idonate { flex: none; margin: 13px 12px 0 20px; }
 .iadd { flex: none; margin: 10px 16px 0 auto; }
+/* "Choose files…" sits between the credit and Donate…; hidden where
+   the host gave no pickFiles handler. */
+.ipick { flex: none; margin: 13px 12px 0 0; }
+.ipick[hidden] { display: none; }
+/* Too narrow for all three footer buttons: Donate… gives way (it is
+   also in the Tank menu). */
+.ifoot-tight .idonate { display: none; }
 /* A narrow overlay (on a small tank) stacks the details under the list
    and drops the preview, the credit and the count; a sound's Play
    button moves up beside its name. */
@@ -665,16 +846,25 @@ body.zen.zen-idle canvas#tank, body.zen.zen-idle canvas#crt {
 .alertscrim { position: fixed; inset: 0; z-index: 20; cursor: default; }
 .alertwin {
   position: absolute; box-sizing: border-box;
-  /* A short window scrolls the alert rather than hiding its buttons
-   * (16px = alert.ts EDGE on both sides). */
-  max-height: calc(100vh - 16px); overflow-y: auto;
-  display: grid; grid-template-columns: 32px minmax(0, 1fr);
-  column-gap: 14px; padding: 14px 14px 13px;
+  /* A short window caps the alert's height (16px = alert.ts EDGE on
+   * both sides); the body inside scrolls, the frame and buttons stay.
+   * Previously .alertwin itself scrolled, taking the bevel and the
+   * buttons with it — the default button could end up off-screen. */
+  max-height: calc(100vh - 16px);
+  display: flex; flex-direction: column;
   background: var(--osm-dialog);
   box-shadow: inset 0 0 0 1px #000, inset 2px 2px #fff, inset -2px -2px #999;
   color: #000; font: var(--osm-font-system); font-synthesis: none;
   -webkit-font-smoothing: none;
   user-select: none; -webkit-user-select: none;
+}
+/* The scrollable body: icon, text, field and progress bar in the
+ * dialog's two-column grid. Scrolls when the text is taller than the
+ * window; the frame and buttons outside it stay put. */
+.alertbody {
+  display: grid; grid-template-columns: 32px minmax(0, 1fr);
+  column-gap: 14px; padding: 14px 14px 0;
+  overflow-y: auto; flex: 1; min-height: 0;
 }
 /* The alert takes focus so Return and Escape reach it; the window
  * itself is no control, so no browser focus ring around its frame.
@@ -710,8 +900,87 @@ body.zen.zen-idle canvas#tank, body.zen.zen-idle canvas#crt {
 }
 .alertprogress[hidden] { display: none; }
 .alertbuttons {
-  grid-column: 1 / -1; margin-top: 15px;
+  flex: none; margin-top: 15px; padding: 0 14px 13px;
   display: flex; flex-wrap: wrap; justify-content: flex-end;
   align-items: center; gap: 8px 12px;
 }
+/* Buttons keep their full width: a long title (a dated autosave row)
+ * must wrap to its own line, not shrink and clip its nowrap text. */
+.alertbuttons .osm-button { flex-shrink: 0; }
 .alertbuttons:empty { display: none; }
+/* A long Revert to list must leave the prompt and every choice reachable. */
+.alertbuttons:has(> :nth-child(5)) {
+  flex-shrink: 1; min-height: 0; max-height: 55vh; overflow-y: auto;
+  align-content: flex-start; padding-top: 4px;
+}
+.alertbuttons:has(> :nth-child(5)) .osm-button {
+  max-width: 100%; height: auto; min-height: 20px; white-space: normal;
+}
+
+/* ---- Small windows (consolidates #519, #524, #574) -------------------
+   Designed at 565x518. Below 565 px wide the three-slider rows
+   (3 x 125 px + 2 x 20 px gaps = 415 px) no longer fit beside the
+   80 px strip, 28 px pane padding, 22 px group padding — and a visible
+   scrollbar takes 16 px more — so rows wrap and sliders share the
+   width. Panes and the pane strip scroll when content outgrows them
+   (short windows, large text); the machine list narrows so the preview
+   well keeps a usable width; checkbox labels wrap instead of clipping.
+   The designed 565x518 window is untouched. */
+.pfpane:not(#pane-machine) { overflow-y: auto; overflow-x: hidden; }
+.pfpane > * { flex-shrink: 0; }
+.skrow { flex-wrap: wrap; }
+@media (max-width: 440px) {
+  #pfdesc { -webkit-line-clamp: 2; }
+  #obar { gap: 4px; padding-left: 6px; }
+  .idonate { display: none; }
+}
+#pfstrip { overflow-y: auto; }
+@media (max-width: 564px) {
+  .pfrow { flex-wrap: wrap; gap: 6px 12px; }
+  .pfslider { flex: 1 1 125px; max-width: 200px; }
+  .pfgroup { padding: 8px 6px 4px; }
+  .pflrow { flex-wrap: wrap; row-gap: 6px; }
+  .pflctl { display: flex; flex-wrap: wrap; row-gap: 2px; }
+  #pfmachines { width: 140px; }
+  #pfpreview { left: 154px; }
+  #pflamp { margin-left: 0; }
+  #pfpanes .pfpane .osm-checkbox { width: auto; max-width: 100%; }
+}
+/* Platinum scrollbars for the pane and strip scroll areas, as the
+   document windows use, so they do not read as modern overlays. */
+.pfpane::-webkit-scrollbar, #pfstrip::-webkit-scrollbar { width: 16px; }
+.pfpane::-webkit-scrollbar-track, #pfstrip::-webkit-scrollbar-track {
+  background: var(--osm-sprite-scroll-track) 0 0 / 16px 1px repeat-y;
+}
+.pfpane::-webkit-scrollbar-thumb, #pfstrip::-webkit-scrollbar-thumb {
+  background: #ccc; border: 1px solid #000; border-radius: 0;
+  box-shadow: inset 1px 1px #fff, inset -1px -1px #888;
+}
+.pfpane::-webkit-scrollbar-button:single-button,
+#pfstrip::-webkit-scrollbar-button:single-button {
+  width: 16px; height: 16px;
+}
+.pfpane::-webkit-scrollbar-button:vertical:decrement,
+#pfstrip::-webkit-scrollbar-button:vertical:decrement {
+  background: var(--osm-sprite-scroll-up) 0 0 / 16px 16px no-repeat;
+}
+.pfpane::-webkit-scrollbar-button:vertical:increment,
+#pfstrip::-webkit-scrollbar-button:vertical:increment {
+  background: var(--osm-sprite-scroll-down) 0 0 / 16px 16px no-repeat;
+}
+
+/* Strip scrollbar fix: no horizontal scrolling anywhere, and the
+   button column fits beside the strip's own 16 px bar. */
+#pfstrip { overflow-x: hidden; }
+/* The pane-button wrapper fills the strip's content width (80 px,
+   or 64 px when the strip's own bar is present) and centers its
+   contents: the 54 px button keeps its designed size and lands on
+   the designed axis (13 px margins when no bar is present), clear
+   of the bar when there is one. */
+.pfpanebtn { width: 100%; margin: 0 0 18px; text-align: center; }
+/* Captions get the full content width and clip inside it (ellipsis,
+   as the machine list does) so large text never spills sideways
+   into the strip. */
+.pfpanebtn .osm-bevel-caption {
+  width: 100%; overflow: hidden; text-overflow: ellipsis;
+}

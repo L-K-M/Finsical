@@ -136,6 +136,23 @@ describe("unwrapContainer", () => {
     bin[82] = 1;
     expect(unwrapContainer(bin)).toBe(bin);
   });
+
+  it("peels a wrapped file once per input array, not once per call", () => {
+    // The drop path asks hasMacPictures and then macPictures with the
+    // same array; every peel of a BinHex layer decodes the whole file
+    // in full. Unmemoized, each call below returns a fresh object, so
+    // the identity assertions fail there.
+    const hqx = wrapBinhex(gravel(), Uint8Array.of(9, 8, 7));
+    expect(unwrapContainer(hqx)).toBe(unwrapContainer(hqx));
+    expect(dataFork(hqx)).toBe(dataFork(hqx));
+    expect(openFork(hqx)).toBe(openFork(hqx));
+    // A different array with the same bytes peels afresh, to the same
+    // bytes.
+    const copy = hqx.slice();
+    expect(unwrapContainer(copy)).not.toBe(unwrapContainer(hqx));
+    expect([...unwrapContainer(copy)]).toEqual([...unwrapContainer(hqx)]);
+    expect([...dataFork(copy) ?? []]).toEqual([...dataFork(hqx) ?? []]);
+  });
 });
 
 describe("dataFork", () => {

@@ -83,3 +83,50 @@ export function bodySize(sheet: SpriteSheet, group: number): BodySize {
   if (x1 < 0) return { length: sheet.meta.cellH, height: sheet.meta.cellW };
   return { length: y1 - y0 + 1, height: x1 - x0 + 1 };
 }
+
+/** The painted body's half-extents in drawn orientation, measured from
+ * the sprite's centre — the anchor every frame draws centred on — so
+ * sim extents and hit tests can follow the body the picture shows
+ * instead of the padded cell. Each frame is measured against its own
+ * centre (a truncated pack's frame is smaller than its cell and draws
+ * centred on itself), unioned over every frame of every pose group a
+ * fish can draw — the whole ring for roll-capable sheets, group 0
+ * otherwise, as fishPose chooses — so the tail's swing and the
+ * opposite profile both count. The farthest painted edge wins on each
+ * axis: off-centre art still cannot cross the glass. Falls back to the
+ * cell's halves when no frame has an opaque pixel. */
+export function paintedHalfExtents(
+    sheet: SpriteSheet): { halfW: number; halfH: number } {
+  const { groups: ng, framesPerGroup: nf, cellW, cellH } = sheet.meta;
+  const ring = ng >= 4 && ng % 2 === 0;
+  let halfW = 0, halfH = 0, painted = false;
+  for (let g = 0; g < ng; g++) {
+    if (!ring && g !== 0) break;
+    for (let f = 0; f < nf; f++) {
+      let img: IndexedImage;
+      try { img = sheet.frame(g, f); }
+      catch (e) {
+        if (e instanceof RangeError) continue; // a truncated pack's cell
+        throw e;
+      }
+      let x0 = Infinity, x1 = -1, y0 = Infinity, y1 = -1;
+      for (let y = 0; y < img.h; y++)
+        for (let x = 0; x < img.w; x++) {
+          if (img.idx[y * img.w + x] === 0) continue;
+          if (x < x0) x0 = x; if (x > x1) x1 = x;
+          if (y < y0) y0 = y; if (y > y1) y1 = y;
+        }
+      if (x1 < 0) continue;
+      painted = true;
+      // Stored (x = height axis, y = length axis) rotates CW into the
+      // drawn sprite (x = length, y = height): drawn x = h-1-y, drawn
+      // y = x, with h the frame's own height. Pixel p covers [p, p+1).
+      const left = img.h - 1 - y1, right = img.h - y0;
+      const top = x0, bottom = x1 + 1;
+      const cx = img.h / 2, cy = img.w / 2;
+      halfW = Math.max(halfW, cx - left, right - cx);
+      halfH = Math.max(halfH, cy - top, bottom - cy);
+    }
+  }
+  return painted ? { halfW, halfH } : { halfW: cellH / 2, halfH: cellW / 2 };
+}

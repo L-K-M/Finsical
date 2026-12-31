@@ -695,6 +695,9 @@ export class Sim {
     else
       // Bad saves shouldn't render invisible or dwarf the tank.
       f.scale = Math.min(Math.max(f.scale, SPAWN_SCALE_MIN), MAX_SCALE);
+    // Restoring an existing illness is not a new onset. syncLife clears
+    // this flag on recovery so a relapse can still sound the warning.
+    if (f.life?.sick) this.sickSeen.add(f);
     this.fish.push(f);
     return f;
   }

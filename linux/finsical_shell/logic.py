@@ -322,6 +322,25 @@ def grabbable_on_any(frame: Rect, areas: list[Rect]) -> bool:
     return False
 
 
+def client_grabbable_on_any(frame: Rect, areas: list[Rect]) -> bool:
+    """True when some work area shows a piece of the client window's
+    title bar: the strip across the top of `frame`, SHADED_HEIGHT tall
+    (a folded window is only that strip). A client window moves only by
+    its title bar — the page posts dragWindow from a titlebar
+    pointerdown, nowhere else — so a patch of the window below the bar
+    cannot be grabbed, and the tank's whole-frame 64x44 rule does not
+    apply (it would also reject a folded window, 23 px < 44). The strip
+    must lie fully within a work area, by at least TANK_GRAB_MIN wide."""
+    bar_h = min(SHADED_HEIGHT, frame.h)
+    strip = Rect(frame.x, frame.y, frame.w, bar_h)
+    for a in areas:
+        w = min(strip.x + strip.w, a.x + a.w) - max(strip.x, a.x)
+        h = min(strip.y + strip.h, a.y + a.h) - max(strip.y, a.y)
+        if w >= TANK_GRAB_MIN.w and h >= bar_h:
+            return True
+    return False
+
+
 def clamp_to_visible(frame: Rect, area: Rect) -> Rect:
     """`frame` moved (not resized) into the work area; a frame larger
     than the area pins to its top-left (macOS clampToVisible). A case
@@ -338,6 +357,19 @@ def clamp_to_visible(frame: Rect, area: Rect) -> Rect:
         else max(area.y, min(frame.y, area.y + area.h - frame.h))
     )
     return Rect(x, y, frame.w, frame.h)
+
+
+def placed_machine_frame(frame: Rect, area: Rect, can_move: bool) -> Rect:
+    """A tank window resized by a machine-case change, kept reachable in
+    the work area: moved into it where the app can place windows (X11,
+    macOS clampToVisible), else — Wayland leaves placement to the
+    compositor, only the size can be set — shrunk to fit the area at the
+    case's aspect, the top-left pinned."""
+    if can_move:
+        return clamp_to_visible(frame, area)
+    aspect = frame.w / frame.h
+    w = min(frame.w, area.w, area.h * aspect)
+    return Rect(frame.x, frame.y, round(w), round(w / aspect))
 
 
 def centered(size: Size, area: Rect) -> Rect:
@@ -463,6 +495,28 @@ def beside_tank(
     x = max(work_area.x, min(x, right - size.w))
     y = max(work_area.y, min(tank.y, work_area.y + work_area.h - size.h))
     return x, y
+
+
+def client_open_position(
+    saved: Optional["SavedFrame"],
+    size: Size,
+    areas: list[Rect],
+    tank: Rect,
+    tank_area: Optional[Rect],
+    gap: int = CLIENT_GAP,
+) -> Optional[tuple[int, int]]:
+    """Where a client window maps (X11): its saved position when its
+    title bar still lands on some work area (client_grabbable_on_any) —
+    a frame saved under a panel or on a display since unplugged would
+    otherwise restore where nobody can grab it — else beside the tank.
+    None when there is no work area to place it in."""
+    if saved is not None and saved.x is not None and saved.y is not None:
+        frame = Rect(saved.x, saved.y, size.w, size.h)
+        if client_grabbable_on_any(frame, areas):
+            return (frame.x, frame.y)
+    if tank_area is None:
+        return None
+    return beside_tank(tank, size, tank_area, gap)
 
 
 # ---------------------------------------------------------------------------
@@ -643,6 +697,16 @@ def _umask() -> int:
     return mask
 
 
+def _chmod_best_effort(path: str, mode: int) -> None:
+    """chmod when the file system allows it. The document portal's file
+    system can refuse chmod on the granted file, and a saved file must
+    not be reported as a failed write because of it."""
+    try:
+        os.chmod(path, mode & ~_umask())
+    except OSError:
+        pass
+
+
 def write_file_atomic(path: str, data: bytes, mode: int = 0o600) -> None:
     """Write `data` to `path` through a temporary file in the same
     directory, so readers never see half a file and a failed write
@@ -653,7 +717,7 @@ def write_file_atomic(path: str, data: bytes, mode: int = 0o600) -> None:
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        os.chmod(tmp, mode & ~_umask())
+        _chmod_best_effort(tmp, mode)
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -661,6 +725,92 @@ def write_file_atomic(path: str, data: bytes, mode: int = 0o600) -> None:
         except OSError:
             pass
         raise
+
+
+def _write_file_direct(path: str, data: bytes, mode: int) -> None:
+    """The direct write, used when the atomic temporary file is refused
+    (the Flatpak's document portal grants the chosen file itself, not its
+    directory). Only FileNotFoundError while reading counts as "no old
+    file"; any other read error raises before the file is opened for
+    writing, so an old file that cannot be read is never emptied. The
+    file is opened before anything is changed, and an old file is
+    truncated to the new length inside the protected block before the
+    first byte is written: a refused open leaves the old file untouched,
+    and a process killed mid-write leaves at most a short file of old or
+    new bytes, never new data with the tail of the old. A write that
+    fails and is caught puts the old content back (verified by length
+    before "restored" is said) or, when there was no old file, tries to
+    remove the new one and says whether that worked. Raises OSError when
+    the write fails or the restore fails; the message says which
+    happened."""
+    try:
+        with open(path, "rb") as f:
+            old: Optional[bytes] = f.read()
+    except FileNotFoundError:
+        old = None  # no old file: nothing to preserve
+    # Open first: a refused open (EMFILE, permission, ...) must not
+    # truncate or otherwise touch an old file.
+    f = open(path, "r+b" if old is not None else "wb")
+    try:
+        if old is not None:
+            f.truncate(len(data))
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+        size = os.fstat(f.fileno()).st_size
+        if size != len(data):
+            raise OSError(f"short write: {size} of {len(data)} bytes")
+    except BaseException as e:
+        if old is None:
+            f.close()
+            removed = False
+            try:
+                os.unlink(path)
+                removed = True
+            except FileNotFoundError:
+                removed = True
+            except OSError:
+                pass
+            raise OSError(
+                f"could not write {path} ({e}); there was no previous file"
+                + (" and the new one was removed" if removed
+                   else " and the new one could not be removed")
+            ) from e
+        restored = False
+        try:
+            f.seek(0)
+            f.write(old)
+            f.truncate(len(old))
+            f.flush()
+            os.fsync(f.fileno())
+            restored = os.fstat(f.fileno()).st_size == len(old)
+        except OSError:
+            pass
+        f.close()
+        raise OSError(
+            f"could not write {path} ({e})"
+            + ("; the previous content was restored" if restored
+               else "; the previous content could NOT be restored")
+        ) from e
+    f.close()
+    _chmod_best_effort(path, mode)
+
+
+def write_file_atomic_or_direct(
+    path: str, data: bytes, mode: int = 0o600
+) -> None:
+    """write_file_atomic where that works, else a safe direct write to
+    `path` (see _write_file_direct). A Flatpak's document portal grants
+    the chosen file itself, not its directory, so the temporary file
+    next to it can be refused while the final file is writable; there
+    the direct write is the intended one. Raises OSError when both
+    fail."""
+    try:
+        write_file_atomic(path, data, mode)
+        return
+    except OSError:
+        pass
+    _write_file_direct(path, data, mode)
 
 
 class JsonStore:
@@ -867,6 +1017,7 @@ class TankStatus:
     muted: bool = False
     paused: bool = False
     arrange_on: bool = False
+    auto_feed: bool = False
 
 
 def update_status(status: TankStatus, state: dict) -> TankStatus:
@@ -887,6 +1038,8 @@ def update_status(status: TankStatus, state: dict) -> TankStatus:
         status = replace(status, paused=state["paused"])
     if isinstance(state.get("arrange"), bool):
         status = replace(status, arrange_on=state["arrange"])
+    if isinstance(state.get("autoFeed"), bool):
+        status = replace(status, auto_feed=state["autoFeed"])
     return status
 
 
@@ -908,8 +1061,12 @@ TANK_FUNCTIONS = frozenset(
         "toggleMute",
         "toggleArrange",
         "togglePause",
+        "toggleAutoFeed",
         "takePicture",
+        "exportTank",
+        "importTank",
         "save",
+        "revertTank",
     }
 )
 
@@ -1123,12 +1280,174 @@ def decode_picture(png_base64: Any) -> Optional[bytes]:
 
 def picture_file_name(suggested: Any) -> str:
     """The page's suggested file name without any directory parts."""
+    return page_file_name(suggested, DEFAULT_PICTURE_NAME)
+
+
+def page_file_name(suggested: Any, default: str) -> str:
+    """A suggested file name from a page message, without any directory
+    parts."""
     if not isinstance(suggested, str):
-        return DEFAULT_PICTURE_NAME
+        return default
     name = suggested.replace("\\", "/").rsplit("/", 1)[-1].strip()
     if name in ("", ".", "..") or "\0" in name:
-        return DEFAULT_PICTURE_NAME
+        return default
     return name
+
+
+# ---------------------------------------------------------------------------
+# Export Tank (the page posts {op: "saveTank", name, json})
+
+# Largest export the shell writes out: the page refuses to import more
+# than 5 MB, so this only stops a runaway post from filling the heap
+# (the macOS shell caps it the same).
+TANK_EXPORT_MAX_BYTES = 8 * 1024 * 1024
+DEFAULT_TANK_NAME = "finsical-tank.fins"
+
+
+def decode_tank_export(value: Any) -> Optional[str]:
+    """The exported tank JSON of a saveTank message, or None when the
+    payload is not text within the cap."""
+    if not isinstance(value, str):
+        return None
+    if len(value.encode("utf-8", "surrogatepass")) > TANK_EXPORT_MAX_BYTES:
+        return None
+    return value
+
+
+# ---------------------------------------------------------------------------
+# The saved tank without the page
+
+# web/main.ts keeps the tank in localStorage under this key (SAVE_KEY).
+# The key is duplicated here so the shell can read the saved tank when
+# the tank page itself keeps crashing and cannot answer saveTank.
+TANK_STORE_KEY = "finsical:tank"
+
+# A reserved path under the app origin, served synthetically by the
+# shell (never a file in the web root): a page with no tank code that
+# reads the saved tank out of the shared origin's storage and posts it.
+STORED_TANK_PAGE = "__stored_tank__"
+STORED_TANK_URL = APP_URL + STORED_TANK_PAGE
+STORED_TANK_OP = "storedTank"
+
+# The old save a "Start with an Empty Tank" keeps, under a second key
+# like the .unreadable sidecar loadTank writes — never deleted.
+TANK_STORE_SIDECAR_KEY = TANK_STORE_KEY + ".crash-recovery"
+
+# What the window shows after the last automatic reload of a page that
+# keeps dying. These are the words agreed for the crash panel on all
+# three shells (macOS, Android, Linux) so the panel reads the same
+# everywhere; each shell pins them in one test.
+CRASH_PANEL_TITLE = "Finsical"
+CRASH_PANEL_TEXT = (
+    "The tank keeps stopping, so Finsical no longer restarts it by itself."
+)
+# The second line is set only after the store has been read.
+CRASH_SAVED_FOUND = "The last saved tank is still here."
+CRASH_SAVED_NONE = "No saved tank was found."
+CRASH_TRY_AGAIN_LABEL = "Try Again"
+CRASH_EXPORT_SAVED_LABEL = "Export Saved Tank\u2026"
+CRASH_START_EMPTY_LABEL = "Start with an Empty Tank"
+CRASH_START_EMPTY_AFTER = 2
+CRASH_EMPTY_KEPT_DETAIL = (
+    "The old saved tank is kept under " + TANK_STORE_SIDECAR_KEY +
+    " — nothing was deleted."
+)
+CRASH_NO_SAVE_DETAIL = "There is no saved tank yet."
+
+
+def start_empty_offered(streak: int) -> bool:
+    """Whether the crash panel offers Start with an Empty Tank: only
+    after the second failure in a row, when Try Again would lead back to
+    the same crash (the saved tank itself may be the crasher)."""
+    return streak >= CRASH_START_EMPTY_AFTER
+
+
+def stored_tank_script() -> str:
+    """The script the helper page runs: post the saved tank's JSON (null
+    when the store holds none) on the finsical message handler."""
+    return (
+        "try{window.webkit.messageHandlers.finsical.postMessage("
+        "JSON.stringify({op:"
+        + json.dumps(STORED_TANK_OP)
+        + ",json:localStorage.getItem("
+        + json.dumps(TANK_STORE_KEY)
+        + ")}))}catch(e){}"
+    )
+
+
+def stored_tank_page() -> bytes:
+    """The helper page, served for STORED_TANK_URL: no tank code, so a
+    crashing tank page cannot crash it."""
+    return (
+        '<!doctype html><meta charset="utf-8"><title>Finsical</title>'
+        "<body><script>" + stored_tank_script() + "</script>"
+    ).encode("utf-8")
+
+
+def parse_stored_tank(msg: Any) -> tuple[bool, Optional[str]]:
+    """(True, json-or-None) for a storedTank post from the helper page;
+    (False, None) for anything else. json is None when the store holds
+    no tank; a payload over the cap is refused like an export."""
+    if not isinstance(msg, dict) or msg.get("op") != STORED_TANK_OP:
+        return (False, None)
+    value = msg.get("json")
+    if value is None:
+        return (True, None)
+    text = decode_tank_export(value)
+    if text is None:
+        return (False, None)
+    return (True, text)
+
+
+# A second reserved path: the start-empty helper, which moves the saved
+# tank under the sidecar key and clears the store, so the next load
+# starts with an empty tank instead of the same crash.
+START_EMPTY_PAGE = "__start_empty__"
+START_EMPTY_URL = APP_URL + START_EMPTY_PAGE
+START_EMPTY_OP = "startedEmpty"
+
+
+def start_empty_script() -> str:
+    """The script the start-empty helper page runs: keep the saved tank
+    under the sidecar key (when there is one), clear the store, and post
+    what happened. Nothing is ever deleted."""
+    return (
+        "try{var k=" + json.dumps(TANK_STORE_KEY)
+        + ";var v=localStorage.getItem(k);"
+        + "var base=" + json.dumps(TANK_STORE_SIDECAR_KEY) + ",key=base,n=1;"
+        + "if(v!==null){while(localStorage.getItem(key)!==null)"
+        + "key=base+'.'+n++;localStorage.setItem(key,v);}"
+        + "localStorage.removeItem(k);"
+        + "window.webkit.messageHandlers.finsical.postMessage("
+        + "JSON.stringify({op:" + json.dumps(START_EMPTY_OP)
+        + ",kept:v!==null,key:key}))}catch(e){}"
+    )
+
+
+def start_empty_page() -> bytes:
+    """The start-empty helper page, served for START_EMPTY_URL."""
+    return (
+        '<!doctype html><meta charset="utf-8"><title>Finsical</title>'
+        "<body><script>" + start_empty_script() + "</script>"
+    ).encode("utf-8")
+
+
+def parse_started_empty(msg: Any) -> tuple[bool, bool, str]:
+    """(ok, kept, key) for a startedEmpty post from the helper page;
+    (False, False, "") for anything else. kept says whether an old save
+    was moved under the sidecar key."""
+    if not isinstance(msg, dict) or msg.get("op") != START_EMPTY_OP:
+        return (False, False, "")
+    kept = msg.get("kept")
+    key = msg.get("key")
+    if not isinstance(kept, bool) or not isinstance(key, str):
+        return (False, False, "")
+    if key != TANK_STORE_SIDECAR_KEY and not (
+        key.startswith(TANK_STORE_SIDECAR_KEY + ".")
+        and key[len(TANK_STORE_SIDECAR_KEY) + 1:].isdecimal()
+    ):
+        return (False, False, "")
+    return (True, kept, key)
 
 
 # ---------------------------------------------------------------------------
@@ -1162,6 +1481,11 @@ class CrashLimiter:
             t for t in self._times if now - t <= self._window_s
         ] + [now]
         return len(self._times) <= self._limit
+
+    def reset(self) -> None:
+        """Forget the recent crashes: the owner pressed Try Again on the
+        crash panel and the page gets a fresh set of reloads."""
+        self._times = []
 
     @property
     def recent(self) -> int:
@@ -1237,6 +1561,74 @@ class HangWatch:
 
 
 # ---------------------------------------------------------------------------
+# Quitting
+
+
+def quit_failure(via_timeout: bool, save_error: Optional[str]) -> Optional[str]:
+    """Why the quit sequence failed, or None when it did not: the tank
+    not answering its save before the timeout, or the save itself
+    erroring (a quit that could not save must not look like a clean one
+    to the smoke test)."""
+    if via_timeout:
+        return "the tank did not answer before the quit timeout"
+    if save_error is not None:
+        return f"the tank's save before quitting failed: {save_error}"
+    return None
+
+
+def save_reply_is_false(value: Any) -> bool:
+    """Whether the page's save() reply is exactly false, as the shell
+    receives it: WebKitGTK's evaluate hands the answer over wrapped
+    (a JSC.Value, whose is_boolean()/to_boolean() tell a JS false from
+    everything else), while tests pass plain Python values. Zero, None
+    and undefined are not false (#482: only false means the write did
+    not land)."""
+    is_boolean = getattr(value, "is_boolean", None)
+    if callable(is_boolean) and is_boolean():
+        return not value.to_boolean()
+    return value is False
+
+
+def save_reply_failure(value: Any, error: Optional[str]) -> Optional[str]:
+    """Why a quit-time save() reply counts as failed — the word
+    'false' when the page answered false, or the script error's
+    message, which wins over any answer — or None when the reply means
+    the save landed (true, or the undefined of the older saveTank)."""
+    if error is not None:
+        return error
+    if save_reply_is_false(value):
+        return "false"
+    return None
+
+
+def save_reply_warning(value: Any, error_message: Optional[str]) -> Optional[str]:
+    """What a quit-time save() reply means, as a warning to log — None
+    when the save landed. The page's save returns false when its write
+    did not land (full or blocked storage), and the call errors when
+    the page could not run it at all; either way the quit must not pass
+    as a saved tank."""
+    if error_message is not None:
+        return f"the tank could not save before quitting: {error_message}"
+    if save_reply_failure(value, None) is not None:
+        return ("the tank save did not land before quitting "
+                "(storage full or blocked)")
+    return None
+
+
+def save_reply_error(value: Any, error: Optional[str]) -> Optional[str]:
+    """The tank's save() reply as a save error, or None when the save
+    landed: a script error, or the page answering exactly false — with
+    #482's save() a tank that could not be written (a full store)
+    answers false instead of throwing, and that must fail the quit's
+    save check too. Any other answer (true, or the undefined of the
+    current saveTank) means the save landed."""
+    failure = save_reply_failure(value, error)
+    if failure is None or error is not None:
+        return failure
+    return "the page answered false: the tank was not written"
+
+
+# ---------------------------------------------------------------------------
 # The app menu (right-click on any window; accelerators on every window)
 
 
@@ -1256,6 +1648,7 @@ APP_MENU: tuple[Optional[MenuEntry], ...] = (
     MenuEntry("prefs", "Preferences\u2026", ("<Control>comma",)),
     None,
     MenuEntry("feed", "Feed Fish", ("<Control>f",)),
+    MenuEntry("autofeed", "Auto-Feed"),
     MenuEntry("water", "Change Water"),
     MenuEntry("crt", "CRT Effect", ("<Control>r",)),
     MenuEntry("lamp", "Lamp On", ("<Control>l",)),
@@ -1263,6 +1656,9 @@ APP_MENU: tuple[Optional[MenuEntry], ...] = (
     MenuEntry("mute", "Mute Sound", ("<Control><Alt>s",)),
     MenuEntry("pause", pause_label(False), ("<Control>p",)),
     MenuEntry("picture", "Take a Picture"),
+    MenuEntry("export-tank", "Export Tank\u2026"),
+    MenuEntry("import-tank", "Import Tank\u2026"),
+    MenuEntry("revert", "Revert to\u2026"),
     None,
     MenuEntry(
         "larger",
@@ -1306,6 +1702,7 @@ MENU_BAR: tuple[MenuBarMenu, ...] = (
             "import",
             None,
             "feed",
+            "autofeed",
             "water",
             "crt",
             "lamp",
@@ -1313,6 +1710,9 @@ MENU_BAR: tuple[MenuBarMenu, ...] = (
             "mute",
             "pause",
             "picture",
+            "export-tank",
+            "import-tank",
+            "revert",
             None,
             "donate",
         ),

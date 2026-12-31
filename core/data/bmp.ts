@@ -14,6 +14,18 @@ export function isBmp(d: Uint8Array): boolean {
 }
 
 export function decodeBmp(d: Uint8Array): IndexedImage | null {
+  const it = decodeBmpSteps(d);
+  let r = it.next();
+  while (!r.done) r = it.next(); // drain: exactly the steps, run whole
+  return r.value;
+}
+
+/** decodeBmp as a generator, yielding about every 64k decoded pixels so
+ *  a caller that cannot afford one long block (a thread without workers)
+ *  can hand the event loop back between yields and resume exactly where
+ *  it stopped. Draining it without awaiting is decodeBmp. */
+export function* decodeBmpSteps(d: Uint8Array):
+    Generator<number, IndexedImage | null> {
   if (!isBmp(d) || d.length < 54) return null;
   const size = u32(d, 2), pxOff = u32(d, 10), hdr = u32(d, 14);
   if (hdr < 40) return null; // BITMAPINFOHEADER or newer only
@@ -34,6 +46,7 @@ export function decodeBmp(d: Uint8Array): IndexedImage | null {
   }
 
   const idx = new Uint8Array(w * h);
+  let tick = 0;
   if (comp === 0) {
     const stride = ((w * 8 + 31) >> 5) * 4;
     for (let y = 0; y < h; y++) {
@@ -41,6 +54,8 @@ export function decodeBmp(d: Uint8Array): IndexedImage | null {
       const base = pxOff + row * stride;
       if (base + w > d.length) break;
       idx.set(d.subarray(base, base + w), y * w);
+      tick += w;
+      if (tick >= 0x40000) { yield tick; tick = 0; }
     }
   } else {
     // RLE8: command stream, first stored scanline = image bottom.
@@ -52,8 +67,14 @@ export function decodeBmp(d: Uint8Array): IndexedImage | null {
       while (p + 1 < end) {
         const n = d[p] ?? 0, v = d[p + 1] ?? 0;
         p += 2;
+        // clipRow keeps only the first w entries, so pushing past w
+        // changes nothing — but a stream of run commands with no
+        // end-of-line would otherwise grow `run` ~127x the file.
         if (n) {
-          for (let k = 0; k < n; k++) run.push(v);
+          for (let k = 0; k < n && run.length < w; k++) {
+            run.push(v);
+            if (++tick === 0x10000) { yield tick; tick = 0; }
+          }
         } else if (v === 0) { // end of line
           break;
         } else if (v === 1) { // end of bitmap
@@ -68,10 +89,16 @@ export function decodeBmp(d: Uint8Array): IndexedImage | null {
             for (let k = 1; k < dy; k++) rows.push(new Uint8Array(w));
             run = new Array(Math.min(run.length + dx, w)).fill(0) as number[];
           } else {
-            for (let k = 0; k < dx; k++) run.push(0);
+            for (let k = 0; k < dx && run.length < w; k++) {
+              run.push(0);
+              if (++tick === 0x10000) { yield tick; tick = 0; }
+            }
           }
         } else { // absolute run of v bytes
-          for (let k = 0; k < v && p + k < end; k++) run.push(d[p + k] ?? 0);
+          for (let k = 0; k < v && p + k < end && run.length < w; k++) {
+            run.push(d[p + k] ?? 0);
+            if (++tick === 0x10000) { yield tick; tick = 0; }
+          }
           p += v + (v & 1); // absolute runs pad to even
         }
       }

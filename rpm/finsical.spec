@@ -29,6 +29,10 @@ cp -a %{payload}/usr %{buildroot}/
 # Debian keeps games out of /usr/bin; its AppArmor profile stays behind too,
 # because only Ubuntu restricts the user namespaces WebKit's sandbox needs.
 mv %{buildroot}/usr/games %{buildroot}%{_bindir}
+# The staged desktop entry still says Exec=/usr/games/finsical, but Fedora
+# has no /usr/games and openSUSE installs nothing there either: point the
+# entry at the moved binary, or the menu launcher cannot start the app.
+sed -i 's|^Exec=/usr/games/finsical$|Exec=%{_bindir}/finsical|' %{buildroot}%{_datadir}/applications/dev.finsical.app.desktop
 
 %files
 %{_bindir}/finsical

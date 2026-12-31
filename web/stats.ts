@@ -2,11 +2,24 @@ import { openBus, TANK_QUIET_MS } from "./bus.js";
 import { hostWindow, mountPopup, mountTabs, pushButton, setButtonTitle }
   from "osmium-ui";
 import { MEDICINES } from "../core/aquarium/disease.js";
+import { diaryStamp } from "./diary.js";
+import { closeDoc, showDocWindow } from "./docwin.js";
 import { deriveStats, hungriestLabel, SPARK_H, SPARK_W, sparkColumns,
          sparkRow, summaryText, tabIndex, trend, uptime }
   from "./statsmodel.js";
 import type { BusMsg } from "./bus.js";
+import { swallowContextMenu } from "./contextmenu.js";
+import type { DiaryEntry } from "./diary.js";
 import type { StatsInput, TankStats, WaterStats } from "./statsmodel.js";
+
+/** O2 cost per ml — measured: Methylene Blue at the label dose drops
+ *  O2 from 7.86 to 0.20 mg/L over 4h (filter on) or kills fish (filter
+ *  off). Green Remedy's cost is negligible. */
+const MED_O2_COST: Record<number, number> = {
+  1100: 0.05,  // Green Remedy
+  1200: 4.5,   // Methylene Blue
+  2500: 0,     // Rust Remedy
+};
 
 // Tank Stats — an optional secondary window drawn as a Mac OS 8
 // document window (Osmium UI), its readings on tabs: General (the two
@@ -153,8 +166,14 @@ function render(st: TankStats): void {
     : "none"));
   field("Light", text(st.lightLabel));
   field("Tank age", text(w ? days(w.days) : uptime(st.uptimeMin)));
-  const diary = st.latestMilestone ?? st.milestone;
+  // The diary's latest line of note, or the tank-age milestone until
+  // there is one. "Diary…" in the footer shows them all.
+  const diary = st.latestDiary ?? st.milestone;
   if (diary) field("Diary", text(diary));
+  // An open diary window follows the tank: repaint it when an entry
+  // was added, not on every push (that would scroll it to the top).
+  const sig = diarySignature(st.diary);
+  if (sig !== diarySig) { diarySig = sig; paintDiary(); }
 
   careEl.textContent = "";
   careEl.appendChild(el("div", "osm-label scarehead", "Care:"));
@@ -173,6 +192,9 @@ function waterRows(w: WaterStats): void {
   row("Nitrate", text(mg(w.nitrate)));
   row("Ammonia", text(mg(w.ammonia)));
   row("Chlorine", text(mg(w.chlorine)));
+  // What clouds the water when food goes uneaten — the organics half of
+  // the water-quality reading.
+  row("Dissolved food", text(mg(w.organics)));
   row("Filter dirt", meter(w.filterDirt / 100,
                            `${Math.round(w.filterDirt)}%`, ""));
   row("Medicine", text(w.doses.length
@@ -215,6 +237,8 @@ mountPopup($("smed"), {
   onChange: (i) => { doseMed = i; refreshKeeping(); },
 });
 // Use the bitmap strike's x glyph, including frozen and imported speeds.
+// (U+00D7 "×" has no glyph in any shipped Osmium strike — it falls back
+// to a system font and stands out among the pixel glyphs.)
 function speedLabel(v: number): string {
   if (v === 0) return "Frozen (0x)";
   if (v === 1) return "Real time";
@@ -236,6 +260,16 @@ function refreshKeeping(): void {
   const t = changeTemp ?? w?.change.temp ?? 26.5;
   tempEl.textContent = `${t.toFixed(1)} °C`;
   setButtonTitle($("sdose"), `Add ${doseMl()} ml`);
+  // Oxygen-safety note for medicines that use up O2.
+  const med = MEDICINES[doseMed];
+  const note = document.getElementById("smednote")!;
+  const o2Cost = med ? (MED_O2_COST[med.id] ?? 0) : 0;
+  if (o2Cost >= 1) {
+    note.textContent = "Uses up oxygen — keep the filter running.";
+    note.hidden = false;
+  } else {
+    note.hidden = true;
+  }
 }
 const clampTemp = (t: number): number =>
   Math.min(water?.heaterMax ?? 36, Math.max(water?.heaterMin ?? 16, t));
@@ -367,6 +401,80 @@ const greet = setInterval(() => {
 bus.post({ op: "hello" });
 
 
+// ---- the diary ------------------------------------------------------------
+// The tank keeps a diary (web/diary.ts): births, illnesses, recoveries,
+// treatments, water changes and deaths, each stamped when it was noted.
+// The General tab shows its latest line; "Diary…" in the footer opens
+// them all in a document window, newest first, and keeps it current
+// while it is open.
+const diaryBtn = document.getElementById("sdiary") as HTMLButtonElement;
+/** The open diary window's list; null while the window is closed. */
+let diaryList: HTMLElement | null = null;
+/** What the open list was painted from. */
+let diarySig = "";
+const diarySignature = (entries: readonly DiaryEntry[]): string =>
+  `${entries.length}:${entries[0]?.date ?? ""}:${entries[0]?.event ?? ""}`;
+
+/** One entry a line, its stamp in the short form, a hanging indent
+ *  under the entry when it wraps. */
+function paintDiary(): void {
+  const list = diaryList;
+  if (!list) return;
+  const entries = lastStats?.diary ?? [];
+  // The last paint's column width would clamp what is measured below.
+  list.style.removeProperty("--diary-date-w");
+  list.replaceChildren();
+  if (!entries.length) {
+    list.appendChild(el("div", "dbdiaryempty",
+      "Nothing to report yet. Births, illnesses, treatments, water " +
+      "changes and deaths are noted here as they happen."));
+    return;
+  }
+  const dates: HTMLElement[] = [];
+  for (const entry of entries) {
+    const row = el("div", "dbdiaryrow");
+    row.setAttribute("role", "listitem");
+    const date = el("span", "dbdiarydate", diaryStamp(entry.date) ?? entry.date);
+    row.append(date, el("span", "dbdiaryevent", entry.event));
+    list.appendChild(row);
+    dates.push(date);
+  }
+  // One date column as wide as the widest stamp, measured once with
+  // all the rows in the page, so the entries line up and no stamp
+  // wraps. Detached rows (a window still being built) measure 0.
+  const widest = Math.max(0, ...dates.map((d) => d.offsetWidth));
+  list.style.setProperty("--diary-date-w", `${widest}px`);
+}
+
+function showDiary(): void {
+  showDocWindow("Fish Diary", (c) => {
+    const list = el("div", "dbdiarylist");
+    list.setAttribute("role", "list");
+    list.setAttribute("aria-label", "Diary entries, newest first");
+    // Only now is the window open: a request that found another
+    // document window open built nothing and left nothing to paint.
+    diaryList = list;
+    c.classList.add("dbdiary");
+    c.append(list);
+    const foot = el("div", "dbfoot");
+    const ok = document.createElement("button");
+    ok.type = "button";
+    ok.className = "osm-button osm-default";
+    ok.textContent = "OK";
+    pushButton(ok, () => closeDoc());
+    foot.append(ok);
+    c.append(foot);
+  }, () => {
+    // Closed: the keyboard goes back to the button that opened it.
+    diaryList = null;
+    diaryBtn.focus({ preventScroll: true });
+  });
+  // Painted once the window is in the page: detached stamps have no
+  // width to measure the date column from.
+  paintDiary();
+}
+pushButton(diaryBtn, showDiary);
+
 // Copy Summary — the window's rows as plain text on the clipboard, so
 // a tank's state can leave the app (the tank diary's quick share). The
 // outcome shows beside the button, which keeps its title as Mac OS 8
@@ -444,5 +552,6 @@ document.addEventListener("visibilitychange", () => {
 });
 // Right-click inside a borderless WebKit window surfaces WebKit's
 // generic menu (Reload etc.) — nothing in it applies to a desk
-// accessory, so swallow it like the tank page does.
-window.addEventListener("contextmenu", (e) => e.preventDefault());
+// accessory, so swallow it like the tank page does. Editable fields
+// keep their native Cut/Copy/Paste menu (web/contextmenu.ts).
+window.addEventListener("contextmenu", swallowContextMenu);

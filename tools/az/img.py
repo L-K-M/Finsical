@@ -71,8 +71,13 @@ def read_bmp_indexed(d, off=0):
             while p + 1 < end:  # consume commands until EOL/EOB, clip at w
                 n, v = d[p], d[p + 1]
                 p += 2
+                # Rows keep only the first w bytes, so appending past w
+                # changes nothing — but a stream of run commands with no
+                # end-of-line would otherwise grow `run` ~127x the file.
                 if n:  # encoded run
-                    run += bytes([v]) * n
+                    take = min(n, w - len(run))
+                    if take > 0:
+                        run += bytes([v]) * take
                 elif v == 0:  # end of line
                     break
                 elif v == 1:  # end of bitmap
@@ -89,9 +94,12 @@ def read_bmp_indexed(d, off=0):
                         rows += [bytes(w)] * (dy - 1)
                         run = bytearray(b'\0' * min(len(run) + dx, w))
                     else:
-                        run += b'\0' * dx
+                        take = min(dx, w - len(run))
+                        if take > 0:
+                            run += b'\0' * take
                 else:  # absolute run
-                    run += d[p:p + v]
+                    take = min(v, w - len(run))
+                    run += d[p:p + max(take, 0)]
                     p += v + (v & 1)
             rows.append(bytes(run[:w]).ljust(w, b'\0'))
         rows += [bytes(w)] * (h - len(rows))

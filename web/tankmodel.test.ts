@@ -18,6 +18,16 @@ describe("entryStem", () => {
   });
 });
 
+describe("entryKey", () => {
+  it("keeps URL and entry boundaries unambiguous", () => {
+    // Entry names are untrusted: a newline in one must not make two
+    // URL/entry pairs collapse onto the same binding key.
+    const a = entryKey("https://example.test/a", "b\nc");
+    const b = entryKey("https://example.test/ab", "\nc");
+    expect(a).not.toBe(b);
+  });
+});
+
 describe("partName", () => {
   it("keeps the listing name for a single-pack add-on", () => {
     expect(partName("banggai", "banggai.fsh", 1)).toBe("banggai");
@@ -221,6 +231,28 @@ describe("restoredFish", () => {
     // user can see, and a nametag with the whitespace trimmed off it
     // is better than no nametag.
     expect(out.name).toBe("Robert");
+  });
+
+  it("only warns again after a restored fish recovers and relapses", () => {
+    const size = { width: 320, height: 200 };
+    const original = new Sim(size, 3);
+    const f = original.addFish({ x: 40, y: 90 });
+    original.advanceLife(1);
+    f.life!.sick = { disease: 0, amount: 20 };
+    original.advanceLife(1);
+    expect(original.events.filter((e) => e.type === "sick")).toHaveLength(1);
+
+    const sim = new Sim(size, 4);
+    const restored = sim.addFish(restoredFish(structuredClone(savedFish(f)) as Rec));
+    sim.advanceLife(1);
+    expect(restored.life!.sick).toMatchObject({ disease: 0, amount: 20 });
+    expect(sim.events.filter((e) => e.type === "sick")).toHaveLength(0);
+
+    restored.life!.sick = null;
+    sim.advanceLife(1);
+    restored.life!.sick = { disease: 0, amount: 20 };
+    sim.advanceLife(1);
+    expect(sim.events.filter((e) => e.type === "sick")).toHaveLength(1);
   });
 
   it("finds a dead fish on the bottom", () => {

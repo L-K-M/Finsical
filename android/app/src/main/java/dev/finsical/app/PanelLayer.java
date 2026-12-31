@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.DragEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -29,14 +30,20 @@ import java.util.Optional;
  * interactive; touching a panel brings it to the front. A closed panel is
  * destroyed, not hidden: the page's next window.open for that name creates
  * a fresh one.
+ *
+ * <p>The layer is full-screen and above the tank, so every drag in the
+ * window lands here first; a drop outside every panel would be lost instead
+ * of reaching the tank's drop import, so {@link #dispatchDragEvent} routes
+ * such drags to the tank (see {@link #attachTank}).
  */
 // Built in code with its listener, never inflated from a layout, so it has
 // no constructor for the layout tools (ViewConstructor).
 @SuppressLint("ViewConstructor")
 final class PanelLayer extends ViewGroup {
-    /** Told whenever the number of visible panels changes. */
+    /** Told whenever the visible panels change: how many, and whether
+     *  together they cover the whole layer (the tank's area). */
     interface Listener {
-        void onVisiblePanelsChanged(int count);
+        void onPanelsChanged(int visibleCount, boolean tankCovered);
     }
 
     private static final class Panel {
@@ -47,14 +54,31 @@ final class PanelLayer extends ViewGroup {
 
     private final Map<WebView, Panel> panels = new HashMap<>();
     private final Listener listener;
+    // Last notified (count, covered), so a change fires once.
+    private int lastCount = -1;
+    private boolean lastCovered;
     // A view is destroyed after the callback that closed it has returned
     // (WebView must not be destroyed inside its own callbacks). Not
     // View.post: that never runs once the layer is detached.
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    /** The tank, which receives drags that miss every panel; set once. */
+    private WebView tank;
+    /**
+     * Where a drag that started outside every panel is being routed, or
+     * null for one that started over a panel (stock dispatch then). A
+     * drag is routed by where it started, so moving over a panel mid-drag
+     * does not hand it over.
+     */
+    private WebView dragTarget;
 
     PanelLayer(Context context, Listener listener) {
         super(context);
         this.listener = listener;
+    }
+
+    /** The tank WebView; drags outside all panels are handed to it. */
+    void attachTank(WebView tank) {
+        this.tank = tank;
     }
 
     /** Adds a new window.open child, invisible until {@link #show}. */
@@ -88,7 +112,7 @@ final class PanelLayer extends ViewGroup {
         panel.pending = false;
         view.setVisibility(View.VISIBLE);
         bringChildToFront(view);
-        listener.onVisiblePanelsChanged(visibleCount());
+        notifyIfChanged();
     }
 
     /** Brings a visible panel to the front. Ignores other views. */
@@ -112,7 +136,7 @@ final class PanelLayer extends ViewGroup {
             view.destroy();
         });
         if (!panel.pending) {
-            listener.onVisiblePanelsChanged(visibleCount());
+            notifyIfChanged();
         }
     }
 
@@ -149,13 +173,54 @@ final class PanelLayer extends ViewGroup {
     void destroyAll() {
         List<WebView> views = webViews();
         panels.clear();
+        dragTarget = null;
         removeAllViews();
         for (WebView view : views) {
             view.destroy();
         }
     }
 
-    private int visibleCount() {
+    /**
+     * Routes a drag by where it started: outside every visible panel the
+     * whole drag goes to the tank (its drop import), over a panel stock
+     * dispatch delivers it to the panel.
+     */
+    @Override
+    public boolean dispatchDragEvent(DragEvent event) {
+        switch (event.getAction()) {
+            case DragEvent.ACTION_DRAG_STARTED:
+                dragTarget = tank != null
+                        && outsideVisiblePanels(event.getX(), event.getY())
+                        ? tank : null;
+                break;
+            case DragEvent.ACTION_DRAG_ENDED:
+                dragTarget = null;
+                break;
+            default:
+                break;
+        }
+        if (dragTarget != null) {
+            return dragTarget.dispatchDragEvent(event);
+        }
+        return super.dispatchDragEvent(event);
+    }
+
+    /** Whether (x, y) is outside every visible panel's bounds. */
+    private boolean outsideVisiblePanels(float x, float y) {
+        List<int[]> rects = new ArrayList<>();
+        for (int i = 0; i < getChildCount(); i++) {
+            View child = getChildAt(i);
+            if (child.getVisibility() == View.VISIBLE) {
+                rects.add(new int[] {child.getLeft(), child.getTop(),
+                                     child.getRight(), child.getBottom()});
+            }
+        }
+        return PanelHitTest.outsideAll(x, y, rects);
+    }
+
+    /** Visible, non-pending panels right now; MainActivity re-applies the
+     *  back callback from it on start. */
+    int visibleCount() {
         int count = 0;
         for (Panel panel : panels.values()) {
             if (!panel.pending) {
@@ -163,6 +228,42 @@ final class PanelLayer extends ViewGroup {
             }
         }
         return count;
+    }
+
+    /** Whether the visible panels covered the whole layer at the last
+     *  layout; MainActivity re-applies the tank pause from it on start. */
+    boolean tankCovered() {
+        return lastCovered;
+    }
+
+    /** Fires the listener when the visible count or the coverage changed.
+     *  Coverage is computed from the laid-out bounds, so onLayout calls
+     *  this too — a panel shown is positioned a frame later. */
+    private void notifyIfChanged() {
+        int count = visibleCount();
+        boolean covered = computeCovered();
+        if (count == lastCount && covered == lastCovered && lastCount >= 0) {
+            return;
+        }
+        lastCount = count;
+        lastCovered = covered;
+        listener.onPanelsChanged(count, covered);
+    }
+
+    /** Union of the visible panels' bounds over the layer's bounds. */
+    private boolean computeCovered() {
+        int w = getWidth();
+        int h = getHeight();
+        List<int[]> rects = new ArrayList<>();
+        for (int i = 0; i < getChildCount(); i++) {
+            View child = getChildAt(i);
+            if (child.getVisibility() == View.VISIBLE) {
+                rects.add(new int[]{child.getLeft(), child.getTop(),
+                                    child.getRight(), child.getBottom()});
+            }
+        }
+        return PanelCover.covers(w, h,
+            rects.toArray(new int[0][]));
     }
 
     @Override
@@ -224,6 +325,7 @@ final class PanelLayer extends ViewGroup {
             child.layout(childLeft, childTop, childLeft + child.getMeasuredWidth(),
                     childTop + child.getMeasuredHeight());
         }
+        notifyIfChanged();
     }
 
     /** A panel's clamped size; pending children fill the layer. */

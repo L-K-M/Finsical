@@ -15,16 +15,6 @@ import { buildSync } from "esbuild";
 import { BROWSER_TIMEOUT_MS, findBrowser, removeTemp, startBrowser }
   from "./lib/browser.mjs";
 
-// Mirror of web/zenfill.ts zenFillScale (node cannot import the
-// bundler-style .js specifier of a .ts module); web/zenfill.test.ts
-// pins the real one. Keep the two in sync.
-function zenFillScale(w, h, dpr, tankW = 320, tankH = 200) {
-  if (!(w > 0 && h > 0 && dpr > 0)) return 0;
-  const fit = Math.min(w / tankW, h / tankH);
-  const dev = Math.floor(fit * dpr);
-  return dev >= 1 ? dev / dpr : fit;
-}
-
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const WEB = join(ROOT, "web");
 const SHOTS = process.env.SHOTS_DIR ?? "";
@@ -34,7 +24,7 @@ assert.equal(typeof WebSocket, "function",
              "verify:zen-desk needs Node.js 22+");
 
 const probe = `
-window.__probe = { setZen, setCrt, sim, TANK,
+window.__probe = { setCrt, sim,
   get zen() { return zen; },
   get crtOn() { return crtOn; } };`;
 const contents = await readFile(join(WEB, "main.ts"), "utf8");
@@ -182,15 +172,14 @@ try {
   });
 
   await test("zen hides the case and fills 1000x760 at 3x", async () => {
-    await evalJs("window.__probe.setZen(true)");
+    await key("z", "KeyZ", 90);
     await sleep(300);
     const g = await geo();
     assert.equal(g.zen, true);
     assert.equal(g.shellDisplay, "none", "case still visible in zen");
     assert.equal(g.shellBackDisplay, "none", "rear case still visible in zen");
     assert.equal(g.backDisplay, "none", "backplate still visible in zen");
-    const s = zenFillScale(1000, 760, 1);
-    assert.equal(s, 3, "scale math changed");
+    const s = 3;
     const [x, y, w, h] = g.screen;
     assert.equal(w, 320 * s, `glass width ${w} != ${320 * s}`);
     assert.equal(h, 200 * s, `glass height ${h} != ${200 * s}`);
@@ -243,8 +232,7 @@ try {
     await size(1920, 1080, 1);
     await sleep(400);
     const g = await geo();
-    const s = zenFillScale(1920, 1080, 1);
-    assert.equal(s, 5);
+    const s = 5;
     assert.deepEqual(g.screen,
       [Math.round((1920 - 320 * s) / 2), Math.round((1080 - 200 * s) / 2),
        320 * s, 200 * s]);
@@ -257,8 +245,7 @@ try {
     await sleep(400);
     const g = await geo();
     assert.equal(g.dpr, 2);
-    const s = zenFillScale(390, 844, 2);
-    assert.equal(s, 1);
+    const s = 1;
     assert.deepEqual(g.screen,
       [Math.round((390 - 320) / 2), Math.round((844 - 200) / 2), 320, 200]);
     await shot("f4-zen-fill-390x844.png");
@@ -276,7 +263,7 @@ try {
   });
 
   await test("a double click leaves zen too", async () => {
-    await evalJs("window.__probe.setZen(true)");
+    await key("z", "KeyZ", 90);
     await sleep(250);
     assert.equal((await geo()).zen, true);
     await call("Input.dispatchMouseEvent", {

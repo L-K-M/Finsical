@@ -72,6 +72,36 @@ describe("Sim", () => {
       expect(shockOutcomes()).toEqual(shockOutcomes());
   });
 
+  it("uses the constructor's aquarium stream after a restore", () => {
+    const tank = { width: 320, height: 200 };
+    const save = JSON.parse(
+      JSON.stringify(new Sim(tank, 7).aquarium.toJSON()));
+    const restored = new Sim(tank, 7);
+    restored.restoreAquarium(save);
+    const fresh = new Sim(tank, 7);
+    const outcomes = (sim: Sim) => {
+      for (let i = 0; i < 20; i++)
+        sim.addFish({ x: 40 + i * 12, y: 100 });
+      sim.aquarium.water.temp = 34;
+      sim.aquarium.changeWater(0.9, 16, sim.residents());
+      return sim.fish.map((f) => [
+        f.life!.sick === null ? 0 : 1,
+        Math.round(f.life!.health),
+      ]);
+    };
+    expect(outcomes(restored)).toEqual(outcomes(fresh));
+  });
+
+  it("restores saved aquarium water and equipment", () => {
+    const sim = new Sim({ width: 320, height: 200 }, 7);
+    const save = sim.aquarium.toJSON();
+    save.water.nitrate = 123;
+    save.dirt = 17;
+    sim.restoreAquarium(save);
+    expect(sim.aquarium.water.nitrate).toBe(123);
+    expect(sim.aquarium.filter.dirt).toBe(17);
+  });
+
   it("defaults each missing or non-finite target field on its own", () => {
     const sim = new Sim({ width: 320, height: 200 });
     const plain = sim.addFish({ x: 50, y: 60 });
@@ -81,6 +111,13 @@ describe("Sim", () => {
     expect([onlyTx.tx, onlyTx.ty]).toEqual([100, 60]);
     const bad = sim.addFish({ x: 50, y: 60, tx: NaN, ty: 5, bandY: NaN });
     expect([bad.tx, bad.ty, bad.bandY]).toEqual([50, 5, 60]);
+  });
+
+  it("clamps an out-of-range saved fish depth", () => {
+    const sim = new Sim({ width: 320, height: 200 }, 7);
+    const f = sim.addFish({ x: 160, y: 100, z: 1.5 });
+    expect(f.z).toBeGreaterThanOrEqual(0);
+    expect(f.z).toBeLessThanOrEqual(1);
   });
 
   it("keeps fish inside the tank", () => {
@@ -334,6 +371,13 @@ describe("Sim", () => {
         expect(green.aquarium.water.co2 - lit.co2)
           .toBeGreaterThan(bare.aquarium.water.co2 - bareLit.co2);
       });
+
+  it("converts plant area to aquarium plant size", () => {
+    const sim = new Sim({ width: 320, height: 200 }, 4);
+    sim.plantArea = 1000;
+    sim.advanceLife(60);
+    expect(sim.aquarium.plantSize).toBe(1);
+  });
 
   it("a plantless tank does no photosynthesis at all", () => {
     const sim = new Sim({ width: 320, height: 200 }, 4);

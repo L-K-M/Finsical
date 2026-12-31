@@ -908,6 +908,16 @@ export function warmupBusy(enabled: boolean, settled: boolean,
   return degaussAgeMs < DEGAUSS_MS;
 }
 
+/** Where Take a Picture reads its pixels. "tube" only when the owner
+ * asked for the tube picture AND the tube is really running: a kept
+ * "on" with the CRT switched off or dead still captures the clean 2D
+ * canvas, so a saved tank's souvenirs never depend on a setting they
+ * cannot honor. The clean capture stays the default. */
+export function pictureSource(wantTube: boolean, crtOn: boolean,
+                              usable: boolean): "clean" | "tube" {
+  return wantTube && crtOn && usable ? "tube" : "clean";
+}
+
 /** The degauss wobble's total length — after this degaussAmp() is 0. */
 export const DEGAUSS_MS = 900;
 /** Power-off collapse: raster to a hot line to black. */

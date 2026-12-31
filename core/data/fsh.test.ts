@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { decodePixels, fshToSheets, isPack, packChunks } from "./fsh.js";
+import { decodePixels, fshToSheets, isPack, packChunks, spriteSheet }
+  from "./fsh.js";
 import { makeRng } from "../rng.js";
 import { buildBmp8, buildChunkPack, cat, PAL, u16le, u32le }
   from "./fsh.fixture.js";
@@ -70,6 +71,21 @@ function rawSpriteChunk(w: number, h: number, stream: Uint8Array): Uint8Array {
     u16le(w), u16le(h), u16le(0), u32le(stream.length),  // record
     stream,
   );
+}
+
+/** Sprite-stream chunk of ng x nf identical frames from one raw stream. */
+function rawFsh(ng: number, nf: number, w: number, h: number,
+                stream: Uint8Array): Uint8Array {
+  const parts: Uint8Array[] = [cat(u16le(ng), u16le(nf), u32le(0))];
+  for (let g = 0; g < ng; g++)
+    for (let f = 0; f < nf; f++) {
+      parts.push(cat(u16le(w), u16le(h), u16le(0), u32le(stream.length),
+                     stream));
+      if (f === nf - 1)
+        parts.push(g === ng - 1 ? new Uint8Array(0) : cat(u16le(nf), u32le(0)));
+      else parts.push(new Uint8Array(4));
+    }
+  return cat(...parts);
 }
 
 describe("pack", () => {
@@ -160,6 +176,63 @@ describe("fshToSheets", () => {
     // `09 00 AA` claims 9 literals but only one remains -> pads the rest.
     const b = [...fshToSheets(buildChunkPack(rawSpriteChunk(4, 1, new Uint8Array([0x09, 0x00, 0xaa])))).values()][0]!;
     expect([...b.frame(0, 0).idx]).toEqual([0xaa, 0, 0, 0]);
+  });
+});
+
+describe("spriteSheet", () => {
+  // One run of -17161 pixels (`9F BD 05`) in a 253-byte stream: the
+  // per-frame guard passes (17161 <= 64*253 + 0x400) for a 131x131
+  // frame.
+  const stream = new Uint8Array(253);
+  stream.set([0x9f, 0xbd, 5]);
+
+  it("rejects an over-budget atlas before decoding any pixels", () => {
+    // 63x63 frames of 131x131: atlas 8253x8253 = 68,112,009 pixels, just
+    // past the 1<<26 cap. Decoding first would write all 68M pixels
+    // (measured on the old code: a 16 MB pack of 512px frames decoded
+    // 1.04G pixels before the check rejected it).
+    const chunk = rawFsh(63, 63, 131, 131, stream);
+    let calls = 0;
+    const r = spriteSheet(chunk, PAL, () => {
+      calls++;
+      return new Uint8Array(131 * 131);
+    });
+    expect(r).toBeNull();
+    expect(calls).toBe(0);
+    expect(fshToSheets(buildChunkPack(chunk)).size).toBe(0);
+  });
+
+  it("decodes every frame when the atlas is within budget", () => {
+    const chunk = rawFsh(2, 2, 131, 131, stream);
+    let calls = 0;
+    const r = spriteSheet(chunk, PAL, (s, w, h) => {
+      calls++;
+      return decodePixels(s, w, h);
+    });
+    expect(r).not.toBeNull();
+    expect(calls).toBe(4);
+    expect(r!.meta.cellW).toBe(131);
+    expect(r!.meta.cellH).toBe(131);
+    expect([...r!.img.idx].every((px) => px === 5 || px === 0)).toBe(true);
+  });
+
+  it("skips streams past the pack-wide atlas budget", () => {
+    // Each stream's atlas is 7749x7749 = 60,047,001 pixels — under the
+    // per-stream 1<<26 cap, but five of them exceed MAX_PACK_SHEET_PIXELS
+    // (1<<28), so only the first four decode and the rest are skipped
+    // before any of their pixels are decoded.
+    const w = 123, ln = 221; // per-frame guard: w*w <= 64*ln + 0x400
+    const s = new Uint8Array(ln);
+    const v = -(w * w); // one color run filling the frame
+    s[0] = v & 0xff; s[1] = (v >> 8) & 0xff; s[2] = 5;
+    const chunk = rawFsh(63, 63, w, w, s);
+    const pack = buildChunkPack(chunk, chunk, chunk, chunk, chunk);
+    const sheets = fshToSheets(pack);
+    expect(sheets.size).toBe(4);
+    for (const sh of sheets.values()) {
+      expect(sh.img.w).toBe(63 * w);
+      expect(sh.img.h).toBe(63 * w);
+    }
   });
 });
 

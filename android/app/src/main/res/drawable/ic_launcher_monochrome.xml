@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The adaptive icon's monochrome layer (API 33+ themed launchers tint
+     it to the theme color). Same 108 dp layer and 18 dp inset as the
+     foreground, so the launcher's mask trims it the same way; the art is
+     the generated solid-white silhouette of the icon's subject. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_launcher_monochrome_art"
+    android:inset="18dp" />

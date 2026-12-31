@@ -23,10 +23,15 @@ function fakeIdb() {
       // Real transactions complete once, when the last request settles;
       // requests issued inside an onsuccess keep the transaction alive.
       let pending = 0;
+      let aborted = false;
       const tx = {
         oncomplete: null as (() => void) | null,
         onerror: null as (() => void) | null,
         onabort: null as (() => void) | null,
+        abort() {
+          aborted = true;
+          queueMicrotask(() => tx.onabort?.());
+        },
         objectStore(n: string) {
           const s = stores.get(n)!;
           const req = (fn: () => unknown) => {
@@ -39,7 +44,7 @@ function fakeIdb() {
               r.onsuccess?.();
               // A request queued by onsuccess bumps pending before
               // this decrement, so only the last request fires it.
-              if (--pending === 0)
+              if (--pending === 0 && !aborted)
                 queueMicrotask(() => tx.oncomplete?.());
             });
             return r;
@@ -169,6 +174,53 @@ describe("localPacks", () => {
     expect(got.map((p) => p.url)).toEqual(["local:Reef.pct"]);
     expect(got[0]!.at).toBeGreaterThanOrEqual(before);
   });
+
+  it("never trims the only copy of a dropped pack", async () => {
+    const store = await import("./store.js");
+    // trimPacks reads this metadata value; no 150 MB allocation is needed.
+    const huge = { byteLength: 150 * 1024 * 1024 + 1 } as unknown as Uint8Array;
+    await store.packPut("local:only-copy.fsh", huge);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(await store.packGet("local:only-copy.fsh")).not.toBeNull();
+  });
+});
+
+describe("pack trimming", () => {
+  const bytes = (byteLength: number) =>
+    ({ byteLength } as unknown as Uint8Array);
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 25));
+
+  beforeEach(() => {
+    vi.resetModules();
+    vi.stubGlobal("indexedDB", fakeIdb().api);
+    vi.stubGlobal("IDBKeyRange", { bound: () => null });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("keeps a remote pack below the 150 MB budget", async () => {
+    const store = await import("./store.js");
+    const url = "https://example.test/120mb.fsh";
+    await store.packPut(url, bytes(120 * 1024 * 1024));
+    await settle();
+    expect(await store.packGet(url)).not.toBeNull();
+  });
+
+  it("evicts the least recently used remote pack first", async () => {
+    const store = await import("./store.js");
+    const old = "https://example.test/old.fsh";
+    const middle = "https://example.test/middle.fsh";
+    const newest = "https://example.test/newest.fsh";
+    const size = 60 * 1024 * 1024;
+    await store.packPut(old, bytes(size));
+    await store.packPut(middle, bytes(size));
+    await store.metaPut(`packstat:${old}`, { bytes: size, at: 2 });
+    await store.metaPut(`packstat:${middle}`, { bytes: size, at: 1 });
+    await store.packPut(newest, bytes(size));
+    await settle();
+    expect(await store.packGet(old)).not.toBeNull();
+    expect(await store.packGet(middle)).toBeNull();
+    expect(await store.packGet(newest)).not.toBeNull();
+  });
 });
 
 describe("sndsMerge", () => {
@@ -185,5 +237,16 @@ describe("sndsMerge", () => {
     await store.sndsMerge([{ name: "b", wav: new Uint8Array(4) }]);
     expect((await store.sndsGet())!.map((r) => r.name))
       .toEqual(["b", "a"]);
+  });
+
+  it("continues after a failed merge", async () => {
+    const store = await import("./store.js");
+    await expect(store.sndsMerge([
+      { name: "bad", wav: null as unknown as Uint8Array },
+    ])).rejects.toThrow();
+    await expect(store.sndsMerge([
+      { name: "good", wav: new Uint8Array(1) },
+    ])).resolves.toBeTruthy();
+    expect((await store.sndsGet())?.map((r) => r.name)).toEqual(["good"]);
   });
 });

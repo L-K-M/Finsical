@@ -28,6 +28,30 @@ from .web import PageView, Press
 log = logic.log
 
 TANK_TITLE = "Finsical"
+
+# The panel shown when the page keeps crashing past the reload cap: a
+# plain white box with a black border, like a small Mac OS 8 window.
+_CRASH_PANEL_CLASS = "finsical-crash-panel"
+_CRASH_PANEL_CSS = f"""
+.{_CRASH_PANEL_CLASS} {{
+  background: #ffffff;
+  border: 1px solid #000000;
+  padding: 14px 18px;
+}}
+.{_CRASH_PANEL_CLASS} label {{ color: #000000; }}
+"""
+_panel_styled_displays: set[str] = set()
+
+
+def _style_crash_panel(display: Gdk.Display) -> None:
+    if display.get_name() in _panel_styled_displays:
+        return
+    provider = Gtk.CssProvider()
+    provider.load_from_string(_CRASH_PANEL_CSS)
+    Gtk.StyleContext.add_provider_for_display(
+        display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+    )
+    _panel_styled_displays.add(display.get_name())
 # How long a window manager's resize must rest before the tank snaps to
 # its case's aspect: snapping mid-drag would fight the pointer.
 _ASPECT_SNAP_DELAY_MS = 250
@@ -169,6 +193,9 @@ class TankWindow:
         frames: logic.FrameStore,
         on_frame_changed: Callable[[], None],
         on_close: Callable[[], None],
+        on_try_again: Callable[[], None],
+        on_export_saved: Callable[[], None],
+        on_start_empty: Callable[[], None],
     ) -> None:
         self.page = page
         self._root = root
@@ -209,7 +236,65 @@ class TankWindow:
         strip.add_controller(click)
         overlay.add_overlay(strip)
         self._strip = strip
+        # The crash panel, hidden until the page keeps dying past the
+        # reload cap. The words agreed for all three shells (macOS,
+        # Android, Linux), so the panel reads the same everywhere:
+        # title, one sentence, a second line set only after the
+        # store has been read, then Try Again (the default), Export
+        # Saved Tank…, and after the second failure in a row Start with
+        # an Empty Tank.
+        panel = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=8,
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER,
+            visible=False,
+        )
+        panel.add_css_class(_CRASH_PANEL_CLASS)
+        title = Gtk.Label(halign=Gtk.Align.CENTER)
+        title.set_markup("<b>" + logic.CRASH_PANEL_TITLE + "</b>")
+        panel.append(title)
+        panel.append(
+            Gtk.Label(
+                label=logic.CRASH_PANEL_TEXT,
+                wrap=True,
+                max_width_chars=38,
+                justify=Gtk.Justification.CENTER,
+            )
+        )
+        saved_line = Gtk.Label(
+            label="",
+            wrap=True,
+            max_width_chars=38,
+            justify=Gtk.Justification.CENTER,
+        )
+        panel.append(saved_line)
+        self._crash_saved_line = saved_line
+        buttons = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=8,
+            halign=Gtk.Align.CENTER,
+        )
+        try_again = Gtk.Button(label=logic.CRASH_TRY_AGAIN_LABEL)
+        # Try Again is the default button (the ring on Enter).
+        if hasattr(try_again, "set_can_default"):
+            try_again.set_can_default(True)
+        try_again.connect("clicked", lambda *_: on_try_again())
+        export = Gtk.Button(label=logic.CRASH_EXPORT_SAVED_LABEL)
+        export.connect("clicked", lambda *_: on_export_saved())
+        start_empty = Gtk.Button(label=logic.CRASH_START_EMPTY_LABEL)
+        start_empty.connect("clicked", lambda *_: on_start_empty())
+        start_empty.set_visible(False)
+        buttons.append(try_again)
+        buttons.append(export)
+        buttons.append(start_empty)
+        panel.append(buttons)
+        self._crash_start_empty = start_empty
+        overlay.add_overlay(panel)
+        self._crash_panel = panel
+        self._crash_default = try_again
         self._overlay = overlay
+        _style_crash_panel(self.window.get_display())
         self.window.set_child(overlay)
 
         self._restore_frame()
@@ -227,6 +312,31 @@ class TankWindow:
     def show(self) -> None:
         self.window.present()
         self.page.view.grab_focus()  # bare keys (F, C, L...) reach the page
+
+    def show_crash_panel(self, streak: int) -> None:
+        """Show the panel; Start with an Empty Tank appears from the
+        second failure in a row."""
+        self._crash_start_empty.set_visible(
+            logic.start_empty_offered(streak)
+        )
+        self._crash_panel.set_visible(True)
+        # The default button is armed while the panel is up.
+        if hasattr(self.window, "set_default_widget"):
+            self.window.set_default_widget(self._crash_default)
+
+    def set_crash_saved_line(self, text: str) -> None:
+        """The panel's second line, set only once the store was read."""
+        self._crash_saved_line.set_label(text)
+
+    def hide_crash_panel(self) -> None:
+        self._crash_panel.set_visible(False)
+        if hasattr(self.window, "set_default_widget"):
+            self.window.set_default_widget(None)
+
+    def add_overlay_child(self, widget: Gtk.Widget) -> None:
+        """Host one more overlay child (the stored-tank probe page,
+        kept invisible by the caller)."""
+        self._overlay.add_overlay(widget)
 
     def apply_window_prefs(
         self, float_above: bool, all_desktops: bool
@@ -270,10 +380,13 @@ class TankWindow:
                 frame, old.w, machine.w, machine.h
             )
         # The swap keeps the top-left, so a taller case could push the
-        # bottom under a panel or off the monitor: keep it all visible.
-        area = work_area(self.window) if self.x11 else None
+        # bottom under a panel or off the monitor: keep it reachable —
+        # moved into the work area on X11, shrunk to fit it under Wayland,
+        # where the compositor places the window and only the size can
+        # be set.
+        area = work_area(self.window)
         if area is not None:
-            new = logic.clamp_to_visible(new, area)
+            new = logic.placed_machine_frame(new, area, self.x11)
         self._set_min_size()
         self.window.set_default_size(new.w, new.h)
         if self.x11 and (new.x, new.y) != (frame.x, frame.y):
