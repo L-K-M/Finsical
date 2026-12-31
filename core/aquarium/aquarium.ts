@@ -10,8 +10,8 @@
  * step, exactly as the original's per-object timestamps did. Long gaps
  * (a closed app, a hidden tab) are replayed like the original's
  * start-up catch-up: six simulated hours at a time, with the minimum
- * intervals waived, fish not chasing food, and medicines not acting on
- * fish.
+ * intervals waived and fish not chasing food. Dissolving medicines
+ * retain both their treatment effects and their risks.
  *
  * The engine knows nothing about sprites or the swim simulation: the
  * host passes the living (and dead) fish in as Residents.
@@ -181,7 +181,7 @@ export class Aquarium {
     if (this.stepWaste(this.clocks.waste) === "applied") this.clocks.waste = 0;
     for (const d of [...this.doses]) {
       d.clock += m;
-      if (this.stepDose(d, fish, catchUp) === "applied") d.clock = 0;
+      if (this.stepDose(d, fish) === "applied") d.clock = 0;
     }
     this.clocks.feeder += m;
     if (this.clocks.feeder >= FEED_INTERVAL_MIN) {
@@ -322,7 +322,7 @@ export class Aquarium {
    * 0.2 ml (water treatments). A medicine acts once a release is strong
    * enough for the tank (strength × ml ÷ litres ≥ 1): it cures matching
    * diseases 89% of the time, and past 5 it poisons the fish. */
-  private stepDose(d: Dose, fish: readonly Resident[], catchUp: boolean): Step {
+  private stepDose(d: Dose, fish: readonly Resident[]): Step {
     const med = medicineById(d.medicine);
     if (!med || d.ml <= 0) {
       this.doses.splice(this.doses.indexOf(d), 1);
@@ -335,11 +335,9 @@ export class Aquarium {
     d.clock = Math.min(d.clock, doseClockCap(med, this.water.litres));
     const n = Math.min(Math.floor(d.clock * dissolveRate(med.kind)), d.ml);
     if (n < 1) return "wait";
-    // Medicines don't act on fish during catch-up; the original kept
-    // them undissolved until the next live visit, which then released
-    // the whole dose at once as an overdose. Here the dose dissolves
-    // into the water, without its effect on the fish.
-    if (med.kind === 1 && !catchUp) {
+    // The clock cap above also bounds releases during long absences.
+    // Each release has the same benefits and risks as a live dose.
+    if (med.kind === 1) {
       // The batching window is unconditional — a sub-threshold dose
       // can still be topped up into an effective one. Past the window,
       // only dissolve what can still reach an effective concentration;

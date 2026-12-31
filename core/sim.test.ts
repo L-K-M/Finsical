@@ -1528,11 +1528,10 @@ describe("lifecycle", () => {
   function runDays(sim: Sim, stop: () => boolean, maxDays = 200):
       { day: number; events: typeof sim.events } {
     for (let day = 0; day < maxDays; day++) {
-      for (const f of sim.fish) f.life!.ate = f.life!.stomach;
+      for (const { life } of sim.residents()) life.ate = life.stomach;
       sim.advanceLife(24 * 3600);
-      for (const f of sim.fish) f.life!.health = 100;
+      for (const { life } of sim.residents()) life.health = 100;
       if (stop()) return { day, events: sim.events.splice(0) };
-      sim.events.length = 0;
     }
     return { day: maxDays, events: sim.events.splice(0) };
   }
@@ -1659,7 +1658,7 @@ describe("lifecycle", () => {
     sim.advanceLife(60);
     expect(mother.pregnant).toBeDefined();
     expect(sim.fish.some((f) => f.id === 1)).toBe(false);
-    sim.fish.pop();
+    expect(sim.removeFish(sim.fish.at(-1)!.id)).toBe(true);
     sim.advanceLife(60);
     expect(sim.fish).toHaveLength(FISH_CAP);
     expect(sim.fish.at(-1)?.parents).toEqual([0, 1]);
@@ -1675,7 +1674,9 @@ describe("lifecycle", () => {
       f.life!.age = DEFAULT_CARE.breedAge * 1440;
       f.life!.health = 100;
     }
-    const { events } = runDays(sim, () => false, 200);
+    const { day, events } = runDays(sim,
+      () => sim.fish.some(f => !!f.pregnant), 200);
+    expect(day).toBe(200);
     expect(sim.fish.length).toBe(2);
     expect(events.every((e) => e.type !== "birth")).toBe(true);
     expect(sim.fish.every((f) => !f.pregnant)).toBe(true);
@@ -1698,20 +1699,27 @@ describe("lifecycle", () => {
       sim.events.some((e) => e.type === "birth"), 10);
     expect(sim.fish.length).toBe(3);
     const baby = sim.fish[2]!;
-    expect(baby.parents).toEqual([female!.id, male!.id]);
-    expect(born.day).toBeLessThanOrEqual(2);
-    expect(female!.pregnant).toBeUndefined();
+    expect(baby.parents).toEqual([female.id, male.id]);
+    expect(born.day).toBe(0); // first day after conception
+    expect(female.pregnant).toBeUndefined();
   });
 
   it("sex comes from the id and needs no rand draw", () => {
     const sim = new Sim({ width: 320, height: 200 }, 42);
-    const a = sim.addFish({ x: 100, y: 100 });
-    const b = sim.addFish({ x: 120, y: 100 });
-    expect(["male", "female"]).toContain(a.sex);
-    expect(["male", "female"]).toContain(b.sex);
-    // Given, it is kept: a restored fish's saved sex wins.
-    const c = sim.addFish({ x: 140, y: 100, sex: "female" });
-    expect(c.sex).toBe("female");
+    const explicit = new Sim({ width: 320, height: 200 }, 42);
+    const otherSeed = new Sim({ width: 320, height: 200 }, 7);
+    const sexes = new Set<Fish["sex"]>();
+    for (let id = 0; id < 16; id++) {
+      const fish = { id, x: 100, y: 100 };
+      const derived = sim.addFish(fish);
+      sexes.add(derived.sex);
+      expect(derived.sex).toBe(otherSeed.addFish(fish).sex);
+      const given = explicit.addFish({ ...fish, sex: "female" });
+      expect(given.sex).toBe("female");
+      // Scale uses the swim random stream after the sex assignment.
+      expect(derived.scale).toBe(given.scale);
+    }
+    expect(sexes).toEqual(new Set(["male", "female"]));
   });
 
 });
