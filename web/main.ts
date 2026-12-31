@@ -3364,8 +3364,9 @@ function sendState(): void {
       // band, for the care hints. Older client windows simply don't read
       // the field; a tank that never sends it leaves the hints unchanged.
       const care = life ? sim.careOf(f) : undefined;
-      const outside = life && !life.dead
-        ? worstOutsideIdeal(sim.careOf(f), readings) : null;
+      const outside = care && !life?.dead
+        ? worstOutsideIdeal(care, readings) : null;
+      const temp = outside?.key === "temp" ? care?.tolerance.temp : undefined;
       return { id, species, hunger, state,
         ...(name ? { name } : {}),
         // Starter stand-ins read as such in the Overview — they
@@ -3379,7 +3380,9 @@ function sendState(): void {
                      lifeSpan: care?.lifeSpan } : {}),
         ...(outside ? { outside: { key: outside.key, value: outside.value,
                                    pct: Math.round(outside.pct * 10) / 10,
-                                   low: outside.low } } : {}) };
+                                   low: outside.low,
+                                   idealMin: temp?.idealMin,
+                                   idealMax: temp?.idealMax } } : {}) };
     }),
     waterQuality: sim.waterQuality,
     aquarium: aquariumState(),

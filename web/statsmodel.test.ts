@@ -1116,6 +1116,29 @@ describe("out-of-band care hint", () => {
     expect(s.advice.join(" ")).toMatch(/The water is too cold for Dizzy \(20\.0 °C\)/);
   });
 
+  it("gives the affected fish's own heater range in a mixed tank", () => {
+    const fish = [
+      { species: "Guppy", outside: { key: "temp", value: 25, pct: 25,
+        low: false, idealMin: 20, idealMax: 24 } },
+      { species: "Discus", name: "Dizzy", outside: { key: "temp", value: 25,
+        pct: 50, low: true, idealMin: 26.5, idealMax: 30 } },
+    ];
+    expect(deriveStats({ ...base, fish }).advice[0]).toContain(
+      "too cold for Dizzy (25.0 °C, ideal 26.5–30 °C). Raise the heater");
+    expect(deriveStats({ ...base, fish: fish.slice(0, 1) }).advice[0]).toContain(
+      "too warm for Guppy (25.0 °C, ideal 20–24 °C). Lower the heater");
+  });
+
+  it("keeps the warning without an invalid temperature range", () => {
+    for (const idealMin of [NaN, "22", 29, undefined]) {
+      const s = deriveStats({ ...base, fish: [
+        { species: "Guppy", outside: { key: "temp", value: 30, pct: 50,
+          low: false, idealMin, idealMax: 28 } },
+      ] });
+      expect(s.advice[0]).toContain("too warm for Guppy (30.0 °C). Lower the heater");
+    }
+  });
+
   it("marks readings past the survivable edge as lethal", () => {
     const s = deriveStats({ ...base, fish: [
       { species: "Discus", hunger: 0.2, state: "drift",
