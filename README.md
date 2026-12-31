@@ -304,6 +304,7 @@ Keys on the tank page, in the app and the browser build (see
 | L | Switch the lamp off or on |
 | M | Mute or unmute the sound |
 | P | Pause or resume the tank |
+| Z | Toggle Zen mode. Only the glass shows, and the pointer hides after 2.5 seconds at rest. Move or tap to show it again. Press Escape or double-tap the water to leave. |
 | C | Toggle the CRT effect |
 | N | Show or hide name tags on every fish |
 | J | Shine a laser dot on the water; nearby fish chase it |

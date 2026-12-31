@@ -400,7 +400,7 @@ BARE_MACHINE_ID = "bare"
 def drag_strip_height(machine_id: Optional[str]) -> int:
     return (
         TANK_DRAG_STRIP_HEIGHT_BARE
-        if machine_id == BARE_MACHINE_ID
+        if machine_id == BARE_MACHINE_ID or (machine_id or "").startswith("zen-")
         else TANK_DRAG_STRIP_HEIGHT
     )
 

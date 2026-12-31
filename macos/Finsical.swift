@@ -353,10 +353,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
                               maskPath: String?, hole: CGRect?) {
         guard id != machineId, w > 0, h > 0 else { return }
         let old = machineVbW
+        let sameSize = w == machineVbW && h == machineVbH
         machineId = id
         // On the Bare tank a 22 pt strip is most of the feed zone —
         // the case edges still drag, so a thin strip is enough.
-        stripHeight?.constant = id == "bare"
+        stripHeight?.constant = id == "bare" || id.hasPrefix("zen-")
             ? Self.stripHeightBare : Self.stripHeightFull
         machineVbW = w
         machineVbH = h
@@ -366,6 +367,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         machineMaskImage = loadMaskImage(maskPath, hole: hole)
         webView.layer?.mask = nil  // drop a stale mask's layer type
         syncMask()
+        // A Zen toggle changes only the silhouette. Recomputing the
+        // height from a rounded width can move the window by two points.
+        if sameSize { return }
         window.contentAspectRatio = NSSize(width: w, height: h)
         window.contentMinSize = NSSize(width: w * Self.tankMinScale,
                                        height: h * Self.tankMinScale)

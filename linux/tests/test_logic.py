@@ -1197,6 +1197,8 @@ class TestPlacedMachineFrame(unittest.TestCase):
 
     def test_bare_tank_has_a_thin_drag_strip(self):
         self.assertEqual(logic.drag_strip_height("bare"), 8)
+        self.assertEqual(logic.drag_strip_height("zen-bare"), 8)
+        self.assertEqual(logic.drag_strip_height("zen-plus"), 8)
         self.assertEqual(logic.drag_strip_height("plus"), 22)
         self.assertEqual(logic.drag_strip_height(None), 22)
 
