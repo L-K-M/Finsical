@@ -195,6 +195,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
 
     private func makeWebConfig() -> WKWebViewConfiguration {
         let config = WKWebViewConfiguration()
+        // A launch check must never advance or replace the keeper's tank.
+        if smokeTest { config.websiteDataStore = .nonPersistent() }
         // Menu actions run via evaluateJavaScript and do not grant the
         // page a user activation; without this, AudioContext.resume()
         // from Tank ▸ Feed Fish on a fresh window stays rejected.
@@ -233,7 +235,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         // Windows (Cmd-`) unless it opts in, as the floating tank does.
         w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary,
                                 .participatesInCycle]
-        if fresh, let vis = (window.screen ?? NSScreen.main)?.visibleFrame {
+        // A saved frame that leaves only the window's lower half on a
+        // screen (parked on a display unplugged since) restores with
+        // its title bar off-screen, and a client window drags by the
+        // title bar only — so clients get their own rule (below), not
+        // the tank's whole-frame one (restoreTankFrame; the case drags
+        // from anywhere). host.show above has already expanded a
+        // window folded to its title bar, so w.frame is full height.
+        if fresh || !AppDelegate.grabbableClient(w.frame),
+           let vis = (window.screen ?? NSScreen.main)?.visibleFrame {
             w.setFrameTopLeftPoint(AppDelegate.besideTank(
                 window.frame, size: w.frame.size, visible: vis,
                 gap: clientGap))
@@ -255,18 +265,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         return NSPoint(x: x, y: top)
     }
 
-    /// Apply the saved tank frame, or center. OsmiumFrameStore.restore
-    /// accepts any 1 pt edge overlap with any screen — a tank parked
-    /// 99 % off a now-smaller display restores as an unreachable
-    /// sliver. Require a patch big enough to see and grab (the case
-    /// drags from anywhere, but 44 pt is the drag strip twice over).
+    /// Whether `f` shows a patch big enough to see and grab on some
+    /// screen (the case drags from anywhere, but 44 pt is the drag
+    /// strip twice over). OsmiumFrameStore.restore accepts any 1 pt
+    /// edge overlap, which strands a window parked 99 % off a
+    /// now-smaller or unplugged display as an unreachable sliver.
+    private static func grabbable(_ f: NSRect) -> Bool {
+        NSScreen.screens.contains {
+            let i = $0.visibleFrame.intersection(f)
+            return i.width >= 64 && i.height >= 44
+        }
+    }
+
+    /// A client window's title-bar height: the page's 22 px collapsed
+    /// window plus the shell's 1 pt shadow (Osmium's shadedH). A
+    /// windowshaded window is exactly this tall.
+    private static let clientTitleBar: CGFloat = 23
+
+    /// Whether `f` shows a grabbable piece of its title bar on some
+    /// screen: the top min(23, height) points must lie fully inside a
+    /// screen's visible frame (whole strip height, not a cut sliver)
+    /// and be at least 64 pt wide there. Same rule as the Linux
+    /// shell's client_grabbable_on_any. Client windows drag by their
+    /// title bar, so anything less strands an unmovable window.
+    private static func grabbableClient(_ f: NSRect) -> Bool {
+        let barH = min(clientTitleBar, f.height)
+        let strip = NSRect(x: f.minX, y: f.maxY - barH,
+                           width: f.width, height: barH)
+        return NSScreen.screens.contains {
+            let i = $0.visibleFrame.intersection(strip)
+            return i.width >= 64 && i.height >= barH
+        }
+    }
+
+    /// Apply the saved tank frame, or center.
     private func restoreTankFrame() {
         let key = "FinsicalTank"
-        guard let f = frames.frame(for: key),
-              NSScreen.screens.contains(where: {
-                  let i = $0.visibleFrame.intersection(f)
-                  return i.width >= 64 && i.height >= 44
-              })
+        guard let f = frames.frame(for: key), AppDelegate.grabbable(f)
         else { window.center(); return }
         window.setFrame(f, display: false)
     }
@@ -533,12 +568,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
                 return
             }
             // WKWebView ignores <a download>: Take a Picture posts the
-            // PNG over the bus for a real NSSavePanel instead.
+            // PNG over the bus for a real NSSavePanel instead, and
+            // Export Tank the saved-tank JSON.
             if body["op"] as? String == "savePicture",
                message.webView === webView,
                let name = body["name"] as? String,
                let png = body["png"] as? String {
                 savePicturePng(png, suggestedName: name)
+                return
+            }
+            if body["op"] as? String == "saveTank",
+               message.webView === webView,
+               let name = body["name"] as? String,
+               let json = body["json"] as? String {
+                saveTankJson(json, suggestedName: name)
+                return
+            }
+            // The crash page's Export button. The shell reads the save
+            // itself — the crashed page cannot be trusted to run — then
+            // offers a real save panel.
+            if body["op"] as? String == "exportSavedTank",
+               message.webView === webView {
+                exportSavedTank()
                 return
             }
             // Tank state carries the Tank menu's live toggles and the
@@ -560,6 +611,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
                 }
                 if let p = body["paused"] as? Bool {
                     syncPauseMenu(paused: p)
+                }
+                if let af = body["autoFeed"] as? Bool {
+                    autoFeedOn = af
                 }
                 if let n = body["names"] as? Bool {
                     namesOn = n
@@ -638,33 +692,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         if note.object as? NSWindow === window { NSApp.terminate(nil) }
     }
 
-    @objc func feedFish() {
-        let js = "window.finsical?.feedFish ? window.finsical.feedFish()" +
-                 " : (() => { throw new Error('window.finsical.feedFish missing') })()"
-        webView?.evaluateJavaScript(js) { _, error in
-            if let error { NSLog("Finsical: feedFish JS failed: \(error.localizedDescription)") }
+    /// Run `window.finsical.<name>()` in the tank. The page owns the
+    /// action; `onReply` reads the call's return value — the toggles
+    /// return their new flag, so a menu checkmark is right at once
+    /// instead of waiting for the next state push. A missing bridge or
+    /// webview only logs: there is nothing to act on yet.
+    private func callTank(_ name: String, onReply: ((Any?) -> Void)? = nil) {
+        guard let webView else {
+            NSLog("Finsical: \(name) skipped — webView unavailable")
+            return
+        }
+        let js = "window.finsical?.\(name) ? window.finsical.\(name)()" +
+                 " : (() => { throw new Error('window.finsical.\(name) missing') })()"
+        webView.evaluateJavaScript(js) { result, error in
+            if let error {
+                NSLog("Finsical: \(name) JS failed: \(error.localizedDescription)")
+                return
+            }
+            onReply?(result)
         }
     }
 
-    @objc func changeWater() {
-        let js = "window.finsical?.changeWater ? window.finsical.changeWater()" +
-                 " : (() => { throw new Error('window.finsical.changeWater missing') })()"
-        webView?.evaluateJavaScript(js) { _, error in
-            if let error { NSLog("Finsical: changeWater JS failed: \(error.localizedDescription)") }
-        }
-    }
+    @objc func feedFish() { callTank("feedFish") }
+
+    @objc func changeWater() { callTank("changeWater") }
 
     @objc func toggleCrt() {
-        let js = "window.finsical?.toggleCrt ? window.finsical.toggleCrt()" +
-                 " : (() => { throw new Error('window.finsical.toggleCrt missing') })()"
-        webView?.evaluateJavaScript(js) { _, error in
-            if let error { NSLog("Finsical: toggleCrt JS failed: \(error.localizedDescription)") }
+        callTank("toggleCrt") { result in
+            if let on = result as? Bool { self.crtOn = on }
         }
     }
 
-    /// Set while a Take a Picture save panel is up — repeated menu
-    /// clicks must not stack overlapping NSSavePanels.
-    private var picturePanelOpen = false
+    /// Largest Export Tank payload the shell writes out: the page
+    /// refuses to import more than 5 MB, so this only stops a runaway
+    /// post from filling the heap.
+    private static let maxTankExportBytes = 8 * 1024 * 1024
+
+    /// Set while a save panel (Take a Picture, Export Tank) is up —
+    /// repeated menu clicks must not stack overlapping NSSavePanels.
+    private var savePanelOpen = false
 
     /// Take a Picture's save: decode the base64 PNG the page posted and
     /// offer it to a real save panel (WKWebView ignores <a download>).
@@ -674,7 +740,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
             NSLog("Finsical: savePicture payload was not PNG data")
             return
         }
-        guard !picturePanelOpen else {
+        guard !savePanelOpen else {
             NSLog("Finsical: savePicture dropped — a save panel is open")
             return
         }
@@ -684,9 +750,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
             (suggestedName as NSString).lastPathComponent
         panel.allowedContentTypes = [.png]
         panel.canCreateDirectories = true
-        picturePanelOpen = true
+        savePanelOpen = true
         panel.begin { [self] response in
-            picturePanelOpen = false
+            savePanelOpen = false
             guard response == .OK, let url = panel.url else { return }
             do { try data.write(to: url, options: .atomic) }
             catch {
@@ -696,72 +762,182 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         }
     }
 
-    @objc func takePicture() {
-        let js = "window.finsical?.takePicture ? window.finsical.takePicture()" +
-                 " : (() => { throw new Error('window.finsical.takePicture missing') })()"
+    /// Tank ▸ Revert to…: the page opens its autosave sheet over the tank.
+    @objc func revertTank() {
+        let js = "window.finsical?.revertTank ? window.finsical.revertTank()" +
+                 " : (() => { throw new Error('window.finsical.revertTank missing') })()"
         webView?.evaluateJavaScript(js) { _, error in
-            if let error { NSLog("Finsical: takePicture JS failed: \(error.localizedDescription)") }
+            if let error { NSLog("Finsical: revertTank JS failed: \(error.localizedDescription)") }
+        }
+    }
+
+
+    /// A Finsical tank file (.fins): the app's own type, declared in
+    /// Info.plist, so the save panel keeps the extension. JSON is the
+    /// fallback for a system that has not registered the declaration.
+    private static let tankFileType = UTType("ch.lkmc.Finsical.tank")
+        ?? UTType(filenameExtension: "fins") ?? .json
+
+    /// `text` as a JavaScript string literal: JSONSerialization's
+    /// quoting, with U+2028/29 escaped as the bus relay escapes them.
+    private static func jsStringLiteral(_ text: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: [text]),
+              let json = String(data: data, encoding: .utf8), json.count >= 2
+        else { return "\"\"" }
+        return String(json.dropFirst().dropLast())
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+    }
+
+    /// Export Tank's save: offer the page's saved-tank JSON to a real
+    /// save panel as a .fins file. A failed write goes back to the page,
+    /// which alerts the owner — a console log alone is easy to miss.
+    private func saveTankJson(_ json: String, suggestedName: String) {
+        guard json.utf8.count <= Self.maxTankExportBytes else {
+            NSLog("Finsical: saveTank payload too large: "
+                  + "\(json.utf8.count) bytes")
+            return
+        }
+        guard !savePanelOpen else {
+            NSLog("Finsical: saveTank dropped — a save panel is open")
+            return
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue =
+            (suggestedName as NSString).lastPathComponent
+        panel.allowedContentTypes = [Self.tankFileType]
+        panel.canCreateDirectories = true
+        savePanelOpen = true
+        panel.begin { [self] response in
+            savePanelOpen = false
+            guard response == .OK, let url = panel.url else { return }
+            do { try Data(json.utf8).write(to: url, options: .atomic) }
+            catch {
+                NSLog("Finsical: Export Tank save failed: "
+                      + "\(error.localizedDescription)")
+                let reason = Self.jsStringLiteral(error.localizedDescription)
+                webView?.evaluateJavaScript(
+                    "window.finsical?.saveFailed ? window.finsical.saveFailed(\(reason))"
+                    + " : (() => { throw new Error('window.finsical.saveFailed missing') })()"
+                ) { _, jsError in
+                    if let jsError {
+                        NSLog("Finsical: saveFailed JS failed: "
+                              + "\(jsError.localizedDescription)")
+                    }
+                }
+            }
+        }
+    }
+
+    /// The crash page's "Export the last saved tank": read the save from
+    /// localStorage (the page now showing is the shell-served crash page,
+    /// which is trustworthy enough to answer this one call) and offer it
+    /// as a .fins file.
+    private func exportSavedTank() {
+        guard let webView else {
+            NSLog("Finsical: exportSavedTank skipped — webView unavailable")
+            return
+        }
+        webView.evaluateJavaScript(
+            "localStorage.getItem('finsical:tank')") { result, error in
+            if let error {
+                NSLog("Finsical: exportSavedTank read failed: "
+                      + "\(error.localizedDescription)")
+                return
+            }
+            guard let json = result as? String else {
+                NSLog("Finsical: no saved tank to export")
+                return
+            }
+            self.saveTankFile(json)
+        }
+    }
+
+    /// A saved tank as a .fins file via a real save panel. The write is
+    /// atomic, so a failed write leaves no partial file.
+    private func saveTankFile(_ json: String) {
+        guard !savePanelOpen else {
+            NSLog("Finsical: saveTankFile dropped — a save panel is open")
+            return
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "finsical-tank.fins"
+        panel.canCreateDirectories = true
+        savePanelOpen = true
+        panel.begin { [self] response in
+            savePanelOpen = false
+            guard response == .OK, let url = panel.url else { return }
+            do { try Data(json.utf8).write(to: url, options: .atomic) }
+            catch {
+                NSAlert(error: error).runModal()
+            }
+        }
+    }
+
+    @objc func takePicture() { callTank("takePicture") }
+
+    /// Tank ▸ Export Tank…: the page posts the saved-tank JSON over the
+    /// bus (saveTank) for the save panel below. Tank ▸ Import Tank…:
+    /// the page's own file input, which WKWebView answers with an open
+    /// panel.
+    @objc func exportTank() {
+        let js = "window.finsical?.exportTank ? window.finsical.exportTank()" +
+                 " : (() => { throw new Error('window.finsical.exportTank missing') })()"
+        webView?.evaluateJavaScript(js) { _, error in
+            if let error { NSLog("Finsical: exportTank JS failed: \(error.localizedDescription)") }
+        }
+    }
+
+    @objc func importTank() {
+        let js = "window.finsical?.importTank ? window.finsical.importTank()" +
+                 " : (() => { throw new Error('window.finsical.importTank missing') })()"
+        webView?.evaluateJavaScript(js) { _, error in
+            if let error { NSLog("Finsical: importTank JS failed: \(error.localizedDescription)") }
         }
     }
 
     @objc func toggleLights() {
-        let js = "window.finsical?.toggleLights ? window.finsical.toggleLights()" +
-                 " : (() => { throw new Error('window.finsical.toggleLights missing') })()"
-        webView?.evaluateJavaScript(js) { _, error in
-            if let error { NSLog("Finsical: toggleLights JS failed: \(error.localizedDescription)") }
+        callTank("toggleLights") { result in
+            if let on = result as? Bool { self.lampOn = on }
         }
     }
 
     @objc func toggleMute() {
-        let js = "window.finsical?.toggleMute ? window.finsical.toggleMute()" +
-                 " : (() => { throw new Error('window.finsical.toggleMute missing') })()"
-        webView?.evaluateJavaScript(js) { _, error in
-            if let error { NSLog("Finsical: toggleMute JS failed: \(error.localizedDescription)") }
+        callTank("toggleMute") { result in
+            if let muted = result as? Bool { self.soundMuted = muted }
+        }
+    }
+
+    /// Tank ▸ Auto-Feed. The page owns the switch; the bridge answers
+    /// with the new state, so the checkmark is right before the next push.
+    @objc func toggleAutoFeed() {
+        let js = "window.finsical?.toggleAutoFeed ? window.finsical.toggleAutoFeed()" +
+                 " : (() => { throw new Error('window.finsical.toggleAutoFeed missing') })()"
+        webView?.evaluateJavaScript(js) { result, error in
+            if let error {
+                NSLog("Finsical: toggleAutoFeed JS failed: \(error.localizedDescription)")
+                return
+            }
+            if let on = result as? Bool { self.autoFeedOn = on }
         }
     }
 
     @objc func toggleNames() {
-        let js = "window.finsical?.toggleNames ? window.finsical.toggleNames()" +
-                 " : (() => { throw new Error('window.finsical.toggleNames missing') })()"
-        webView?.evaluateJavaScript(js) { result, error in
-            if let error {
-                NSLog("Finsical: toggleNames JS failed: \(error.localizedDescription)")
-                return
-            }
-            // toggleNames returns the new flag: the checkmark is right
-            // even before the state push lands.
+        callTank("toggleNames") { result in
             if let on = result as? Bool { self.namesOn = on }
         }
     }
 
     @objc func toggleArrange() {
-        let js = "window.finsical?.toggleArrange ? window.finsical.toggleArrange()" +
-                 " : (() => { throw new Error('window.finsical.toggleArrange missing') })()"
-        webView?.evaluateJavaScript(js) { result, error in
-            if let error {
-                NSLog("Finsical: toggleArrange JS failed: \(error.localizedDescription)")
-                return
-            }
-            // toggleArrange returns the new flag: the checkmark is right
-            // even before the state push lands.
+        callTank("toggleArrange") { result in
             if let on = result as? Bool { self.arrangeOn = on }
         }
     }
 
     @objc func togglePause() {
-        let js = "window.finsical?.togglePause ? window.finsical.togglePause()" +
-                 " : (() => { throw new Error('window.finsical.togglePause missing') })()"
-        guard let webView else {
-            NSLog("Finsical: togglePause skipped — webView unavailable")
-            return
-        }
-        webView.evaluateJavaScript(js) { result, error in
-            if let error {
-                NSLog("Finsical: togglePause JS failed: \(error.localizedDescription)")
-                return
-            }
-            // togglePause returns the new paused flag — sync the menu now
-            // so the label is correct even if the state push races this handler.
+        callTank("togglePause") { result in
+            // The reply is the new paused flag — sync the menu now so the
+            // label is correct even if the state push races this handler.
             if let paused = result as? Bool {
                 self.syncPauseMenu(paused: paused)
             } else {
@@ -799,14 +975,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
     }
 
-    /// The tank's live CRT, lamp and sound state, from its last state
-    /// push. Until the first push the CRT item stays disabled.
+    /// The tank's live CRT, lamp, sound and feeder state, from its last
+    /// state push. Until the first push the CRT item stays disabled.
+    private var autoFeedOn = false
     private var crtOn = false
     private var crtAvailable = false
     private var lampOn = true
     private var soundMuted = false
     private var namesOn = false
     private var arrangeOn = false
+    /// The tank page finished its first load, so window.finsical exists.
+    private var tankReady = false
 
     /// UserDefaults keys for the tank's Window-menu toggles. Both
     /// default on, which is how the tank behaved before they existed.
@@ -831,8 +1010,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         let defaults = UserDefaults.standard
         window.level = defaults.bool(forKey: WindowPref.float)
             ? .floating : .normal
+        // Stay in the Cmd-` window cycle on every Space too — without
+        // participatesInCycle the tank alone would drop out of it while
+        // its client windows stay in.
         window.collectionBehavior = defaults.bool(forKey: WindowPref.allSpaces)
-            ? [.canJoinAllSpaces, .fullScreenAuxiliary]
+            ? [.canJoinAllSpaces, .fullScreenAuxiliary, .participatesInCycle]
             : [.managed, .participatesInCycle]
         // Client windows and lifted panels track the tank both ways —
         // an About left floating after Float turns off would cover
@@ -843,27 +1025,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
     }
 
     /// Checkmarks for the toggles. CRT Effect is disabled where the
-    /// tank has no WebGL; every other item of ours is always enabled.
+    /// tank has no WebGL; the bridge-backed Tank items are disabled until
+    /// the tank page has loaded (window.finsical must exist for them).
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         let defaults = UserDefaults.standard
         switch menuItem.action {
         case #selector(toggleCrt):
             menuItem.state = crtOn ? .on : .off
-            return crtAvailable
+            return tankReady && crtAvailable
         case #selector(toggleLights):
             menuItem.state = lampOn ? .on : .off
+            return tankReady
         case #selector(toggleMute):
             menuItem.state = soundMuted ? .on : .off
+            return tankReady
+        case #selector(toggleAutoFeed):
+            menuItem.state = autoFeedOn ? .on : .off
+            return tankReady
         case #selector(toggleNames):
             menuItem.state = namesOn ? .on : .off
+            return tankReady
         case #selector(toggleArrange):
             menuItem.state = arrangeOn ? .on : .off
+            return tankReady
         case #selector(toggleFloat):
             menuItem.state = defaults.bool(forKey: WindowPref.float)
                 ? .on : .off
         case #selector(toggleAllSpaces):
             menuItem.state = defaults.bool(forKey: WindowPref.allSpaces)
                 ? .on : .off
+        case #selector(feedFish), #selector(changeWater),
+             #selector(takePicture), #selector(togglePause),
+             #selector(exportTank), #selector(importTank), #selector(revertTank):
+            return tankReady
         default:
             break
         }
@@ -960,10 +1154,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         NSApp.terminate(nil)
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        if webView === self.webView { tankReady = false }
+    }
+
     /// `--smoke-test`: the tank page finished loading; check that its
     /// script ran (the native menu's entry points exist) and the case
     /// art went in, then exit with the verdict.
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        // The tank page ran its script, so window.finsical exists and the
+        // Tank menu's bridge-backed items can act (validateMenuItem).
+        // A tank page that loaded fine resets the crash-page count.
+        if webView === self.webView, webView.url?.lastPathComponent == "index.html" {
+            tankReady = true
+            crashPagesShown = 0
+        }
         guard smokeTest, navigation === tankLoad else { return }
         let js = "typeof window.finsical?.feedFish === 'function' && " +
                  "!!document.querySelector('#shell > *')"
@@ -982,6 +1187,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
     /// window, and a global count would let one crasher starve every
     /// other window's reload.
     private var recentWebCrashes: [ObjectIdentifier: [Date]] = [:]
+    /// Crash pages shown since the tank page last loaded fine; from the
+    /// second in a row it offers to start with an empty tank.
+    private var crashPagesShown = 0
     /// Rolling window, retry cap, and settling delay for WebContent
     /// crash recovery.
     private static let crashRetryWindow: TimeInterval = 60
@@ -995,6 +1203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
     /// is a deterministic crasher and the window stays blank rather
     /// than burning CPU on process spawns.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if webView === self.webView { tankReady = false }
         let now = Date()
         let key = ObjectIdentifier(webView)
         let crashes = (recentWebCrashes[key] ?? [])
@@ -1003,7 +1212,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         recentWebCrashes[key] = crashes
         NSLog("Finsical: WebContent process terminated "
               + "(\(crashes.count) in the last minute)")
-        guard crashes.count <= Self.crashRetryLimit else { return }
+        guard crashes.count <= Self.crashRetryLimit else {
+            // Past the cap the tank window would stay blank; show the
+            // crash page instead — a plain sentence, Try Again, and
+            // Export the last saved tank (which needs no tank page).
+            // failures=N lets the page offer "Start with an Empty Tank"
+            // from the second crash page on: the save itself may be the
+            // crasher.
+            if webView === self.webView {
+                crashPagesShown += 1
+                var comps = URLComponents(url: page("crashed.html"),
+                                          resolvingAgainstBaseURL: false)!
+                comps.queryItems = [URLQueryItem(name: "failures",
+                                                 value: String(crashPagesShown))]
+                webView.load(URLRequest(url: comps.url!))
+            }
+            return
+        }
         // A beat of delay — reloading synchronously inside the
         // termination callback can wedge the fresh process.
         DispatchQueue.main.asyncAfter(deadline: .now()
@@ -1228,6 +1453,10 @@ enum FinsicalApp {
         tankMenu.addItem(withTitle: "Feed Fish",
                          action: #selector(AppDelegate.feedFish),
                          keyEquivalent: "f")
+        // No key equivalent: ⌘A is Select All.
+        tankMenu.addItem(withTitle: "Auto-Feed",
+                         action: #selector(AppDelegate.toggleAutoFeed),
+                         keyEquivalent: "")
         tankMenu.addItem(withTitle: "Change Water",
                          action: #selector(AppDelegate.changeWater),
                          keyEquivalent: "")
@@ -1254,6 +1483,15 @@ enum FinsicalApp {
         delegate.setPauseMenuItem(pause)
         tankMenu.addItem(withTitle: "Take a Picture",
                          action: #selector(AppDelegate.takePicture),
+                         keyEquivalent: "")
+        tankMenu.addItem(withTitle: "Export Tank…",
+                         action: #selector(AppDelegate.exportTank),
+                         keyEquivalent: "")
+        tankMenu.addItem(withTitle: "Import Tank…",
+                         action: #selector(AppDelegate.importTank),
+                         keyEquivalent: "")
+        tankMenu.addItem(withTitle: "Revert to…",
+                         action: #selector(AppDelegate.revertTank),
                          keyEquivalent: "")
         tankMenu.addItem(.separator())
         tankMenu.addItem(withTitle: "Support the Internet Archive",

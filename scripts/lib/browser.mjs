@@ -94,7 +94,9 @@ export function startBrowser(browser, profileDir) {
   }
 
   async function close() {
-    if (child.exitCode === null) {
+    // A signal-killed child also has a null exitCode, but its exit event
+    // has already happened; there is nothing left to wait for.
+    if (child.exitCode === null && child.signalCode === null) {
       const exited = new Promise((resolve) => child.once("exit", resolve));
       // A hard kill leaves Chrome's children writing the profile while
       // cleanup removes it. Ask the browser to close its whole process tree.

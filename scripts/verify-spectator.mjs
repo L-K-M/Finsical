@@ -25,8 +25,12 @@ const browser = findBrowser();
 // the shipped API.
 const probe = `
 window.__probe = {
-  tankOwner, setNames, applySoundConfig, applyLighting, applyEffects,
-  toggleAutoFeed, setPaused, showAlert, dropAllowed,
+  get tankOwner() { return claim.owned; },
+  setNames, applySoundConfig, applyLighting, applyEffects,
+  toggleAutoFeed, setPaused, showAlert, dropAllowed, importTank, tankFile,
+  saveTank, claim, sim, renameFish,
+  rename0: (name) => { const f = sim.fish[0]; if (f) renameFish(f, name); },
+  fishNames: () => sim.fish.map((f) => f.name ?? ""),
   configKeys: [LIGHTING_KEY, CRT_KEY, CRT_CFG_KEY, SOUND_KEY, EFFECTS_KEY,
     NAMES_KEY, AUTOFEED_KEY, CHANGE_KEY, MACHINE_KEY, SCOLD_KEY, HINTS_KEY,
     BOOT_KEY],
@@ -82,6 +86,10 @@ const server = createServer(async (request, response) => {
   if (pathname === "/fixture.js") {
     response.setHeader("Content-Type", "text/javascript");
     response.end(fixture); return;
+  }
+  if (pathname === "/blank.html") {
+    response.setHeader("Content-Type", "text/html");
+    response.end("<!doctype html>"); return;
   }
   if (pathname === "/osmium.css") {
     response.setHeader("Content-Type", "text/css");
@@ -143,7 +151,7 @@ try {
       await sleep(25);
     }
   };
-  const openPage = async () => {
+  const openPage = async (init) => {
     const { targetId } = await call("Target.createTarget", {
       url: "about:blank",
     });
@@ -153,8 +161,50 @@ try {
     await call("Emulation.setDeviceMetricsOverride", {
       width: 1000, height: 760, deviceScaleFactor: 1, mobile: false,
     }, sessionId);
+    if (init) {
+      await call("Page.enable", {}, sessionId);
+      await call("Page.addScriptToEvaluateOnNewDocument",
+                 { source: init }, sessionId);
+    }
     await call("Page.navigate", { url }, sessionId);
     return { targetId, sessionId };
+  };
+  const storedName0 = (sessionId) => evalJs(
+    `(() => { const s = JSON.parse(localStorage.getItem('finsical:tank'));
+              return s && s.fish[0] ? s.fish[0].name : undefined; })()`,
+    sessionId);
+  const closePage = async (page) => {
+    await call("Page.navigate", { url: `${url}/blank.html` },
+               page.sessionId);
+    await waitFor(
+      "location.pathname === '/blank.html' && document.readyState === 'complete'",
+      page.sessionId);
+    await sleep(300);
+  };
+  const noBeat = `(() => {
+    const real = window.setInterval;
+    window.setInterval = (fn, ms, ...rest) =>
+      ms === 1500 ? 0 : real.call(window, fn, ms, ...rest);
+  })();`;
+  // A silently lost owner (heartbeat suppressed) and the new owner that
+  // took the tank over: A still holds \"Annette\", B has saved \"Robert\".
+  const lostSetup = async () => {
+    const a = await openPage(noBeat);
+    await waitFor(
+      "!!(window.__probe && document.querySelector('#shell image'))",
+      a.sessionId);
+    assert.equal(await evalJs("__probe.tankOwner", a.sessionId), true);
+    await evalJs("__probe.rename0('Annette'); 1", a.sessionId);
+    await sleep(200);
+    assert.equal(await storedName0(a.sessionId), "Annette");
+    await sleep(4500); // the lease lapses with no heartbeat
+    const b = await openPage();
+    await waitFor("!!(window.__probe && __probe.tankOwner === true)",
+                  b.sessionId);
+    await evalJs("__probe.rename0('Robert'); 1", b.sessionId);
+    await sleep(200);
+    assert.equal(await storedName0(b.sessionId), "Robert");
+    return { a, b };
   };
   // A synthetic file drag: DataTransfer with a file reports "Files",
   // which is all the tank's cue and drop listeners ask for.
@@ -285,6 +335,26 @@ try {
     }
   });
 
+  await test("a queued drop that loses the lease is refused as view only",
+    async () => {
+      const msg = await evalJs(`(async () => {
+        const prior = localStorage.getItem('finsical:tank-owner');
+        const dt = new DataTransfer();
+        dt.items.add(new File([1], 'x.fsh'));
+        // Accepted while this tab still owns the tank.
+        window.dispatchEvent(new DragEvent('drop',
+          { dataTransfer: dt, bubbles: true, cancelable: true }));
+        // A rival takes the lease before the queued drop runs.
+        localStorage.setItem('finsical:tank-owner',
+          JSON.stringify({ id: 'rival', at: Date.now() }));
+        await new Promise(r => setTimeout(r, 150));
+        if (prior === null) localStorage.removeItem('finsical:tank-owner');
+        else localStorage.setItem('finsical:tank-owner', prior);
+        return document.getElementById('dropmsg')?.textContent ?? '';
+      })()`, owner.sessionId);
+      assert.equal(msg, "This copy of the tank is view only.");
+    });
+
   const spectator = await openPage();
   try {
     await waitFor("!!window.__probe", spectator.sessionId);
@@ -313,6 +383,35 @@ try {
         assert.deepEqual(writes, []);
       });
 
+    await test("the spectator says why Import Tank cannot run", async () => {
+      const result = await evalJs(`(() => {
+        const input = __probe.tankFile;
+        const original = input.click;
+        let clicks = 0;
+        input.click = () => clicks++;
+        try {
+          __probe.importTank();
+          return {
+            clicks,
+            text: document.querySelector('.alerttext')?.textContent ?? '',
+          };
+        } finally {
+          input.click = original;
+        }
+      })()`, spectator.sessionId);
+      assert.equal(result.clicks, 0,
+                   "a view-only copy must not open a dead file picker");
+      assert.equal(result.text,
+        "This copy of the tank is view only. Import a " +
+        "tank from the window that owns it.");
+      await evalJs(`(() => {
+        const b = [...document.querySelectorAll('.alertwin button')]
+          .find(b => b.textContent.trim() === 'OK');
+        if (b) b.click();
+      })()`, spectator.sessionId);
+      await sleep(100);
+    });
+
     await test("the spectator shows no drop cue for dragged files",
       async () => {
         assert.equal(
@@ -321,14 +420,118 @@ try {
         assert.equal(await evalJs(dragWithFile, spectator.sessionId),
                      false);
       });
+
+    // The handover: freeze the owner (no heartbeat, like a suspended
+    // tab), let the lease lapse, let the spectator take over and
+    // rename a fish, then wake the owner. Its reload must not save its
+    // older tank over the new owner's — on unfixed builds it does.
+    await test("a woken tab that lost the lease keeps the new owner's save",
+      async () => {
+        await evalJs("__probe.saveTank()", owner.sessionId);
+        assert.ok(await evalJs("__probe.fishNames().length >= 1",
+                               owner.sessionId),
+                  "the owner's tank has no fish to rename");
+        const storedName0 = () => evalJs(
+          `(() => { const s = JSON.parse(localStorage.getItem('finsical:tank'));
+                    return s && s.fish[0] ? s.fish[0].name : undefined; })()`,
+          spectator.sessionId);
+        // Freeze the owner: script execution stops, the heartbeat with it.
+        await call("Emulation.setScriptExecutionDisabled", { value: true },
+                   owner.sessionId);
+        // The lease lapses under the frozen tab...
+        await evalJs(`localStorage.setItem('finsical:tank-owner',
+          JSON.stringify({ id: 'ghost', at: Date.now() - 60_000 }))`,
+          spectator.sessionId);
+        // ...so the spectator's poll reloads it and claims the tank.
+        await waitFor("!!window.__probe && __probe.tankOwner === true",
+                      spectator.sessionId);
+        // The new owner renames the first fish; renameFish saves.
+        await evalJs("__probe.rename0('Robert')", spectator.sessionId);
+        assert.equal(await storedName0(), "Robert",
+                     "the new owner's save did not land");
+        // Wake the frozen tab: its heartbeat finds a rival's lease.
+        await call("Emulation.setScriptExecutionDisabled", { value: false },
+                   owner.sessionId);
+        // It reloads (as a spectator now); wait for the reloaded page.
+        await waitFor("!!window.__probe && __probe.tankOwner === false",
+                      owner.sessionId);
+        await sleep(500); // let any racing save land before reading
+        assert.equal(await storedName0(), "Robert",
+                     "the woken tab saved its older tank over the new " +
+                     "owner's");
+      });
+
+    // Free the tank for the two-page cases below.
+    await closePage(spectator);
+    await closePage(owner);
+    await call("Target.closeTarget", { targetId: spectator.targetId })
+      .catch(() => {});
+    await call("Target.closeTarget", { targetId: owner.targetId })
+      .catch(() => {});
+    await sleep(200);
   } finally {
     await call("Target.closeTarget", { targetId: spectator.targetId })
       .catch(() => {});
   }
 
+  await test("closing a tab that lost the lease keeps the new owner's save",
+    async () => {
+      const { a, b } = await lostSetup();
+      try {
+        await closePage(b);
+        assert.equal(await storedName0(b.sessionId), "Robert");
+        await closePage(a);
+        assert.equal(await storedName0(a.sessionId), "Robert",
+          "the closed tab that lost the lease saved its older tank over " +
+          "the new owner's");
+      } finally {
+        await call("Target.closeTarget", { targetId: a.targetId })
+          .catch(() => {});
+        await call("Target.closeTarget", { targetId: b.targetId })
+          .catch(() => {});
+      }
+    });
+
+  await test("a lost tab's Import Tank refuses and keeps the new owner's save",
+    async () => {
+      const { a, b } = await lostSetup();
+      try {
+        const current = await evalJs(
+          "localStorage.getItem('finsical:tank')", b.sessionId);
+        const imported = JSON.parse(current);
+        imported.fish[0].name = "Imported";
+        if (imported.fish[1]) imported.fish[1].name = "ByA";
+        await evalJs(`(() => {
+          const input = document.querySelector('input[type="file"]');
+          const dt = new DataTransfer();
+          dt.items.add(new File([${JSON.stringify(JSON.stringify(imported))}],
+            "other.fins", { type: "application/json" }));
+          input.files = dt.files;
+          input.dispatchEvent(new Event("change"));
+          return true;
+        })()`, a.sessionId);
+        await sleep(600);
+        assert.equal(await storedName0(b.sessionId), "Robert",
+          "the lost tab's Import Tank wrote over the new owner's save");
+        const alerts = await evalJs(
+          "[...document.querySelectorAll('.alerttext')]" +
+          ".map(e => e.textContent)", a.sessionId);
+        assert.ok(alerts.some((t) => /view only/i.test(t) &&
+                                    /import/i.test(t)),
+          "no view-only refusal shown: " + JSON.stringify(alerts));
+      } finally {
+        await closePage(a);
+        await closePage(b);
+        await call("Target.closeTarget", { targetId: a.targetId })
+          .catch(() => {});
+        await call("Target.closeTarget", { targetId: b.targetId })
+          .catch(() => {});
+      }
+    });
+
   assert.deepEqual(errors, [], "page errors");
   assert.deepEqual(failures, [], failures.join("\n"));
-  assert.equal(passed.length, 7, "Missing checks");
+  assert.equal(passed.length, 12, "Missing checks");
   console.log(`${passed.length} live spectator scenarios passed`);
 } finally {
   await chrome?.close();

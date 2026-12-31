@@ -33,7 +33,8 @@ afterAll(() => {
 describe("standalone web build", () => {
   it("includes every page, script, and stylesheet", () => {
     const pages = ["index", "overview", "addons", "prefs", "stats"];
-    const scripts = ["bundle", "overview", "addons", "prefs", "stats"];
+    const scripts = ["bundle", "overview", "addons", "prefs", "stats",
+                     "pack-decoder.worker"];
     const files = [...pages.map((p) => `${p}.html`),
       ...scripts.map((p) => `${p}.js`), "app.css", "osmium.css"];
     for (const file of files)

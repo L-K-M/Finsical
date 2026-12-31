@@ -4,6 +4,7 @@ root with: python3 -m unittest discover -s linux/tests -t linux
 
 import ast
 import base64
+import builtins
 import json
 import os
 import pathlib
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from finsical_shell import logic
 from finsical_shell.logic import (
@@ -567,6 +569,143 @@ class TestGeometry(unittest.TestCase):
         )
 
 
+class TestClientOpenPosition(unittest.TestCase):
+    """Where a client window maps on X11: its saved position only while a
+    patch of at least TANK_GRAB_MIN of it still lands on some work area
+    (a frame saved under a panel or on an unplugged display would restore
+    where nobody can grab it), else beside the tank."""
+
+    # 1920x1080 monitor with a 40 px bottom panel: the work area stops at
+    # y=1040, the monitor rect does not.
+    MONITOR = Rect(0, 0, 1920, 1080)
+    AREA = Rect(0, 0, 1920, 1040)
+    AREAS = [AREA]
+    TANK = Rect(100, 100, 310, 400)
+    SIZE = Size(380, 330)
+
+    _UNSET = object()
+
+    def pos(self, saved, areas=None, tank_area=_UNSET):
+        return logic.client_open_position(
+            saved,
+            self.SIZE,
+            self.AREAS if areas is None else areas,
+            self.TANK,
+            self.AREA if tank_area is self._UNSET else tank_area,
+        )
+
+    def test_saved_position_on_a_work_area_is_restored(self):
+        saved = logic.SavedFrame(380, 330, 600, 200)
+        self.assertEqual(self.pos(saved), (600, 200))
+
+    def test_title_bar_above_a_bottom_panel_still_restores(self):
+        # The title bar (top 23 px, y 1000..1023) lies fully inside the
+        # work area (ends at 1040), so the window can be dragged even
+        # though its lower half sits under the panel.
+        saved = logic.SavedFrame(380, 330, 1500, 1000)
+        self.assertEqual(self.pos(saved), (1500, 1000))
+
+    def test_title_bar_under_a_top_panel_goes_beside_the_tank(self):
+        # A 40 px panel at the top: the work area starts at y=40. The
+        # window's lower half is on screen but its title bar is covered —
+        # a client window moves only by its title bar, so it must not
+        # restore where it cannot be grabbed.
+        top_panel_areas = [Rect(0, 40, 1920, 1000)]
+        saved = logic.SavedFrame(380, 330, 600, 20)
+        self.assertEqual(self.pos(saved, areas=top_panel_areas), (422, 100))
+
+    def test_folded_window_with_its_title_bar_on_screen_is_restored(self):
+        # Folded, a client window is only its title bar (23 px tall —
+        # below the tank's 44 px): the strip rule still restores it.
+        saved = logic.SavedFrame(380, 23, 600, 200)
+        self.assertEqual(self.pos(saved), (600, 200))
+
+    def test_a_sliver_of_work_area_goes_beside_the_tank(self):
+        # 20 px wide overlap with the work area: below the 64 px minimum.
+        saved = logic.SavedFrame(380, 330, 1900, 200)
+        self.assertEqual(self.pos(saved), (422, 100))
+
+    def test_exactly_the_grab_minimum_is_restored(self):
+        saved = logic.SavedFrame(380, 330, 1856, 996)
+        self.assertEqual(self.pos(saved), (1856, 996))
+
+    def test_a_display_since_unplugged_goes_beside_the_tank(self):
+        # Saved on a second monitor at x=2000; only the first is attached.
+        saved = logic.SavedFrame(380, 330, 2000, 100)
+        self.assertEqual(self.pos(saved), (422, 100))
+
+    def test_saved_size_without_a_position_goes_beside_the_tank(self):
+        self.assertEqual(self.pos(logic.SavedFrame(380, 330)), (422, 100))
+
+    def test_no_saved_frame_goes_beside_the_tank(self):
+        self.assertEqual(self.pos(None), (422, 100))
+
+    def test_beside_the_tank_flips_left_when_the_right_does_not_fit(self):
+        tank = Rect(1500, 100, 310, 400)
+        self.assertEqual(
+            logic.client_open_position(
+                None, self.SIZE, self.AREAS, tank, self.AREA
+            ),
+            (1108, 100),
+        )
+
+    def test_no_work_area_and_no_saved_position_is_none(self):
+        self.assertIsNone(self.pos(None, tank_area=None))
+
+
+class TestClientGrabbable(unittest.TestCase):
+    """A client window moves only by its title bar (the page posts
+    dragWindow from a titlebar pointerdown), so the grab rule asks for a
+    piece of the title-bar strip, not of the window — and a folded window
+    (23 px tall, below the tank's 44 px) is its own title bar."""
+
+    AREA = Rect(0, 0, 1920, 1040)
+
+    def test_title_bar_fully_on_a_work_area_is_grabbable(self):
+        self.assertTrue(
+            logic.client_grabbable_on_any(Rect(600, 200, 380, 330), [self.AREA])
+        )
+
+    def test_lower_half_under_a_panel_with_title_bar_visible(self):
+        # Title bar y 1000..1023 is inside the work area (ends 1040).
+        self.assertTrue(
+            logic.client_grabbable_on_any(Rect(1500, 1000, 380, 330), [self.AREA])
+        )
+
+    def test_title_bar_under_a_top_panel_is_not_grabbable(self):
+        # 40 px top panel: only 3 px of the 23 px strip stay visible.
+        top = Rect(0, 40, 1920, 1000)
+        self.assertFalse(
+            logic.client_grabbable_on_any(Rect(600, 20, 380, 330), [top])
+        )
+        self.assertFalse(
+            logic.client_grabbable_on_any(Rect(600, 30, 380, 330), [top])
+        )
+
+    def test_folded_window_is_its_own_title_bar(self):
+        # 23 px tall: the strip is the whole window; on a work area it
+        # is grabbable (the old whole-frame 64x44 rule rejected it).
+        self.assertTrue(
+            logic.client_grabbable_on_any(Rect(600, 200, 380, 23), [self.AREA])
+        )
+        self.assertFalse(
+            logic.client_grabbable_on_any(Rect(600, -30, 380, 23), [self.AREA])
+        )
+
+    def test_title_bar_needs_64_px_of_width(self):
+        self.assertTrue(
+            logic.client_grabbable_on_any(Rect(1856, 200, 380, 330), [self.AREA])
+        )
+        self.assertFalse(
+            logic.client_grabbable_on_any(Rect(1857, 200, 380, 330), [self.AREA])
+        )
+
+    def test_off_every_work_area_is_not_grabbable(self):
+        self.assertFalse(
+            logic.client_grabbable_on_any(Rect(2000, 100, 521, 381), [self.AREA])
+        )
+
+
 class TestClientWindowState(unittest.TestCase):
     FRAME = Rect(100, 50, 521, 381)
 
@@ -825,6 +964,30 @@ class TestScripts(unittest.TestCase):
             "'window.finsical.toggleArrange missing') })()",
         )
 
+    def test_save_reply_warning(self):
+        # A landed save (true, or the old undefined) logs nothing.
+        self.assertIsNone(logic.save_reply_warning(True, None))
+        self.assertIsNone(logic.save_reply_warning(None, None))
+        # A false reply means the page's write did not land.
+        self.assertEqual(
+            logic.save_reply_warning(False, None),
+            "the tank save did not land before quitting "
+            "(storage full or blocked)",
+        )
+        # WebKit hands the reply over wrapped (a JSC.Value, #514), so
+        # a wrapped false warns and a wrapped true does not.
+        self.assertEqual(
+            logic.save_reply_warning(JscValue(False), None),
+            "the tank save did not land before quitting "
+            "(storage full or blocked)",
+        )
+        self.assertIsNone(logic.save_reply_warning(JscValue(True), None))
+        # A JS error from the call itself.
+        self.assertEqual(
+            logic.save_reply_warning(None, "boom"),
+            "the tank could not save before quitting: boom",
+        )
+
     def test_scripts_have_balanced_brackets(self):
         scripts = [
             logic.tank_call_script(f) for f in sorted(logic.TANK_FUNCTIONS)
@@ -989,6 +1152,49 @@ class TestTankFrames(unittest.TestCase):
         inside = Rect(100, 100, 300, 400)
         self.assertEqual(logic.clamp_to_visible(inside, area), inside)
 
+
+class TestPlacedMachineFrame(unittest.TestCase):
+    """A tank window resized by a machine-case change, kept reachable in
+    the work area: moved there where the app can place windows (X11),
+    shrunk to fit at the case's aspect where it cannot (Wayland leaves
+    placement to the compositor; only the size can be set)."""
+
+    AREA = Rect(0, 30, 1920, 1050)
+    PLUS = 821 / 1059
+
+    def test_x11_moves_like_clamp_to_visible(self):
+        frame = Rect(10, 900, 300, 400)
+        self.assertEqual(
+            logic.placed_machine_frame(frame, self.AREA, True),
+            Rect(10, 680, 300, 400),
+        )
+
+    def test_wayland_keeps_a_fitting_frame(self):
+        frame = Rect(10, 20, 310, 400)
+        self.assertEqual(
+            logic.placed_machine_frame(frame, self.AREA, False), frame
+        )
+
+    def test_wayland_shrinks_a_too_tall_frame_keeping_aspect(self):
+        # A taller case after a swap: height-bound on the work area.
+        frame = Rect(10, 20, 900, 1162)
+        new = logic.placed_machine_frame(frame, self.AREA, False)
+        self.assertEqual((new.x, new.y), (10, 20))
+        self.assertEqual(new.h, 1050)
+        self.assertAlmostEqual(new.w / new.h, self.PLUS, delta=0.01)
+
+    def test_wayland_shrinks_a_too_wide_frame(self):
+        # A wide case (aspect 2.0): the work area's width binds.
+        frame = Rect(10, 20, 2500, 1250)
+        new = logic.placed_machine_frame(frame, self.AREA, False)
+        self.assertEqual((new.x, new.y, new.w), (10, 20, 1920))
+        self.assertEqual(new.h, 960)
+        self.assertAlmostEqual(new.w / new.h, 2.0, delta=0.01)
+
+    def test_wayland_pins_the_top_left(self):
+        new = logic.placed_machine_frame(Rect(-500, -700, 900, 1162), self.AREA, False)
+        self.assertEqual((new.x, new.y), (-500, -700))
+
     def test_bare_tank_has_a_thin_drag_strip(self):
         self.assertEqual(logic.drag_strip_height("bare"), 8)
         self.assertEqual(logic.drag_strip_height("plus"), 22)
@@ -1079,6 +1285,46 @@ class TestMenuBar(unittest.TestCase):
         self.assertIsNone(logic.dbusmenu_shortcut("<Control>"))
 
 
+class TestWebFilesList(unittest.TestCase):
+    """Both packaging scripts must ship the same web files, and every
+    page web/ has must be in the list: a page the WEB_FILES lists miss
+    would be absent from the packages and 404 at run time (the build
+    scripts also compare dist/ against the list after npm run build)."""
+
+    def _web_files(self, name: str) -> tuple:
+        text = (LINUX_DIR / name).read_text(encoding="utf-8")
+        match = re.search(r"readonly WEB_FILES=\(([^)]*)\)", text)
+        assert match is not None, name
+        return tuple(match.group(1).split())
+
+    def test_both_scripts_list_the_same_web_files(self):
+        self.assertEqual(
+            self._web_files("build-deb.sh"),
+            self._web_files("build-tarball.sh"),
+        )
+
+    def test_every_web_page_and_its_scripts_are_listed(self):
+        listed = set(self._web_files("build-deb.sh"))
+        web_dir = LINUX_DIR.parent / "web"
+        pages = sorted(web_dir.glob("*.html"))
+        with_script = 0
+        for page in pages:
+            with self.subTest(page=page.name):
+                self.assertIn(page.name, listed)
+                # Read which scripts the page loads: a page may also draw
+                # itself without a bundle.
+                scripts = re.findall(
+                    r'<script[^>]*\ssrc="([^"]+)"',
+                    page.read_text(encoding="utf-8"),
+                )
+                with_script += bool(scripts)
+                for js in scripts:
+                    ts = "main.ts" if js == "bundle.js" else js[:-3] + ".ts"
+                    self.assertTrue((web_dir / ts).is_file(), ts)
+                    self.assertIn(js, listed)
+        self.assertGreaterEqual(with_script, 2)
+
+
 class TestSandboxBlocked(unittest.TestCase):
     def test_blocked_only_when_restricted_and_unprofiled(self):
         self.assertTrue(logic.sandbox_blocked("1\n", "unconfined\n"))
@@ -1097,6 +1343,359 @@ class TestSandboxBlocked(unittest.TestCase):
 
     def test_label_may_end_in_nul(self):
         self.assertTrue(logic.sandbox_blocked("1", "unconfined\x00\n"))
+
+
+class TestTankExport(unittest.TestCase):
+    """Export Tank: the page posts {op: "saveTank", name, json}; the shell
+    caps the payload, sanitizes the name, and writes the file."""
+
+    def test_decodes_capped_json_text(self):
+        self.assertEqual(logic.decode_tank_export('{"v": 2}'), '{"v": 2}')
+        self.assertIsNone(logic.decode_tank_export(None))
+        self.assertIsNone(logic.decode_tank_export(42))
+        self.assertIsNone(logic.decode_tank_export(b"bytes"))
+        big = "x" * (logic.TANK_EXPORT_MAX_BYTES + 1)
+        self.assertIsNone(logic.decode_tank_export(big))
+        edge = "x" * logic.TANK_EXPORT_MAX_BYTES
+        self.assertEqual(logic.decode_tank_export(edge), edge)
+
+    def test_page_file_name_loses_directories(self):
+        self.assertEqual(
+            logic.page_file_name("finsical-tank.fins", "d.fins"),
+            "finsical-tank.fins",
+        )
+        self.assertEqual(logic.page_file_name("../../etc/passwd", "d.fins"), "passwd")
+        self.assertEqual(logic.page_file_name("a\\b.fins", "d.fins"), "b.fins")
+        for bad in (None, "", "..", "dir/", 5):
+            with self.subTest(bad=bad):
+                self.assertEqual(logic.page_file_name(bad, "d.fins"), "d.fins")
+        # picture_file_name is the same rule with its own default.
+        self.assertEqual(
+            logic.picture_file_name("../../etc/passwd"),
+            logic.page_file_name("../../etc/passwd", logic.DEFAULT_PICTURE_NAME),
+        )
+
+    def test_write_file_atomic_or_direct(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "tank.fins")
+            logic.write_file_atomic_or_direct(path, b"one", 0o644)
+            logic.write_file_atomic_or_direct(path, b"two", 0o644)
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), b"two")
+            self.assertEqual(os.listdir(d), ["tank.fins"])
+            with self.assertRaises(OSError):
+                logic.write_file_atomic_or_direct(
+                    os.path.join(d, "missing", "x.fins"), b"x"
+                )
+
+    def test_write_falls_back_when_only_the_file_is_writable(self):
+        # The Flatpak's document portal grants the chosen file itself, not
+        # the directory: the temporary file next to it is refused, a direct
+        # write to the file works.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "tank.fins")
+            with open(path, "wb") as f:
+                f.write(b"old")
+            os.chmod(path, 0o666)
+            os.chmod(d, 0o555)
+            try:
+                logic.write_file_atomic_or_direct(path, b"new", 0o644)
+                with open(path, "rb") as f:
+                    self.assertEqual(f.read(), b"new")
+                self.assertEqual(os.listdir(d), ["tank.fins"])
+            finally:
+                os.chmod(d, 0o755)
+
+    def test_a_failing_direct_write_keeps_the_old_content(self):
+        # Under the portal only the direct write exists, and it must not
+        # leave a half file: a write that stops after some bytes puts
+        # the old content back and says so.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "tank.fins")
+            with open(path, "wb") as f:
+                f.write(b"the whole old tank")
+            os.chmod(path, 0o666)
+            os.chmod(d, 0o555)  # the atomic temp file is refused
+            real_open = builtins.open
+
+            class HalfWrite:
+                def __init__(self, f):
+                    self._f = f
+                    self._failed = False
+
+                def write(self, b):
+                    if not self._failed:
+                        self._failed = True
+                        self._f.write(b[:2])  # some bytes land, then it stops
+                        raise OSError(28, "No space left on device")
+                    return self._f.write(b)
+
+                def __getattr__(self, name):
+                    return getattr(self._f, name)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return self._f.__exit__(*exc)
+
+            def fake_open(p, mode="r", *a, **k):
+                f = real_open(p, mode, *a, **k)
+                if mode in ("r+b", "wb"):
+                    return HalfWrite(f)
+                return f
+
+            try:
+                with mock.patch("builtins.open", fake_open):
+                    with self.assertRaises(OSError) as cm:
+                        logic.write_file_atomic_or_direct(
+                            path, b"brand new tank data", 0o644)
+                self.assertIn("restored", str(cm.exception))
+                with real_open(path, "rb") as f:
+                    self.assertEqual(f.read(), b"the whole old tank")
+            finally:
+                os.chmod(d, 0o755)
+
+    def test_a_direct_write_replaces_a_longer_old_file_exactly(self):
+        # The direct write opens without truncating; a shorter new file
+        # must not keep the old tail.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "tank.fins")
+            with open(path, "wb") as f:
+                f.write(b"x" * 100)
+            os.chmod(path, 0o666)
+            os.chmod(d, 0o555)
+            try:
+                logic.write_file_atomic_or_direct(path, b"new", 0o644)
+                with open(path, "rb") as f:
+                    self.assertEqual(f.read(), b"new")
+            finally:
+                os.chmod(d, 0o755)
+
+    def test_an_unreadable_old_file_is_never_opened_for_writing(self):
+        # An old file that exists but cannot be read is NOT "no old file":
+        # only FileNotFoundError means that. Any other read error must
+        # raise before the file is opened, so the direct write can never
+        # empty an old file it could not read.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "tank.fins")
+            with open(path, "wb") as f:
+                f.write(b"the whole old tank")
+            os.chmod(path, 0o200)  # write-only: the read fails
+            real_open = builtins.open
+
+            class FailWrite:
+                def __init__(self, f):
+                    self._f = f
+
+                def write(self, b):
+                    raise OSError(28, "No space left on device")
+
+                def __getattr__(self, name):
+                    return getattr(self._f, name)
+
+            def fake_open(p, mode="r", *a, **k):
+                f = real_open(p, mode, *a, **k)
+                if mode == "wb":
+                    return FailWrite(f)
+                return f
+
+            try:
+                with mock.patch("builtins.open", fake_open):
+                    with self.assertRaises(OSError) as cm:
+                        logic._write_file_direct(path, b"new", 0o644)
+                # The read error itself is reported, not a "restored" one.
+                self.assertNotIn("restored", str(cm.exception))
+                os.chmod(path, 0o600)
+                with real_open(path, "rb") as f:
+                    self.assertEqual(f.read(), b"the whole old tank")
+            finally:
+                os.chmod(path, 0o600)
+
+    def test_a_failed_write_with_no_old_file_leaves_no_file_behind(self):
+        # No old file and the write fails: the current code leaves an
+        # empty file and says "restored". The truth: there was no previous
+        # file, and the new one is removed.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "tank.fins")
+            real_open = builtins.open
+
+            class FailWrite:
+                def __init__(self, f):
+                    self._f = f
+
+                def write(self, b):
+                    raise OSError(28, "No space left on device")
+
+                def __getattr__(self, name):
+                    return getattr(self._f, name)
+
+            def fake_open(p, mode="r", *a, **k):
+                f = real_open(p, mode, *a, **k)
+                if mode == "wb":
+                    return FailWrite(f)
+                return f
+
+            with mock.patch("builtins.open", fake_open):
+                with self.assertRaises(OSError) as cm:
+                    logic._write_file_direct(path, b"new tank", 0o644)
+            msg = str(cm.exception)
+            self.assertIn("no previous file", msg)
+            self.assertNotIn("restored", msg)
+            self.assertFalse(os.path.exists(path))
+
+    def test_a_refused_open_does_not_touch_the_old_file(self):
+        # Opening for writing can be refused (EMFILE, permission). That
+        # must happen before the old file is truncated or changed, so the
+        # old tank stays intact and the error is the open's own.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "tank.fins")
+            old = b'{"v":2,"fish":["Ann","Bob"]}'
+            real_open = builtins.open
+
+            def fake_open(p, mode="r", *a, **k):
+                if p == path and mode == "r+b":
+                    raise OSError(24, "Too many open files")
+                return real_open(p, mode, *a, **k)
+
+            for new in (b"short", b"x" * (len(old) + 50)):
+                with self.subTest(new_len=len(new)):
+                    with open(path, "wb") as f:
+                        f.write(old)
+                    with mock.patch("builtins.open", fake_open):
+                        with self.assertRaises(OSError) as cm:
+                            logic._write_file_direct(path, new, 0o644)
+                    self.assertIn("Too many open files", str(cm.exception))
+                    with real_open(path, "rb") as f:
+                        self.assertEqual(f.read(), old)
+
+    def test_a_failed_new_file_that_cannot_be_removed_is_reported(self):
+        # No old file, the write fails, and removing the new file is also
+        # refused: the message must not claim it was removed.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "tank.fins")
+            real_open = builtins.open
+
+            class FailWrite:
+                def __init__(self, f):
+                    self._f = f
+
+                def write(self, b):
+                    raise OSError(28, "No space left on device")
+
+                def __getattr__(self, name):
+                    return getattr(self._f, name)
+
+            def fake_open(p, mode="r", *a, **k):
+                f = real_open(p, mode, *a, **k)
+                if mode == "wb":
+                    return FailWrite(f)
+                return f
+
+            with mock.patch("builtins.open", fake_open), mock.patch.object(
+                logic.os, "unlink",
+                side_effect=OSError(13, "Permission denied"),
+            ):
+                with self.assertRaises(OSError) as cm:
+                    logic._write_file_direct(path, b"new tank", 0o644)
+            msg = str(cm.exception)
+            self.assertIn("no previous file", msg)
+            self.assertIn("could not be removed", msg)
+            self.assertNotIn("was removed", msg)
+            self.assertTrue(os.path.exists(path))
+
+    def test_direct_write_truncates_before_the_first_byte(self):
+        # A shorter export written in place and a process death before the
+        # truncate must not leave new data with the tail of the old file.
+        # The file is opened first (so a refused open leaves it intact),
+        # then truncated to the new length BEFORE the first write.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "tank.fins")
+            with open(path, "wb") as f:
+                f.write(b"x" * 100)
+            os.chmod(path, 0o666)
+            os.chmod(d, 0o555)  # the atomic temp file is refused
+            real_open = builtins.open
+            sizes_at_write = []
+
+            class Spy:
+                def __init__(self, f):
+                    self._f = f
+
+                def write(self, data):
+                    sizes_at_write.append(
+                        os.fstat(self._f.fileno()).st_size)
+                    return self._f.write(data)
+
+                def __getattr__(self, name):
+                    return getattr(self._f, name)
+
+            def fake_open(p, mode="r", *a, **k):
+                f = real_open(p, mode, *a, **k)
+                if mode == "r+b":
+                    return Spy(f)
+                return f
+
+            try:
+                with mock.patch("builtins.open", fake_open):
+                    logic.write_file_atomic_or_direct(path, b"new", 0o644)
+                # At the first write: already the new length.
+                self.assertEqual(sizes_at_write, [3])
+                with real_open(path, "rb") as f:
+                    self.assertEqual(f.read(), b"new")
+            finally:
+                os.chmod(d, 0o755)
+
+    def test_autofeed_is_in_both_menus_the_status_and_the_bridge(self):
+        actions = [e and e.action for e in logic.APP_MENU]
+        self.assertEqual(actions[actions.index("feed") + 1], "autofeed")
+        entries = {e.action: e for e in logic.APP_MENU if e is not None}
+        self.assertEqual(entries["autofeed"].label, "Auto-Feed")
+        self.assertEqual(entries["autofeed"].accels, ())
+        tank = next(m for m in logic.MENU_BAR if m.title == "Tank")
+        self.assertEqual(list(tank.actions)[list(tank.actions).index("feed") + 1],
+                         "autofeed")
+        self.assertIn("toggleAutoFeed", logic.TANK_FUNCTIONS)
+        st = logic.update_status(logic.TankStatus(), {"autoFeed": True})
+        self.assertTrue(st.auto_feed)
+        st = logic.update_status(st, {"autoFeed": False})
+        self.assertFalse(st.auto_feed)
+        # A state push without autoFeed keeps the last value.
+        st = logic.update_status(st, {"paused": True})
+        self.assertFalse(st.auto_feed)
+        self.assertTrue(st.paused)
+
+    def test_a_failing_chmod_does_not_fail_a_saved_file(self):
+        # The document portal's file system can refuse chmod; the file is
+        # saved and must not be reported as a failed write because of it.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "tank.fins")
+            with mock.patch.object(
+                logic.os, "chmod",
+                side_effect=OSError(1, "Operation not permitted"),
+            ):
+                logic.write_file_atomic_or_direct(path, b"tank", 0o644)
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), b"tank")
+
+    def test_export_and_import_are_in_the_menus_and_the_bridge(self):
+        actions = [e and e.action for e in logic.APP_MENU]
+        self.assertEqual(actions[actions.index("picture") + 1], "export-tank")
+        self.assertEqual(actions[actions.index("export-tank") + 1], "import-tank")
+        entries = {e.action: e for e in logic.APP_MENU if e is not None}
+        self.assertEqual(entries["export-tank"].label, "Export Tank…")
+        self.assertEqual(entries["import-tank"].label, "Import Tank…")
+        self.assertEqual(entries["export-tank"].accels, ())
+        self.assertEqual(entries["import-tank"].accels, ())
+        tank = next(m for m in logic.MENU_BAR if m.title == "Tank")
+        self.assertEqual(list(tank.actions).count("export-tank"), 1)
+        self.assertEqual(list(tank.actions).count("import-tank"), 1)
+        self.assertIn("exportTank", logic.TANK_FUNCTIONS)
+        self.assertIn("importTank", logic.TANK_FUNCTIONS)
+        # The shell answers the page's saveTank post.
+        shell = (LINUX_DIR / "finsical_shell" / "shell.py").read_text(encoding="utf-8")
+        self.assertIn('"saveTank"', shell)
+        self.assertIn("tank_export_offered", shell)
 
 
 class TestPicture(unittest.TestCase):
@@ -1166,6 +1765,194 @@ class TestCrashLimiter(unittest.TestCase):
         self.assertTrue(limiter.allow_reload(2 * cycle))
         self.assertFalse(limiter.allow_reload(3 * cycle))
         self.assertTrue(limiter.allow_reload(3 * cycle + 600))
+
+
+class TestCrashExhaustedPanel(unittest.TestCase):
+    def test_try_again_resets_the_limiter(self):
+        """After the last automatic reload the panel's Try Again gives
+        the page a fresh set of reloads."""
+        limiter = logic.CrashLimiter()
+        for t in (0, 10, 20, 30):
+            limiter.allow_reload(t)
+        self.assertFalse(limiter.allow_reload(40))
+        limiter.reset()
+        self.assertTrue(limiter.allow_reload(41))
+
+    def test_the_panel_words_are_the_agreed_ones(self):
+        """The words agreed for the crash panel on all three shells;
+        each shell pins them in one test like this one."""
+        self.assertEqual(logic.CRASH_PANEL_TITLE, "Finsical")
+        self.assertEqual(
+            logic.CRASH_PANEL_TEXT,
+            "The tank keeps stopping, so Finsical no longer restarts "
+            "it by itself.",
+        )
+        self.assertEqual(
+            logic.CRASH_SAVED_FOUND, "The last saved tank is still here."
+        )
+        self.assertEqual(
+            logic.CRASH_SAVED_NONE, "No saved tank was found."
+        )
+        self.assertEqual(logic.CRASH_TRY_AGAIN_LABEL, "Try Again")
+        self.assertEqual(
+            logic.CRASH_EXPORT_SAVED_LABEL, "Export Saved Tank\u2026"
+        )
+        self.assertEqual(
+            logic.CRASH_START_EMPTY_LABEL, "Start with an Empty Tank"
+        )
+        self.assertNotIn("\n", logic.CRASH_PANEL_TEXT)
+        # The old save is kept under a second key, like the .unreadable
+        # sidecar, and never deleted.
+        self.assertEqual(
+            logic.TANK_STORE_SIDECAR_KEY, logic.TANK_STORE_KEY + ".crash-recovery"
+        )
+        self.assertIn(
+            logic.TANK_STORE_SIDECAR_KEY, logic.CRASH_EMPTY_KEPT_DETAIL
+        )
+
+    def test_start_empty_is_offered_after_the_second_failure_in_a_row(self):
+        self.assertFalse(logic.start_empty_offered(1))
+        self.assertTrue(logic.start_empty_offered(2))
+        self.assertTrue(logic.start_empty_offered(3))
+
+    def test_the_store_key_is_the_page_s_save_key(self):
+        """The helper page reads the same localStorage key the tank page
+        saves to (SAVE_KEY — in web/tanksave.ts on newer trees, in
+        web/main.ts on older ones)."""
+        web = LINUX_DIR.parent / "web"
+        for name in ("tanksave.ts", "main.ts"):
+            path = web / name
+            if not path.is_file():
+                continue
+            match = re.search(r'SAVE_KEY = "([^"]+)"', path.read_text("utf-8"))
+            if match is not None:
+                self.assertEqual(logic.TANK_STORE_KEY, match.group(1))
+                return
+        raise AssertionError("no SAVE_KEY declaration in web/")
+
+
+class TestStoredTankHelper(unittest.TestCase):
+    def test_the_helper_url_stays_on_the_app_origin(self):
+        """The helper page must share the tank page's origin, or its
+        localStorage is not the tank's store."""
+        self.assertTrue(logic.STORED_TANK_URL.startswith(logic.APP_URL))
+        self.assertEqual(
+            logic.STORED_TANK_URL,
+            f"{logic.SCHEME}://app/{logic.STORED_TANK_PAGE}",
+        )
+
+    def test_the_helper_page_posts_the_saved_tank(self):
+        page = logic.stored_tank_page().decode("utf-8")
+        script = logic.stored_tank_script()
+        self.assertIn(script, page)
+        self.assertIn(logic.STORED_TANK_OP, script)
+        self.assertIn(logic.TANK_STORE_KEY, script)
+        self.assertIn("localStorage.getItem", script)
+        self.assertIn("messageHandlers.finsical", script)
+        # The helper runs no tank code: a crashing tank page cannot
+        # crash it.
+        self.assertNotIn("index.html", page)
+        self.assertLess(len(page), 1024)
+
+    def test_the_helper_path_is_not_a_web_root_file(self):
+        """The shell serves the helper page itself; no file of that name
+        is ever needed in (or shadowed from) the web root."""
+        with tempfile.TemporaryDirectory() as d:
+            root = logic.WebRoot(d)
+            self.assertEqual(
+                root.respond("/" + logic.STORED_TANK_PAGE).status,
+                logic.HTTP_NOT_FOUND,
+            )
+
+    def test_the_start_empty_url_stays_on_the_app_origin(self):
+        self.assertTrue(
+            logic.START_EMPTY_URL.startswith(logic.APP_URL)
+        )
+        self.assertEqual(
+            logic.START_EMPTY_URL,
+            f"{logic.SCHEME}://app/{logic.START_EMPTY_PAGE}",
+        )
+
+    def test_the_start_empty_page_keeps_the_old_save_under_the_sidecar(self):
+        page = logic.start_empty_page().decode("utf-8")
+        script = logic.start_empty_script()
+        self.assertIn(script, page)
+        self.assertIn(logic.TANK_STORE_KEY, script)
+        self.assertIn(logic.TANK_STORE_SIDECAR_KEY, script)
+        self.assertIn("while(localStorage.getItem(key)", script)
+        self.assertIn("localStorage.removeItem", script)
+        self.assertIn(logic.START_EMPTY_OP, script)
+        # The page never deletes the sidecar: it only writes it.
+        self.assertNotIn(
+            "removeItem(" + repr(logic.TANK_STORE_SIDECAR_KEY), script
+        )
+        self.assertLess(len(page), 1024)
+
+    def test_the_start_empty_path_is_not_a_web_root_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = logic.WebRoot(d)
+            self.assertEqual(
+                root.respond("/" + logic.START_EMPTY_PAGE).status,
+                logic.HTTP_NOT_FOUND,
+            )
+
+    def test_parse_started_empty(self):
+        ok, kept, key = logic.parse_started_empty(
+            {"op": logic.START_EMPTY_OP, "kept": True,
+             "key": logic.TANK_STORE_SIDECAR_KEY}
+        )
+        self.assertTrue(ok)
+        self.assertTrue(kept)
+        self.assertEqual(key, logic.TANK_STORE_SIDECAR_KEY)
+        self.assertEqual(
+            logic.parse_started_empty(
+                {"op": logic.START_EMPTY_OP, "kept": False, "key": "k"}
+            ),
+            (False, False, ""),
+        )
+        self.assertEqual(
+            logic.parse_started_empty({"op": "storedTank", "json": None}),
+            (False, False, ""),
+        )
+        self.assertEqual(logic.parse_started_empty("nope"), (False, False, ""))
+        self.assertEqual(
+            logic.parse_started_empty(
+                {"op": logic.START_EMPTY_OP, "kept": "yes", "key": 5}
+            ),
+            (False, False, ""),
+        )
+
+    def test_parse_stored_tank(self):
+        self.assertEqual(
+            logic.parse_stored_tank(
+                {"op": logic.STORED_TANK_OP, "json": "{\"tank\":1}"}
+            ),
+            (True, "{\"tank\":1}"),
+        )
+        self.assertEqual(
+            logic.parse_stored_tank(
+                {"op": logic.STORED_TANK_OP, "json": None}
+            ),
+            (True, None),
+        )
+        self.assertEqual(
+            logic.parse_stored_tank({"op": "saveTank", "json": "x"}),
+            (False, None),
+        )
+        self.assertEqual(logic.parse_stored_tank("nope"), (False, None))
+        self.assertEqual(
+            logic.parse_stored_tank({"op": logic.STORED_TANK_OP, "json": 42}),
+            (False, None),
+        )
+        self.assertEqual(
+            logic.parse_stored_tank(
+                {
+                    "op": logic.STORED_TANK_OP,
+                    "json": "x" * (logic.TANK_EXPORT_MAX_BYTES + 1),
+                }
+            ),
+            (False, None),
+        )
 
 
 class TestHangWatch(unittest.TestCase):
@@ -1257,6 +2044,79 @@ class TestMenu(unittest.TestCase):
         self.assertEqual(len(accels), len(set(accels)))
 
 
+class TestPackaging(unittest.TestCase):
+    """Each artifact's desktop entry must name the launcher where that
+    artifact installs it, or the menu entry cannot start the app."""
+
+    def _script(self, name: str) -> str:
+        return (LINUX_DIR / name).read_text(encoding="utf-8")
+
+    def _spec(self) -> str:
+        return (LINUX_DIR.parent / "rpm" / "finsical.spec").read_text(
+            encoding="utf-8"
+        )
+
+    def _desktop_exec(self) -> str:
+        text = (LINUX_DIR / "dev.finsical.app.desktop").read_text(
+            encoding="utf-8"
+        )
+        match = re.search(r"^Exec=(\S+)$", text, re.MULTILINE)
+        assert match is not None
+        return match.group(1)
+
+    def test_deb_installs_the_launcher_where_its_desktop_entry_points(self):
+        deb = self._script("build-deb.sh")
+        bin_dir = re.search(
+            r'^readonly BIN_DIR="?([^"\n]+)"?$', deb, re.MULTILINE
+        )
+        assert bin_dir is not None
+        self.assertRegex(
+            deb,
+            r'install -m 0755 "\$SCRIPT_DIR/finsical"'
+            r' "\$ROOT/\$BIN_DIR/\$PACKAGE"',
+        )
+        self.assertEqual(
+            self._desktop_exec(), f"/{bin_dir.group(1)}/finsical"
+        )
+
+    def test_tarball_repoints_exec_at_its_own_bin_layout(self):
+        # The tarball's tree runs from anywhere, so its desktop file
+        # resolves the launcher through PATH instead of /usr/games.
+        tarball = self._script("build-tarball.sh")
+        self.assertRegex(
+            tarball,
+            r'install -m 0755 "\$SCRIPT_DIR/finsical" "\$TOP/bin/\$PACKAGE"',
+        )
+        rewrite = re.search(
+            r"sed 's\|\^?Exec=/usr/games/finsical\|Exec=([^|]+)\|'", tarball
+        )
+        assert rewrite is not None, (
+            "build-tarball.sh must rewrite the desktop entry's Exec away "
+            "from the .deb's /usr/games path"
+        )
+        self.assertEqual(rewrite.group(1), "finsical")
+        self.assertEqual(self._desktop_exec(), "/usr/games/finsical")
+
+    def test_rpm_repoints_exec_at_the_bindir_it_moves_the_launcher_to(self):
+        """The .rpm moves the launcher from /usr/games to %{_bindir}
+        (Fedora and openSUSE install game binaries there; Fedora has no
+        /usr/games at all), so the staged Exec=/usr/games/finsical would
+        not launch. The spec must rewrite it to the moved path."""
+        spec = self._spec()
+        self.assertRegex(spec, r"mv .*usr/games .*%\{_bindir\}")
+        self.assertIn("%{_bindir}/finsical", spec)
+        rewrite = re.search(
+            r"Exec=/usr/games/finsical[^'\n]*Exec=%\{_bindir\}/finsical",
+            spec,
+        )
+        self.assertIsNotNone(
+            rewrite,
+            "rpm/finsical.spec must rewrite the desktop entry's "
+            "Exec=/usr/games/finsical to %{_bindir}/finsical, where it "
+            "moves the launcher",
+        )
+
+
 class TestSources(unittest.TestCase):
     def test_python_310_syntax(self):
         """Ubuntu 22.04 runs Python 3.10; CI does not."""
@@ -1289,6 +2149,98 @@ class TestSources(unittest.TestCase):
             if isinstance(node, ast.ImportFrom) and node.module
         }
         self.assertFalse(imported & {"gi", "cairo"})
+
+
+class TestFlatpakManifest(unittest.TestCase):
+    def test_keeps_dbus_filtering_enabled(self):
+        manifest = (LINUX_DIR / "dev.finsical.app.yml").read_text(
+            encoding="utf-8"
+        )
+        finish_args = manifest.split("finish-args:", 1)[1].split("\nmodules:", 1)[0]
+        self.assertNotIn("--socket=session-bus", finish_args)
+        self.assertNotIn("--socket=system-bus", finish_args)
+
+
+class TestQuitFailure(unittest.TestCase):
+    """The smoke test's quit step must fail when the quit sequence did
+    not save cleanly (logic.quit_failure is the rule smoke.py applies)."""
+
+    def test_a_clean_quit_passes(self):
+        self.assertIsNone(logic.quit_failure(False, None))
+
+    def test_a_timeout_fails(self):
+        self.assertEqual(
+            logic.quit_failure(True, None),
+            "the tank did not answer before the quit timeout",
+        )
+        # The timeout wins even if the late save then errored.
+        self.assertEqual(
+            logic.quit_failure(True, "boom"),
+            "the tank did not answer before the quit timeout",
+        )
+
+    def test_a_failed_save_fails(self):
+        self.assertEqual(
+            logic.quit_failure(False, "window.finsical.save missing"),
+            "the tank's save before quitting failed:"
+            " window.finsical.save missing",
+        )
+
+
+class JscValue:
+    """A script answer as WebKitGTK's evaluate hands it over: wrapped
+    (a JSC.Value) instead of a plain Python value, asking is_boolean()
+    and to_boolean()."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def is_boolean(self):
+        return isinstance(self.value, bool)
+
+    def to_boolean(self):
+        return bool(self.value)
+
+
+class TestSaveReplyError(unittest.TestCase):
+    """The page's save() reply decides whether the quit saved: with #482
+    save() answers false when the tank could not be written (a full
+    store), and that false must not look like a clean quit."""
+
+    def test_a_false_answer_is_a_failed_save(self):
+        error = logic.save_reply_error(False, None)
+        self.assertIsNotNone(error)
+        self.assertIn("false", error)
+
+    def test_a_wrapped_false_answer_is_a_failed_save(self):
+        # WebKit wraps the reply (#514), so the shell cannot compare it
+        # with Python's False: ask is_boolean()/to_boolean() instead.
+        error = logic.save_reply_error(JscValue(False), None)
+        self.assertIsNotNone(error)
+        self.assertIn("false", error)
+
+    def test_true_and_no_answer_pass(self):
+        self.assertIsNone(logic.save_reply_error(True, None))
+        # origin/main's saveTank returns undefined: still a clean save.
+        self.assertIsNone(logic.save_reply_error(None, None))
+        self.assertIsNone(logic.save_reply_error(JscValue(True), None))
+        self.assertIsNone(logic.save_reply_error(JscValue(None), None))
+
+    def test_zero_is_not_the_answer_false(self):
+        self.assertIsNone(logic.save_reply_error(0, None))
+        self.assertIsNone(logic.save_reply_error(JscValue(0), None))
+
+    def test_a_script_error_wins_over_the_answer(self):
+        self.assertEqual(logic.save_reply_error(False, "boom"), "boom")
+        self.assertEqual(logic.save_reply_error(None, "boom"), "boom")
+        self.assertEqual(
+            logic.save_reply_error(JscValue(False), "boom"), "boom")
+
+    def test_a_false_answer_fails_the_quit_step(self):
+        reason = logic.quit_failure(
+            False, logic.save_reply_error(False, None))
+        self.assertIsNotNone(reason)
+        self.assertIn("the tank's save before quitting failed:", reason)
 
 
 if __name__ == "__main__":

@@ -67,6 +67,53 @@ class TestBmpGuards(unittest.TestCase):
         with self.assertRaises(ValueError):
             read_bmp(build_bmp8(0, 0, b"", PAL))
 
+    def test_rle_encoded_run_longer_than_row_clips(self):
+        # One `FF 02` command (255 x palette 2) in a 4-px row, then
+        # EOL/EOB: the row keeps its first 4 pixels.
+        px = b"\xff\x02\x00\x00\x00\x01"
+        w, h, rgba, _ = read_bmp(self._rle_bmp(4, 1, px))
+        self.assertEqual((w, h), (4, 1))
+        for x in range(4):
+            i = x * 4
+            self.assertEqual(tuple(rgba[i:i + 3]), tuple(PAL[2]))
+
+    def test_rle_run_command_flood_stays_clipped(self):
+        # 500k `FF 02` run commands with no end-of-line in a 8192-px row.
+        # Rows keep only the first w bytes, so capping appends at w is
+        # output-identical — but the old loop grew the row by 255 bytes
+        # per 2 stream bytes (~127 MB here) before anything clipped it.
+        # The output alone can't see that, so measure the memory too:
+        # without the cap this test peaks over 100 MB and fails.
+        import tracemalloc
+        w = 8192
+        px = b"\xff\x02" * 500_000
+        tracemalloc.start()
+        try:
+            w2, h2, rgba, _ = read_bmp(self._rle_bmp(w, 1, px))
+            _cur, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual((w2, h2), (w, 1))
+        # A few MB covers the palette, the 32 KB output and one row;
+        # the uncapped row buffer alone is ~127 MB.
+        self.assertLess(peak, 8 * 1024 * 1024)
+        want = tuple(PAL[2])
+        for x in range(w):
+            i = x * 4
+            self.assertEqual(tuple(rgba[i:i + 3]), want)
+
+    @staticmethod
+    def _rle_bmp(w, h, px):
+        px_off = 14 + 40 + 256 * 4
+        size = px_off + len(px)
+        hdr = (b"BM" + struct.pack("<IHHI", size, 0, 0, px_off)
+               + struct.pack("<IiiHHIIiiII", 40, w, h, 1, 8, 1, len(px),
+                             2835, 2835, 256, 0))
+        palbytes = b"".join(struct.pack("<4B", b, g, r, 0)
+                            for r, g, b in PAL)
+        palbytes += b"\0" * (256 - len(PAL)) * 4
+        return hdr + palbytes + px
+
     def test_absurd_palette_count_still_decodes(self):
         # The colour table count is a free u32: 100000 entries run off the
         # end of a 1 KB file, which used to raise mid-unpack instead of

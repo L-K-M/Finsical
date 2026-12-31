@@ -78,6 +78,21 @@ export const DEFAULT_CARE: SpeciesCare = {
   susceptible: [...DEFAULT_SUSCEPTIBLE],
 };
 
+/** The tightest nitrate and ammonia limits among these fish, for the
+ * care hints. Without fish they stay infinite: no limit is known. */
+export function tightestLimits(cares: Iterable<SpeciesCare>):
+    { nitrateIdealMax: number; nitrateLiveMax: number;
+      ammoniaIdealMax: number } {
+  const limits = { nitrateIdealMax: Infinity, nitrateLiveMax: Infinity,
+                   ammoniaIdealMax: Infinity };
+  for (const { tolerance: { nitrate, ammonia } } of cares) {
+    limits.nitrateIdealMax = Math.min(limits.nitrateIdealMax, nitrate.idealMax);
+    limits.nitrateLiveMax = Math.min(limits.nitrateLiveMax, nitrate.liveMax);
+    limits.ammoniaIdealMax = Math.min(limits.ammoniaIdealMax, ammonia.idealMax);
+  }
+  return limits;
+}
+
 const FSTI_SIZE = 0xc8;
 const TOL_BASE = 0x0e;
 const TOL_SIZE = 18;

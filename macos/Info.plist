@@ -18,5 +18,28 @@
 	<string>16</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>12.0</string>
+	<!-- The .fins tank file Export Tank writes and Import Tank reads.
+	     Declared, not opened: the file comes in through the menu, not
+	     by double-clicking it in the Finder. -->
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>ch.lkmc.Finsical.tank</string>
+			<key>UTTypeDescription</key>
+			<string>Finsical Tank</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.json</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>fins</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
 </dict>
 </plist>

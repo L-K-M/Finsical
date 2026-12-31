@@ -11,7 +11,7 @@
  * only a display name/species tag — basenames collide across folders).
  */
 import { ownBytes } from "../core/data/bytes.js";
-import { zipEntries, zipRead } from "../core/data/zip.js";
+import { MAX_ENTRY, zipEntries, zipRead } from "../core/data/zip.js";
 import { is3Members, isIs3, readIs3Member } from "../core/data/is3.js";
 import { fshToSheets, isLegacyPack, isPack, packImages }
   from "../core/data/fsh.js";
@@ -22,7 +22,8 @@ import { macPictures } from "../core/data/macpics.js";
 import { AUDIO_FILE_EXT, fileSoundRecords, isAudioFileName }
   from "../core/data/snd.js";
 import { bankSounds } from "../core/data/sndbank.js";
-import { isLocalPack, metaGet, metaPut, packDelete, packGet, packPut }
+import { isLocalPack, packDelete, packGet, packPut, pageGet,
+         pagePut }
   from "./store.js";
 import { lruGet, lruSet } from "./lru.js";
 import { pickDrawableSheet } from "../core/data/swimsheet.js";
@@ -36,6 +37,7 @@ import { tankLayout } from "../core/data/azn.js";
 import type { TankLayout } from "../core/data/azn.js";
 import { bindDialogKeys, mountList, mountPopup, mountWindow, pushButton,
          setButtonTitle } from "osmium-ui";
+import { focusReturn, trapTab } from "./focustrap.js";
 
 const BASE = "https://archive.org/download";
 export const DEFAULT_ITEM = "aquazonewithguppiesandaddons";
@@ -328,20 +330,69 @@ async function fetchTimed<T>(url: string,
     return await read(r, kick);
   } finally { clearTimeout(t); }
 }
+/** Most bytes one archive body may hold. The cache keeps at most
+ * ZIP_CACHE_BYTES resolved zips, but that cap counts only what landed —
+ * an in-flight body is streamed whole into memory with no limit, so a
+ * hostile or misbehaving server could pin gigabytes. Largest known
+ * importable body today (per ANALYSIS-HISTORY.md / FOLLOW-UPS.md): the
+ * US fish collection zips at 115.7 MB of entries, with all collections
+ * together at about 161 MB (JPN fish 39.5 MB, bonus zip 5.6 MB) —
+ * 512 MB leaves >3x headroom over the largest whole-body import. The
+ * single largest item on archive.org, the Deluxe II hybrid ISO at
+ * 541,442,048 bytes, is read entry-by-entry via Range, never as one
+ * body, so it is not a body case. */
+const MAX_BODY_BYTES = 512 << 20;
+/** Listing pages are HTML: a few MB at most. */
+const MAX_PAGE_BYTES = 4 << 20;
+/** Total decompressed bytes one add-on URL may pull out of its archives.
+ * Each zip entry is capped at MAX_ENTRY, but many entries each near
+ * that cap would still add up without bound — a crafted zip could ask
+ * for 128 MB per pack entry. Largest known real case (per
+ * ANALYSIS-HISTORY.md): all of today's collections together decompress
+ * to about 161 MB (US fish zips 115.7 MB, JPN fish 39.5 MB, bonus zip
+ * 5.6 MB); the largest single collection is the US fish zip set at
+ * 115.7 MB. 512 MB leaves >3x headroom over the largest known entry
+ * total, so nothing importable today is refused. */
+const ZIP_ENTRY_BUDGET = 512 << 20;
 /** Body bytes via a reader so each arrived chunk can kick the stall
- * clock — `r.arrayBuffer()` would give no progress signal. */
-async function readBody(url: string, r: Response, kick: () => void):
+ * clock — `r.arrayBuffer()` would give no progress signal. `maxBytes`
+ * caps the total: past it the reader is cancelled and the body is
+ * rejected (and, since it never resolved, never cached). Exported for
+ * its tests. */
+export async function readBody(url: string, r: Response, kick: () => void,
+                               maxBytes = MAX_BODY_BYTES):
     Promise<Uint8Array> {
   const lost = (e: unknown): never => { throw inTransit(url, e); };
+  const tooLarge = (): Error =>
+    new Error(`${url}: too large (over ${maxBytes} bytes)`);
   const rd = r.body?.getReader();
-  if (!rd) return new Uint8Array(await r.arrayBuffer().catch(lost));
+  if (!rd) {
+    // No stream to count through. The Content-Length header pre-checks
+    // when there is one; with neither a stream nor a usable
+    // Content-Length there is no better way with the fetch API —
+    // arrayBuffer() materializes the whole body in memory before any
+    // limit can be looked at, so the check below runs after the
+    // allocation. Rare in practice: fetch() bodies are streams unless
+    // the shell hands over a body-less Response.
+    const declared = Number(r.headers?.get("content-length") ?? 0);
+    if (declared > maxBytes) throw tooLarge();
+    const buf = new Uint8Array(await r.arrayBuffer().catch(lost));
+    if (buf.length > maxBytes) throw tooLarge();
+    return buf;
+  }
   const chunks: Uint8Array[] = [];
   let len = 0;
   for (;;) {
     const { done, value } = await rd.read().catch(lost);
     if (done) break;
-    chunks.push(value);
     len += value.length;
+    if (len > maxBytes) {
+      // A cancel rejection (already-errored stream) must not mask the
+      // cap error.
+      await rd.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    chunks.push(value);
     kick();
   }
   const out = new Uint8Array(len);
@@ -364,7 +415,7 @@ function fetchZip(url: string): Promise<Uint8Array> {
       if (hit) { if (ours()) zipWeigh(url, hit.byteLength); return hit; }
       const d = await fetchTimed(url, async (r, kick) => {
         if (!r.ok) throw new Error(`${url}: ${r.status}`);
-        return readBody(url, r, kick);
+        return readBody(url, r, kick, MAX_BODY_BYTES);
       });
       // archive.org answers a path its archive view can't find with an
       // empty 200. Persisted, that would stand in for the file forever.
@@ -414,7 +465,7 @@ async function listPage(item: string, outer: string): Promise<string> {
     if (shared) return shared.html;
   }
   const p = (async (): Promise<CachedPage> => {
-    const hit = immutableHost(page) ? await metaGet<CachedPage>(page)
+    const hit = immutableHost(page) ? await pageGet(page)
                                     : null;
     if (hit && typeof hit.html === "string" &&
         Number.isFinite(hit.t) && Date.now() - hit.t < PAGE_TTL_MS)
@@ -426,10 +477,10 @@ async function listPage(item: string, outer: string): Promise<string> {
         if (!r.ok) throw new Error(`${outer}: listing ${r.status}`);
         return { t: Date.now(),
                  html: new TextDecoder().decode(
-                   await readBody(page, r, kick)) };
+                   await readBody(page, r, kick, MAX_PAGE_BYTES)) };
       });
       if (immutableHost(page))
-        void metaPut(page, fresh).catch(() => {});
+        void pagePut(page, fresh).catch(() => {});
       return fresh;
     } catch (e) {
       // Stale serve keeps offline browsing working. The memoized
@@ -488,16 +539,18 @@ async function listCollection(col: Collection): Promise<Importable[]> {
         if (exts.test(m.path)) push(m.path, `${zipUrl}#${fragEncode(m.path)}`);
       return out;
     }
+    let budget = ZIP_ENTRY_BUDGET;
     for (const e of zipEntries(z)) {
       if (e.name.endsWith("/")) continue; // directory entry
       if (exts.test(e.name) && (col.deep || !e.name.includes("/"))) {
         push(e.name, `${zipUrl}#${fragEncode(e.name)}`);
         continue;
       }
-      if (!col.inside?.test(e.name)) continue;
+      if (!col.inside?.test(e.name) || budget <= 0) continue;
       let iz: Uint8Array;
-      try { iz = await zipRead(z, e); }
+      try { iz = await zipRead(z, e, Math.min(MAX_ENTRY, budget)); }
       catch { continue; } // unreadable nested archive — skip it
+      budget -= iz.length;
       let leaves: ReturnType<typeof zipEntries>;
       try { leaves = zipEntries(iz); }
       catch { continue; } // matched the .zip filter but isn't one
@@ -615,8 +668,11 @@ export const fragDecode = (frag: string): string =>
  * addresses one entry inside a nested collection zip, and a fragment
  * that is itself a zip entry descends another level ("{zip}#{a.zip}
  * #{dir/file.mp3}") — archive.org can't serve entries that deep. An
- * InstallShield cabinet takes the zip's place, one level only. */
-async function fetchInnerBlobs(url: string): Promise<RawBlob[]> {
+ * InstallShield cabinet takes the zip's place, one level only.
+ * Exported for its tests. */
+export async function fetchInnerBlobs(url: string,
+                               budget = ZIP_ENTRY_BUDGET):
+    Promise<RawBlob[]> {
   const [zipUrl, ...frags] = url.split("#");
   if (!frags.length && !/\.zip$/i.test(zipUrl!)) {
     // Loose file inside a collection zip — the URL serves the pack or
@@ -628,6 +684,18 @@ async function fetchInnerBlobs(url: string): Promise<RawBlob[]> {
     return [{ name: decoded, data: await fetchZip(zipUrl!) }];
   }
   let z = await fetchZip(zipUrl!);
+  // One archive-wide budget for everything this URL pulls out of its
+  // zips: per-entry caps alone don't stop many entries each near
+  // MAX_ENTRY adding up. `budget` is a parameter so tests can shrink it.
+  const readEntry = async (e: ReturnType<typeof zipEntries>[number]):
+      Promise<Uint8Array> => {
+    if (budget <= 0)
+      throw new Error(`${url}: too large ` +
+        `(archive entries over ${ZIP_ENTRY_BUDGET} bytes)`);
+    const d = await zipRead(z, e, Math.min(MAX_ENTRY, budget));
+    budget -= d.length;
+    return d;
+  };
   for (let i = 0; i < frags.length; i++) {
     // Fragments are fragEncode'd at listing time; raw match first
     // keeps URLs stored before encoding (and a literal %23 name)
@@ -645,15 +713,29 @@ async function fetchInnerBlobs(url: string): Promise<RawBlob[]> {
     const e = zipEntries(z)
       .find((x) => x.name === frag || x.name === decoded);
     if (!e) throw new Error(`${url}: entry missing`);
-    const d = await zipRead(z, e);
+    const d = await readEntry(e);
     if (i === frags.length - 1) return [{ name: e.name, data: d }];
     z = d; // this fragment addressed another zip — descend into it
   }
   // No fragments: every pack entry in the zip (multi-fish inner zips).
   const packs: RawBlob[] = [];
-  for (const e of zipEntries(z)) {
+  const entries = zipEntries(z);
+  let packEntries = 0;
+  for (const e of entries) {
     if (!PACK_EXT.test(e.name)) continue;
-    const d = await zipRead(z, e);
+    packEntries++;
+    if (budget <= 0) {
+      // Refuse the archive rather than install a silent subset: the
+      // owner would see a collection with fewer fish than it has and
+      // no reason. Say how many packs were left out, for the log and
+      // the panel message.
+      const left = entries.filter((x) => PACK_EXT.test(x.name)).length -
+        packEntries + 1;
+      throw new Error(`${url}: too large ` +
+        `(archive entries over ${ZIP_ENTRY_BUDGET} bytes; ` +
+        `${left} more pack${left === 1 ? "" : "s"} left out)`);
+    }
+    const d = await readEntry(e);
     // Legacy-format files travel too — importAddon says what they are
     // instead of letting the zip look empty.
     if (isPack(d) || isLegacyPack(d))
@@ -1096,6 +1178,10 @@ export interface PanelOptions {
   /** Remote mode only: false while no tank state has landed lately —
    * an install posted then would just wait out the ack timeout. */
   connected?: () => boolean;
+  /** Picked with the panel's "Choose files…" button (touch screens and
+   * the Android app have no drag and drop): the host runs the files
+   * through the same path a drop takes — same limits, same messages. */
+  pickFiles?: (files: File[]) => void;
 }
 
 /** Section names as the Show: pop-up lists them. */
@@ -1152,6 +1238,14 @@ const MINI_W = 38, MINI_H = 28;
 const OVERLAY_W = 560, OVERLAY_H = 400;
 /** Height of the native tank window's drag strip, kept clear. */
 const TOP_CLEAR = 24;
+/** The menu bar's box height on touch screens grows past the strip
+ * (app.css, pointer: coarse); windows must clear the hit areas, not
+ * just the painted strip. A no-op while the bar is the plain 20px
+ * strip or absent (host mode, native shell, zen). */
+function topClear(): number {
+  const barH = document.getElementById("menubar")?.offsetHeight ?? 0;
+  return Math.max(TOP_CLEAR, barH + 4);
+}
 /** Below this viewport width the overlay stacks the details under the
  * list and drops the preview. */
 const NARROW_W = 480;
@@ -1210,6 +1304,16 @@ export function loadProblem(e: unknown): string {
     return "archive.org sent an empty file. Try again later.";
   if (msg.endsWith(": entry missing"))
     return "The download is missing the add-on's file.";
+  // An archive past its byte budget is refused whole; when the error
+  // says how many packs were left out, the panel says so too.
+  const leftOut = /; (\d+) more packs? left out/.exec(msg);
+  if (leftOut)
+    return `The download is too big for Finsical — ${leftOut[1]} ` +
+      `${leftOut[1] === "1" ? "pack" : "packs"} in it left out.`;
+  // A body or archive past its byte cap: deterministic, not a hiccup
+  // (transientFailure leaves it alone, so no Try Again).
+  if (/: too large/.test(msg))
+    return "The download is too big for Finsical.";
   // Before the abort test: the URL in a cut-off's message may itself
   // contain "abort".
   if (msg.endsWith(`: ${CONNECTION_LOST}`))
@@ -1237,7 +1341,25 @@ export function transientFailure(e: unknown): boolean {
 export function installProblem(e: unknown): string {
   const msg = e instanceof Error ? e.message : String(e);
   return transientFailure(msg) || msg === "no pack inside" ||
-    UNREADABLE.has(msg) ? loadProblem(msg) : msg;
+    /: too large/.test(msg) || UNREADABLE.has(msg) ? loadProblem(msg) : msg;
+}
+
+/** Why an in-flight install must not continue, or null when it may.
+ * `start` holds the tank epoch and the add-on's install generation
+ * captured when the install began; `now` holds the current values,
+ * read after each await. A changed epoch means the tank was emptied;
+ * a changed generation means the add-on was removed. The epoch is
+ * checked first: an Empty Tank bumps every add-on's generation through
+ * removeAddon as well, and the tank-wide message is the more useful
+ * one. */
+export function installCancelReason(
+    start: { epoch: number; gen: number },
+    now: { epoch: number; gen: number }): string | null {
+  if (start.epoch !== now.epoch)
+    return "cancelled — the tank was emptied mid-install";
+  if (start.gen !== now.gen)
+    return "cancelled — the add-on was removed mid-install";
+  return null;
 }
 
 export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
@@ -1264,6 +1386,7 @@ export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
   // window it fills the window's content.
   const ov = opts?.host ? null : el("div", "ov");
   let card: HTMLElement;
+  let overlayWin: HTMLElement | null = null;
   if (ov) {
     ov.style.display = "none";
     const win = el("div", "iwin");
@@ -1271,6 +1394,7 @@ export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
     win.setAttribute("aria-label", "Import add-ons");
     ov.appendChild(win);
     document.body.appendChild(ov);
+    overlayWin = win;
     card = mountWindow(win, {
       title: "Import Add-ons",
       onClose: () => close(),
@@ -1280,6 +1404,13 @@ export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
     card = opts!.host!;
   }
   card.classList.add("imp");
+
+  // Keyboard focus stays inside the overlay while it is up and returns
+  // to whatever opened it when it closes (web/focustrap.ts). In the
+  // Import Add-ons window (host mode) the window's own keys apply.
+  const returnFocus = focusReturn();
+  if (ov && overlayWin)
+    trapTab(overlayWin, () => ov.style.display !== "none");
 
   const head = el("div", "ihead");
   const showLabel = el("label", "osm-popup-title ishow", "Show:");
@@ -1318,13 +1449,29 @@ export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
   const foot = el("div", "ifoot");
   const credit = el("div", "icredit",
                     "Add-ons come from the Internet Archive.");
+  // The file picker for devices that can't drag: picked files go to
+  // the host's pickFiles handler, the same path a drop takes.
+  const pick = el("button", "osm-button ipick", "Choose files…");
+  pick.type = "button";
+  pick.hidden = !opts?.pickFiles;
+  const fileInput = el("input", "");
+  fileInput.type = "file";
+  fileInput.multiple = true;
+  fileInput.hidden = true;
+  fileInput.tabIndex = -1;
+  fileInput.setAttribute("aria-hidden", "true");
+  fileInput.addEventListener("change", () => {
+    const files = Array.from(fileInput.files ?? []);
+    fileInput.value = ""; // picking the same file twice must re-fire
+    if (files.length) opts?.pickFiles?.(files);
+  });
   const donate = el("button", "osm-button idonate", "Donate…");
   donate.type = "button";
   const add = el("button", "osm-button osm-default iadd", "Add to Tank");
   add.type = "button";
   add.disabled = true;
-  foot.append(el("div", "osm-separator"), credit, donate, add);
-  card.append(head, listHost, detail, foot);
+  foot.append(el("div", "osm-separator"), credit, pick, donate, add);
+  card.append(head, listHost, detail, foot, fileInput);
 
   // ---- layout ---------------------------------------------------------
   // See browserGeometry; a narrow overlay stacks the details under the
@@ -1332,6 +1479,10 @@ export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
   function layout(): void {
     const narrow = !!ov && window.innerWidth < NARROW_W;
     card.classList.toggle("inarrow", narrow);
+    // The footer's buttons don't shrink; below ~360 px the three of
+    // them (Choose files…, Donate…, Add to Tank) run past the right
+    // edge, and Donate… — also in the Tank menu — gives way.
+    foot.classList.toggle("ifoot-tight", card.clientWidth < 360);
     if (narrow) {
       listHost.style.width = detail.style.left = pvBox.style.height = "";
       return;
@@ -1358,6 +1509,7 @@ export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
   }
   pushButton(add, () => addAction?.());
   bindDialogKeys(add, null, { ok: () => addAction?.() });
+  pushButton(pick, () => fileInput.click());
   pushButton(donate, () => {
     window.open(DONATE_URL, "_blank", "noopener");
   });
@@ -1689,7 +1841,7 @@ export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
       const x = Math.round(Math.min(window.innerWidth - 40,
                                     Math.max(40 - r.width, ev.clientX - dx)));
       const y = Math.round(Math.min(window.innerHeight - 20,
-                                    Math.max(TOP_CLEAR, ev.clientY - dy)));
+                                    Math.max(topClear(), ev.clientY - dy)));
       win.style.left = `${x}px`;
       win.style.top = `${y}px`;
     };
@@ -1707,13 +1859,14 @@ export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
   // strip along the top edge.
   function placeOverlay(): void {
     const win = ov!.firstElementChild as HTMLElement;
+    const clear = topClear();
     const w = Math.min(OVERLAY_W, window.innerWidth - 16);
-    const hh = Math.min(OVERLAY_H, window.innerHeight - TOP_CLEAR - 8);
+    const hh = Math.min(OVERLAY_H, window.innerHeight - clear - 8);
     win.style.width = `${w}px`;
     win.style.height = `${hh}px`;
     win.style.left = `${Math.floor((window.innerWidth - w) / 2)}px`;
     win.style.top =
-      `${Math.max(TOP_CLEAR, Math.floor((window.innerHeight - hh) / 2))}px`;
+      `${Math.max(clear, Math.floor((window.innerHeight - hh) / 2))}px`;
   }
 
   function paintThumb(row: Element, th: HTMLCanvasElement): void {
@@ -2051,6 +2204,7 @@ export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
     // which must work after a reopen. The Blob URL goes when the pane
     // is rebuilt.
     stopSound();
+    returnFocus.restore();
   }
   if (ov) {
     ov.addEventListener("pointerdown", (e) => {
@@ -2072,8 +2226,12 @@ export function mountImportPanel(h: ImportHandlers, opts?: PanelOptions):
   return {
     open() {
       if (ov) {
+        const opening = ov.style.display === "none";
         ov.style.display = "block";
         placeOverlay();
+        // Remember the opener before the overlay takes focus, so
+        // close() can hand focus back to it.
+        if (opening) returnFocus.capture();
       }
       listHost.focus({ preventScroll: true });
       if (!loaded) { loaded = true; loadListing(); }

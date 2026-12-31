@@ -1,0 +1,90 @@
+{
+ "v": 2,
+ "tickCount": 1300025,
+ "waterQuality": 1,
+ "fish": [
+  {
+   "id": 1,
+   "species": "neon",
+   "x": 51,
+   "y": 69.5,
+   "facing": 1,
+   "heading": 0,
+   "speed": 0,
+   "cruise": 1,
+   "vy": 0,
+   "bandY": 57,
+   "z": 0.5,
+   "hunger": 0.4,
+   "scale": 1,
+   "name": "Fish1",
+   "life": {
+    "health": 0,
+    "age": 915485,
+    "vitality": 71,
+    "vitalityBase": 55,
+    "resilience": 50,
+    "stomach": 4,
+    "ate": 0,
+    "sick": {
+     "disease": 2,
+     "amount": 10,
+     "progress": 0.7777777777777783
+    },
+    "dead": {
+     "cause": 12,
+     "at": 15840
+    },
+    "clock": {
+     "hunger": 0,
+     "age": 0,
+     "health": 360,
+     "sick": 2160,
+     "old": 0
+    }
+   }
+  }
+ ],
+ "addons": [],
+ "scenery": {},
+ "aquarium": {
+  "water": {
+   "litres": 100,
+   "temp": 26.5,
+   "pH": 6.9988,
+   "gH": 4,
+   "o2": 786,
+   "co2": 1506.3613439999963,
+   "nitrate": 0,
+   "ammonia": 1.968000000000012,
+   "chlorine": 0,
+   "calcium": 4200,
+   "magnesium": 1000,
+   "protein": 0,
+   "carbohydrate": 0,
+   "fat": 0,
+   "vitamin": 0
+  },
+  "target": 26.5,
+  "dirt": 0,
+  "food": 0,
+  "waste": 0,
+  "doses": [],
+  "speed": 1,
+  "minutes": 86400,
+  "clocks": {
+   "filter": 0,
+   "food": 0,
+   "waste": 0
+  }
+ },
+ "savedAt": 1798563071655,
+ "care": {},
+ "journal": [
+  {
+   "date": "2026-12-29 17:51:10",
+   "event": "Fish neon died",
+   "fishId": 1
+  }
+ ]
+}
