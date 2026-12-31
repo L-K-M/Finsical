@@ -44,7 +44,8 @@ what they do, and the numbers are reimplemented game rules.
   plants and breathing are advanced directly with each visit.
 - On launch the time since the last save is replayed in six-hour steps
   (`Simulate_All` with the catch-up flag): minimum intervals are waived,
-  fish don't chase food and medicines don't act on fish.
+  fish don't chase food and medicines act on fish in the same steps in
+  which they dissolve (see "Where Finsical differs" below).
 
 ## Water
 
@@ -183,15 +184,15 @@ species' `SuS#` list determines which of these diseases it can catch.
   fish never died of it. Finsical accumulates old-age damage as
   `trunc(accumulated minutes ÷ 600 × 100)` before the common vitality
   adjustment, rather than truncating each 11-minute step separately.
-- **A dose banks at most an hour.** A dose too weak for the tank waits,
-  as in the original, but a top-up no longer releases the whole backlog
-  at once as an overdose.
+- **Doses accumulate for up to an hour** or, in a large tank, long enough
+  for one release to reach an effective concentration. This limits how
+  much time a weak dose can bank before a top-up.
 - **Waste breaks down linearly.** The original measured its waste from
   when it first appeared, so release sped up with age; Finsical uses the
   intended rate of a unit per six minutes.
-- **Medicine during catch-up** dissolves into the water without acting
-  on fish; the original kept it undissolved and then released the whole
-  dose at once as an overdose.
+- **Medicine during catch-up** acts on fish as it dissolves. The right
+  medicine can reduce sickness while the tank is closed. Side effects,
+  overdose damage and changes to the water still apply.
 - **The heater keeps regulating after a water change**; the original
   dropped its thermostat object until the tank was reloaded.
 - **New tanks start with aged water** (no chlorine), so a first tank
