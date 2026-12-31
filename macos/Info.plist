@@ -13,25 +13,22 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.10.0</string>
+	<string>0.11.0</string>
 	<key>CFBundleVersion</key>
-	<string>16</string>
+	<string>17</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>12.0</string>
-	<!-- The .fins tank file Export Tank writes and Import Tank reads.
-	     Declared, not opened: the file comes in through the menu, not
-	     by double-clicking it in the Finder. -->
 	<key>UTExportedTypeDeclarations</key>
 	<array>
 		<dict>
-			<key>UTTypeIdentifier</key>
-			<string>ch.lkmc.Finsical.tank</string>
-			<key>UTTypeDescription</key>
-			<string>Finsical Tank</string>
 			<key>UTTypeConformsTo</key>
 			<array>
 				<string>public.json</string>
 			</array>
+			<key>UTTypeDescription</key>
+			<string>Finsical Tank</string>
+			<key>UTTypeIdentifier</key>
+			<string>ch.lkmc.Finsical.tank</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>
