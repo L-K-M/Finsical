@@ -56,6 +56,10 @@ const bundle = buildSync({
   bundle: true, format: "iife", write: false,
 }).outputFiles[0].text;
 
+const prefsBundle = buildSync({
+  entryPoints: [join(WEB, "prefs.ts")], bundle: true, write: false,
+}).outputFiles[0].text;
+
 // Runs before bundle.js in every tank window. The first window seeds a
 // quiet starting state; every window records which preferences its own
 // realm writes so a spectator's edits are observable.
@@ -112,6 +116,10 @@ const server = createServer(async (request, response) => {
   if (pathname === "/bundle.js") {
     response.setHeader("Content-Type", "text/javascript");
     response.end(bundle); return;
+  }
+  if (pathname === "/prefs.js") {
+    response.setHeader("Content-Type", "text/javascript");
+    response.end(prefsBundle); return;
   }
   if (pathname === "/fixture.js") {
     response.setHeader("Content-Type", "text/javascript");
@@ -186,7 +194,7 @@ try {
   };
   // about:blank first so emulation applies before the bundle's
   // module-level matchMedia reads, then navigate.
-  const openPage = async (reduceMotion) => {
+  const openPage = async (reduceMotion, path = "") => {
     const { targetId } = await call("Target.createTarget", {
       url: "about:blank",
     });
@@ -201,7 +209,7 @@ try {
       await call("Emulation.setEmulatedMedia", {
         features: [{ name: "prefers-reduced-motion", value: "reduce" }],
       }, sessionId);
-    await call("Page.navigate", { url }, sessionId);
+    await call("Page.navigate", { url: url + path }, sessionId);
     return { targetId, sessionId };
   };
 
@@ -211,6 +219,37 @@ try {
     sessionId);
   assert.equal(await evalJs("__probe.tankOwner", sessionId), true);
   await evalJs("__probe.setPaused(true)", sessionId);
+
+  await test("Preferences keeps slider captions on their tracks above the footer", async () => {
+    const page = await openPage(true, "/prefs.html");
+    try {
+      await waitFor("!!document.querySelector('#tab-picture')", page.sessionId);
+      for (const width of [340, 390, 565]) {
+        await call("Emulation.setDeviceMetricsOverride", {
+          width, height: 320, deviceScaleFactor: 1, mobile: false,
+        }, page.sessionId);
+        const result = await evalJs(`(() => {
+          document.querySelector('#tab-picture').click();
+          const pane = document.querySelector('#pane-picture');
+          const tracks = [...pane.querySelectorAll('.osm-slider')];
+          const last = tracks.at(-1);
+          last.scrollIntoView({ block: 'nearest' });
+          const box = last.getBoundingClientRect();
+          const footer = document.querySelector('#pffoot').getBoundingClientRect();
+          return {
+            aligned: tracks.every(t => t.offsetWidth === t.nextElementSibling.offsetWidth),
+            fits: pane.scrollWidth === pane.clientWidth,
+            reachable: box.top >= pane.getBoundingClientRect().top &&
+              box.bottom <= footer.top && footer.bottom <= innerHeight,
+          };
+        })()`, page.sessionId);
+        assert.deepEqual(result, { aligned: true, fits: true, reachable: true },
+                         'Preferences at ' + width + 'px');
+      }
+    } finally {
+      await call("Target.closeTarget", { targetId: page.targetId });
+    }
+  });
 
   await test("frontmost alerts own Return and Escape", async () => {
     const result = await evalJs(`(async () => {
@@ -695,7 +734,7 @@ try {
 
   assert.deepEqual(errors, [], "page errors");
   assert.deepEqual(failures, [], failures.join("\n"));
-  assert.equal(passed.length, 13, "Missing checks");
+  assert.equal(passed.length, 14, "Missing checks");
   console.log(`${passed.length} live integration scenarios passed`);
 } finally {
   await chrome?.close();

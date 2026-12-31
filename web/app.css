@@ -922,8 +922,9 @@ body.zen.zen-idle canvas#tank, body.zen.zen-idle canvas#crt {
    Designed at 565x518. Below 565 px wide the three-slider rows
    (3 x 125 px + 2 x 20 px gaps = 415 px) no longer fit beside the
    80 px strip, 28 px pane padding, 22 px group padding — and a visible
-   scrollbar takes 16 px more — so rows wrap and sliders share the
-   width. Panes and the pane strip scroll when content outgrows them
+   scrollbar takes 16 px more. Wrap sliders as units. Osmium's 125px
+   tracks have fixed tick positions, so captions must keep that width.
+   Panes and the pane strip scroll when content outgrows them
    (short windows, large text); the machine list narrows so the preview
    well keeps a usable width; checkbox labels wrap instead of clipping.
    The designed 565x518 window is untouched. */
@@ -931,14 +932,13 @@ body.zen.zen-idle canvas#tank, body.zen.zen-idle canvas#crt {
 .pfpane > * { flex-shrink: 0; }
 .skrow { flex-wrap: wrap; }
 @media (max-width: 440px) {
-  #pfdesc { -webkit-line-clamp: 2; }
+  #pfdesc { align-self: start; -webkit-line-clamp: 2; }
   #obar { gap: 4px; padding-left: 6px; }
   .idonate { display: none; }
 }
 #pfstrip { overflow-y: auto; }
 @media (max-width: 564px) {
-  .pfrow { flex-wrap: wrap; gap: 6px 12px; }
-  .pfslider { flex: 1 1 125px; max-width: 200px; }
+  .pfrow { flex-wrap: wrap; gap: 6px 8px; }
   .pfgroup { padding: 8px 6px 4px; }
   .pflrow { flex-wrap: wrap; row-gap: 6px; }
   .pflctl { display: flex; flex-wrap: wrap; row-gap: 2px; }
