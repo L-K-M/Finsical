@@ -823,11 +823,14 @@ export interface MurkParams {
   particles: number;
 }
 
-/** Murk for a water quality (1 = clean, 0 = foul): invisible down to
- * q 0.7, then easing in until the tank is thick with it by q 0.1. */
-export function murkParams(q: number): MurkParams {
-  const strength = smoothstep(0.7, 0.1, q);
-  const debris = q < 0.5 ? smoothstep(0.5, 0.1, q) : -1;
+// Show waste early without moving the thresholds for gasping or feeding.
+const CLOUDY_ORGANICS = 1.2; // mg/L
+
+/** Use the stronger of the early waste warning and existing distress cues. */
+export function murkParams(quality: number, organics = 0): MurkParams {
+  const clarity = 1 - organics / CLOUDY_ORGANICS;
+  const strength = smoothstep(0.7, 0.1, Math.min(quality, clarity));
+  const debris = quality < 0.5 ? smoothstep(0.5, 0.1, quality) : -1;
   return {
     strength,
     top: MURK_TOP * strength,
@@ -843,8 +846,8 @@ let murkFill: CanvasGradient | null = null;
  * The wash starts at the surface line (the air above stays clear) and
  * reaches full thickness at the gravel line, then covers the gravel. */
 export function drawMurk(ctx: CanvasRenderingContext2D, quality: number,
-                         tick: number): void {
-  const m = murkParams(quality);
+                         tick: number, organics: number): void {
+  const m = murkParams(quality, organics);
   if (m.strength <= 0.01) return;
   if (!murkFill) {
     // Built at unit strength; globalAlpha scales it to m.bottom.

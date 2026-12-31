@@ -165,6 +165,15 @@ describe("caustics", () => {
 });
 
 describe("murkParams", () => {
+  it("warns of accumulating organics before fish are distressed", () => {
+    expect(murkParams(0.95, 0.25).strength).toBe(0);
+    expect(murkParams(0.856, 0.72).strength).toBeCloseTo(0.5);
+    expect(murkParams(0.76, 1.2).strength).toBe(1);
+    expect(murkParams(0.76, 1.2).particles).toBe(0);
+    expect(murkParams(0.3, 1.2).particles).toBe(murkParams(0.3).particles);
+    expect(murkParams(0.1, 0.25)).toEqual(murkParams(0.1));
+  });
+
   it("is invisible in clean water", () => {
     for (const q of [1, 0.9, 0.7]) {
       const m = murkParams(q);

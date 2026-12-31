@@ -6269,7 +6269,7 @@ function render(now: Date, target: RenderTarget = "screen"): void {
   }
 
   // Fouled water murks the whole scene.
-  if (effects.murk) drawMurk(ctx, sim.waterQuality, t);
+  if (effects.murk) drawMurk(ctx, sim.waterQuality, t, sim.aquarium.organics());
   // On the glass, so the murk can't cloud it; under the night veil,
   // since a liquid crystal shows by the room's light, not its own.
   if (effects.thermometer)
