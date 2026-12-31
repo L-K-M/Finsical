@@ -56,9 +56,11 @@ const bundle = buildSync({
   bundle: true, format: "iife", write: false,
 }).outputFiles[0].text;
 
-const prefsBundle = buildSync({
-  entryPoints: [join(WEB, "prefs.ts")], bundle: true, write: false,
-}).outputFiles[0].text;
+const clients = new Map(["prefs", "stats"].map(name => [
+  "/" + name + ".js", buildSync({
+    entryPoints: [join(WEB, name + ".ts")], bundle: true, write: false,
+  }).outputFiles[0].text,
+]));
 
 // Runs before bundle.js in every tank window. The first window seeds a
 // quiet starting state; every window records which preferences its own
@@ -117,9 +119,9 @@ const server = createServer(async (request, response) => {
     response.setHeader("Content-Type", "text/javascript");
     response.end(bundle); return;
   }
-  if (pathname === "/prefs.js") {
+  if (clients.has(pathname)) {
     response.setHeader("Content-Type", "text/javascript");
-    response.end(prefsBundle); return;
+    response.end(clients.get(pathname)); return;
   }
   if (pathname === "/fixture.js") {
     response.setHeader("Content-Type", "text/javascript");
@@ -212,6 +214,38 @@ try {
     await call("Page.navigate", { url: url + path }, sessionId);
     return { targetId, sessionId };
   };
+
+  // Before opening the live tank, so its periodic state cannot
+  // replace this fixture between delivery and measurement.
+  await test("two care hints fit below a diary entry at the minimum Stats size", async () => {
+    const page = await openPage(true, "/stats.html");
+    const id = page.sessionId;
+    try {
+      await call("Emulation.setDeviceMetricsOverride", {
+        width: 340, height: 330, deviceScaleFactor: 1, mobile: false,
+      }, id);
+      await waitFor("document.readyState === 'complete' && !!document.querySelector('#scare')", id);
+      await evalJs(`new BroadcastChannel("finsical").postMessage({
+        op: "state", waterQuality: 0.9, aquarium: { temp: 18, oxygenSat: 0.4 },
+        fish: [{ species: "Discus", name: "Dizzy", hunger: 0.2, state: "drift",
+          outside: { key: "temp", value: 18, pct: 133, low: true,
+                     idealMin: 22, idealMax: 28 } }],
+        journal: [{ date: "2026-10-03 12:00:00", event: "Golden meal!" }],
+      })`, id);
+      await waitFor("document.querySelector('#scare').textContent.includes('22–28 °C')", id);
+      const visible = await evalJs(`(async () => {
+        await document.fonts.ready;
+        const care = document.querySelector('#scare');
+        const panel = care.closest('.spanel');
+        return panel.textContent.includes('Golden meal!') &&
+          care.querySelectorAll('.scareline').length === 2 &&
+          care.getBoundingClientRect().bottom <= panel.getBoundingClientRect().bottom;
+      })()`, id);
+      assert.ok(visible, "the last line of advice was clipped");
+    } finally {
+      await call("Target.closeTarget", { targetId: page.targetId });
+    }
+  });
 
   const { sessionId } = await openPage(true);
   await waitFor(
@@ -734,7 +768,7 @@ try {
 
   assert.deepEqual(errors, [], "page errors");
   assert.deepEqual(failures, [], failures.join("\n"));
-  assert.equal(passed.length, 14, "Missing checks");
+  assert.equal(passed.length, 15, "Missing checks");
   console.log(`${passed.length} live integration scenarios passed`);
 } finally {
   await chrome?.close();

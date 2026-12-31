@@ -529,7 +529,7 @@ body.crt #screen:has(#tank:focus-visible)::before {
 
 /* ---- Tank Stats window (web/stats.ts) ----------------------------------
    A tab control filling the window above Copy Summary, its panels laid
-   out like a Get Info window. The panels clip rather than scroll. */
+   out like a Get Info window. */
 #swin .osm-content { display: flex; flex-direction: column; padding: 10px 12px 0; }
 #stabs { flex: auto; min-height: 0; }
 .spanel { box-sizing: border-box; height: 100%; padding: 10px 12px 0; overflow: hidden; }
@@ -564,7 +564,14 @@ body.crt #screen:has(#tank:focus-visible)::before {
   line-height: max(17px, 1.7em);
 }
 #srows { margin-bottom: 6px; }
-#scare { margin-top: 3px; }
+#scare { margin-top: 3px; overflow-wrap: anywhere; }
+/* Leave room for the diary and two care hints in a short window.
+   Longer names and larger fonts can still push the last line down. */
+#sgeneral { overflow-y: auto; padding-bottom: 4px; }
+@media (max-height: 360px) {
+  #sgeneral { padding-top: 6px; }
+  #srows { grid-auto-rows: minmax(15px, auto); line-height: max(15px, 1.5em); }
+}
 .skrow { display: flex; align-items: center; gap: 4px; margin: 3px 0; }
 .skrow > .osm-label, .skrow > .osm-popup-title {
   flex: none; width: max(66px, 5.5em); text-align: right;
@@ -947,26 +954,22 @@ body.zen.zen-idle canvas#tank, body.zen.zen-idle canvas#crt {
   #pflamp { margin-left: 0; }
   #pfpanes .pfpane .osm-checkbox { width: auto; max-width: 100%; }
 }
-/* Platinum scrollbars for the pane and strip scroll areas, as the
-   document windows use, so they do not read as modern overlays. */
-.pfpane::-webkit-scrollbar, #pfstrip::-webkit-scrollbar { width: 16px; }
-.pfpane::-webkit-scrollbar-track, #pfstrip::-webkit-scrollbar-track {
+/* Preferences and Tank Stats use the document windows' scrollbars. */
+:is(.pfpane, #pfstrip, #sgeneral)::-webkit-scrollbar { width: 16px; }
+:is(.pfpane, #pfstrip, #sgeneral)::-webkit-scrollbar-track {
   background: var(--osm-sprite-scroll-track) 0 0 / 16px 1px repeat-y;
 }
-.pfpane::-webkit-scrollbar-thumb, #pfstrip::-webkit-scrollbar-thumb {
+:is(.pfpane, #pfstrip, #sgeneral)::-webkit-scrollbar-thumb {
   background: #ccc; border: 1px solid #000; border-radius: 0;
   box-shadow: inset 1px 1px #fff, inset -1px -1px #888;
 }
-.pfpane::-webkit-scrollbar-button:single-button,
-#pfstrip::-webkit-scrollbar-button:single-button {
+:is(.pfpane, #pfstrip, #sgeneral)::-webkit-scrollbar-button:single-button {
   width: 16px; height: 16px;
 }
-.pfpane::-webkit-scrollbar-button:vertical:decrement,
-#pfstrip::-webkit-scrollbar-button:vertical:decrement {
+:is(.pfpane, #pfstrip, #sgeneral)::-webkit-scrollbar-button:vertical:decrement {
   background: var(--osm-sprite-scroll-up) 0 0 / 16px 16px no-repeat;
 }
-.pfpane::-webkit-scrollbar-button:vertical:increment,
-#pfstrip::-webkit-scrollbar-button:vertical:increment {
+:is(.pfpane, #pfstrip, #sgeneral)::-webkit-scrollbar-button:vertical:increment {
   background: var(--osm-sprite-scroll-down) 0 0 / 16px 16px no-repeat;
 }
 

@@ -623,9 +623,9 @@ export interface OutsideAction {
 }
 export const OUTSIDE_ACTIONS: Record<string, [OutsideAction, OutsideAction]> = {
   temp: [
-    { text: "Raise the heater (Keeping tab) or change some warmer water.",
+    { text: "Raise the heater (Keeping tab) or mix in warmer water.",
       controls: ["setHeaterTarget", "changeWater"] },
-    { text: "Lower the heater (Keeping tab) or change some cooler water.",
+    { text: "Lower the heater (Keeping tab) or mix in cooler water.",
       controls: ["setHeaterTarget", "changeWater"] },
   ],
   pH: [

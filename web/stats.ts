@@ -365,15 +365,11 @@ mountTabs(tabsEl, {
 });
 
 // ---- window chrome -------------------------------------------------------
-// Zoom toggles to the standard size, which fits two care hints of
-// three lines each; the grow box keeps every tab's fields, two long
-// care hints and the Keeping controls visible (the panels clip rather
-// than scroll).
+// Long care hints can scroll within General at the standard size.
 hostWindow(win, {
   title: "Tank Stats",
   zoom: { standard: { w: 380, h: 330 } },
-  // Match the native minimum: below it the care hints and Keeping
-  // controls clip without a scroll path.
+  // Match the native minimum so the Keeping controls fit.
   grow: { min: { w: 340, h: 330 } },
 });
 
