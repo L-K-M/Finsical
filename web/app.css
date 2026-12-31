@@ -379,7 +379,8 @@ body.crt #screen:has(#tank:focus-visible)::before {
 /* max-width bounds the box, not the text: a single unbreakable name
    would paint past it, so let it break mid-word if it ever must. */
 .finbody > div:first-child { max-width: 260px; overflow-wrap: anywhere; }
-.finbody > div:not(:first-child) { white-space: nowrap; }
+.finbody > div:not(:first-child, .finfamily) { white-space: nowrap; }
+.finfamily { max-width: 260px; white-space: pre-line; overflow-wrap: anywhere; }
 .finbody { padding: 2px 6px 5px; }
 
 /* ---- client windows --------------------------------------------------

@@ -368,6 +368,10 @@ class TankWindow:
             return
         self._silhouette = _Silhouette(machine, load_mask(self._root, machine))
         self._strip.set_size_request(-1, logic.drag_strip_height(machine.id))
+        # Toggling Zen replaces the mask without resizing the window.
+        if old is not None and (old.w, old.h) == (machine.w, machine.h):
+            self._schedule_shape()
+            return
 
         frame = window_frame(self.window)
         if old is None:

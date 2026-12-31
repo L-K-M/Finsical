@@ -3,6 +3,7 @@ import { gridSlot, BAND_HALF, BEDTIME_MIN, BEDTIME_SPREAD, BOTTOM_PAD, DAY_TICKS
          FOOD_ROT_TICKS, LIE_IN_MIN, LIE_IN_SPREAD, MARGIN, MAX_UNEATEN,
          NOTICE_RADIUS, PELLET_UNITS, pushRestPrint, REST_PRINTS_MAX, Sim,
          SLEEP_LIGHT, SURFACE, TURN_TICKS, WAKE_LIGHT } from "./sim.js";
+import type { Fish } from "./sim.js";
 import { FISH_CAP, HUNGER_SEEK, QUALITY_SEEK, SPAWN_HUNGER }
   from "./tuning.js";
 import { CLOCK_NIGHT_LIGHT } from "./light.js";
@@ -1510,16 +1511,29 @@ describe("lifecycle", () => {
     expect(f.state).not.toBe("startle");
   });
 
-  /** Two guppies of breeding age and full health. */
+  /** Two guppies of breeding age and full health: a male and a female. */
   function breedingPair(sim: Sim, entry?: string): void {
-    for (const x of [100, 120]) {
+    for (const [x, sex] of [[100, "male"], [120, "female"]] as const) {
       const f = sim.addFish({ x, y: 100, species: "guppy", hunger: 0.1,
-                              scale: 1, pack: "p",
+                              scale: 1, pack: "p", sex,
                               ...(entry !== undefined ? { entry } : {}) });
       sim.residents(); // creates the fish's life
       f.life!.age = DEFAULT_CARE.breedAge * 1440;
       f.life!.health = 100;
     }
+  }
+
+  /** Run the tank day by day, keeping every fish fed and healthy, and
+   * return the day (and event list) on which `stop` first holds. */
+  function runDays(sim: Sim, stop: () => boolean, maxDays = 200):
+      { day: number; events: typeof sim.events } {
+    for (let day = 0; day < maxDays; day++) {
+      for (const { life } of sim.residents()) life.ate = life.stomach;
+      sim.advanceLife(24 * 3600);
+      for (const { life } of sim.residents()) life.health = 100;
+      if (stop()) return { day, events: sim.events.splice(0) };
+    }
+    return { day: maxDays, events: sim.events.splice(0) };
   }
 
   it("a thriving pair has a fry every couple of weeks of tank time", () => {
@@ -1618,6 +1632,94 @@ describe("lifecycle", () => {
     }
     expect(sim.fish.length).toBe(24);
     expect(sim.events.every((e) => e.type !== "birth")).toBe(true);
+    // A full tank also conceives nothing, so no pregnancy is waiting
+    // for a spot to open.
+    expect(sim.fish.every((f) => !f.pregnant)).toBe(true);
+  });
+
+  it("delivers a restored pregnancy one day after a mid-day conception", () => {
+    const sim = new Sim({ width: 320, height: 200 }, 42);
+    sim.aquarium.minutes = 720;
+    sim.addFish({ x: 100, y: 100, species: "guppy", sex: "female", id: 0,
+                  pregnant: { since: 720, father: 1 } });
+    sim.advanceLife(1439 * 60);
+    expect(sim.fish).toHaveLength(1);
+    sim.advanceLife(60);
+    expect(sim.fish[1]?.parents).toEqual([0, 1]);
+    expect(sim.fish[1]?.id).toBe(2);
+  });
+
+  it("waits for room and never reuses an absent father's id", () => {
+    const sim = new Sim({ width: 320, height: 200 }, 42);
+    const mother = sim.addFish({ x: 100, y: 100, species: "guppy",
+      sex: "female", id: 0, pregnant: { since: 0, father: 1 } });
+    while (sim.fish.length < FISH_CAP) sim.addFish({ x: 50, y: 100 });
+    sim.aquarium.minutes = 1439;
+    sim.advanceLife(60);
+    expect(mother.pregnant).toBeDefined();
+    expect(sim.fish.some((f) => f.id === 1)).toBe(false);
+    expect(sim.removeFish(sim.fish.at(-1)!.id)).toBe(true);
+    sim.advanceLife(60);
+    expect(sim.fish).toHaveLength(FISH_CAP);
+    expect(sim.fish.at(-1)?.parents).toEqual([0, 1]);
+    expect(mother.pregnant).toBeUndefined();
+  });
+
+  it("same-sex pairs never breed", () => {
+    const sim = new Sim({ width: 320, height: 200 }, 42);
+    for (const x of [100, 120]) {
+      const f = sim.addFish({ x, y: 100, species: "guppy", hunger: 0.1,
+                              scale: 1, sex: "female" });
+      sim.residents();
+      f.life!.age = DEFAULT_CARE.breedAge * 1440;
+      f.life!.health = 100;
+    }
+    const { day, events } = runDays(sim,
+      () => sim.fish.some(f => !!f.pregnant), 200);
+    expect(day).toBe(200);
+    expect(sim.fish.length).toBe(2);
+    expect(events.every((e) => e.type !== "birth")).toBe(true);
+    expect(sim.fish.every((f) => !f.pregnant)).toBe(true);
+  });
+
+  it("a coupling conceives, and the fry arrives a day later knowing " +
+     "its parents", () => {
+    const sim = new Sim({ width: 320, height: 200 }, 42);
+    breedingPair(sim);
+    const [male, female] = sim.fish as [Fish, Fish];
+    // Run until the female conceives; the fry must not be there yet.
+    const conceived = runDays(sim, () => !!female.pregnant);
+    expect(female.pregnant).toBeTruthy();
+    expect(female.pregnant!.father).toBe(male.id);
+    expect(sim.fish.length).toBe(2); // pregnancy adds no fish
+    expect(conceived.events.every((e) => e.type !== "birth")).toBe(true);
+    // The gestation is one tank day: the fry arrives on the next day's
+    // roll, not the swim clock.
+    const born = runDays(sim, () =>
+      sim.events.some((e) => e.type === "birth"), 10);
+    expect(sim.fish.length).toBe(3);
+    const baby = sim.fish[2]!;
+    expect(baby.parents).toEqual([female.id, male.id]);
+    expect(born.day).toBe(0); // first day after conception
+    expect(female.pregnant).toBeUndefined();
+  });
+
+  it("sex comes from the id and needs no rand draw", () => {
+    const sim = new Sim({ width: 320, height: 200 }, 42);
+    const explicit = new Sim({ width: 320, height: 200 }, 42);
+    const otherSeed = new Sim({ width: 320, height: 200 }, 7);
+    const sexes = new Set<Fish["sex"]>();
+    for (let id = 0; id < 16; id++) {
+      const fish = { id, x: 100, y: 100 };
+      const derived = sim.addFish(fish);
+      sexes.add(derived.sex);
+      expect(derived.sex).toBe(otherSeed.addFish(fish).sex);
+      const given = explicit.addFish({ ...fish, sex: "female" });
+      expect(given.sex).toBe("female");
+      // Scale uses the swim random stream after the sex assignment.
+      expect(derived.scale).toBe(given.scale);
+    }
+    expect(sexes).toEqual(new Set(["male", "female"]));
   });
 
 });
