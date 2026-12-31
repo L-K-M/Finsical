@@ -155,6 +155,14 @@ export function packGet(url: string): Promise<Uint8Array | null> {
   return got;
 }
 
+/** Whether bytes are stored under `url`: null when the store could not
+ *  be asked. packGet answers null for both a miss and a failed read,
+ *  so a caller about to forget something asks here first. */
+export async function packHas(url: string): Promise<boolean | null> {
+  const n = await rw<number>("packs", "readonly", (s) => s.count(url));
+  return n === null ? null : n > 0;
+}
+
 /** Rough ceiling for the byte cache — unbounded puts could push the
  * origin over quota, after which every write fails silently. Each
  * pack's size/age is recorded in "meta" as packstat:{url} →

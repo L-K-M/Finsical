@@ -1682,7 +1682,8 @@ class TestTankExport(unittest.TestCase):
 
     def test_export_and_import_are_in_the_menus_and_the_bridge(self):
         actions = [e and e.action for e in logic.APP_MENU]
-        self.assertEqual(actions[actions.index("picture") + 1], "export-tank")
+        self.assertEqual(actions[actions.index("picture") + 1], "undo-backdrop")
+        self.assertEqual(actions[actions.index("undo-backdrop") + 1], "export-tank")
         self.assertEqual(actions[actions.index("export-tank") + 1], "import-tank")
         entries = {e.action: e for e in logic.APP_MENU if e is not None}
         self.assertEqual(entries["export-tank"].label, "Export Tank…")

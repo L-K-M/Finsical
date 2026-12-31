@@ -503,6 +503,7 @@ class FinsicalApp(Gtk.Application):
             "water": lambda: self._call_tank("changeWater"),
             "pause": self._toggle_pause,
             "picture": lambda: self._call_tank("takePicture"),
+            "undo-backdrop": lambda: self._call_tank("undoBackdrop"),
             "export-tank": lambda: self._call_tank("exportTank"),
             "import-tank": lambda: self._call_tank("importTank"),
             "revert": lambda: self._call_tank("revertTank"),
@@ -551,6 +552,7 @@ class FinsicalApp(Gtk.Application):
             action.connect("activate", lambda _a, _p, run=run: run())
             self.add_action(action)
         self._action("crt").set_enabled(self._status.crt_available)
+        self._action("undo-backdrop").set_enabled(self._status.has_old_backdrop)
 
     def _action(self, name: str) -> Gio.SimpleAction:
         action = self.lookup_action(name)
@@ -636,6 +638,7 @@ class FinsicalApp(Gtk.Application):
         ):
             self._action(name).set_state(GLib.Variant.new_boolean(on))
         self._action("crt").set_enabled(s.crt_available)
+        self._action("undo-backdrop").set_enabled(s.has_old_backdrop)
         self._menu_changed()
 
     def _call_tank(

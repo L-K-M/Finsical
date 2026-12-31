@@ -179,6 +179,7 @@ TANK_CALLS = {
     "mute": ("toggleMute", None),
     "pause": ("togglePause", True),
     "picture": ("takePicture", None),
+    "undo-backdrop": ("undoBackdrop", None),
     "export-tank": ("exportTank", None),
     "import-tank": ("importTank", None),
     "revert": ("revertTank", None),
@@ -208,6 +209,7 @@ def menu_actions() -> list[str]:
 # What a state push must say before an action can run: CRT is disabled
 # until the tank says its WebGL is there.
 ENABLES = {
+    "undo-backdrop": {"op": "state", "hasOldBackdrop": True},
     "crt": {"op": "state", "crt": {"on": False, "available": True}},
 }
 

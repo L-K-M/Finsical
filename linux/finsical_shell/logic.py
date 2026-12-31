@@ -1016,6 +1016,7 @@ class TankStatus:
     lamp_on: bool = True
     muted: bool = False
     paused: bool = False
+    has_old_backdrop: bool = False
     arrange_on: bool = False
     auto_feed: bool = False
 
@@ -1036,6 +1037,8 @@ def update_status(status: TankStatus, state: dict) -> TankStatus:
         status = replace(status, muted=sound.get("muted") is True)
     if isinstance(state.get("paused"), bool):
         status = replace(status, paused=state["paused"])
+    if isinstance(state.get("hasOldBackdrop"), bool):
+        status = replace(status, has_old_backdrop=state["hasOldBackdrop"])
     if isinstance(state.get("arrange"), bool):
         status = replace(status, arrange_on=state["arrange"])
     if isinstance(state.get("autoFeed"), bool):
@@ -1063,6 +1066,7 @@ TANK_FUNCTIONS = frozenset(
         "togglePause",
         "toggleAutoFeed",
         "takePicture",
+        "undoBackdrop",
         "exportTank",
         "importTank",
         "save",
@@ -1656,6 +1660,7 @@ APP_MENU: tuple[Optional[MenuEntry], ...] = (
     MenuEntry("mute", "Mute Sound", ("<Control><Alt>s",)),
     MenuEntry("pause", pause_label(False), ("<Control>p",)),
     MenuEntry("picture", "Take a Picture"),
+    MenuEntry("undo-backdrop", "Use the Old Backdrop"),
     MenuEntry("export-tank", "Export Tank\u2026"),
     MenuEntry("import-tank", "Import Tank\u2026"),
     MenuEntry("revert", "Revert to\u2026"),
@@ -1710,6 +1715,7 @@ MENU_BAR: tuple[MenuBarMenu, ...] = (
             "mute",
             "pause",
             "picture",
+            "undo-backdrop",
             "export-tank",
             "import-tank",
             "revert",

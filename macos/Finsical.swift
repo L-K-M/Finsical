@@ -619,6 +619,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
                 if let af = body["autoFeed"] as? Bool {
                     autoFeedOn = af
                 }
+                hasOldBackdrop = body["hasOldBackdrop"] as? Bool ?? false
                 if let n = body["names"] as? Bool {
                     namesOn = n
                 }
@@ -879,6 +880,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
     }
 
     @objc func takePicture() { callTank("takePicture") }
+    @objc func undoBackdrop() { callTank("undoBackdrop") }
 
     /// Tank ▸ Export Tank…: the page posts the saved-tank JSON over the
     /// bus (saveTank) for the save panel below. Tank ▸ Import Tank…:
@@ -986,6 +988,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
     private var crtAvailable = false
     private var lampOn = true
     private var soundMuted = false
+    private var hasOldBackdrop = false
     private var namesOn = false
     private var arrangeOn = false
     /// The tank page finished its first load, so window.finsical exists.
@@ -1046,6 +1049,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         case #selector(toggleAutoFeed):
             menuItem.state = autoFeedOn ? .on : .off
             return tankReady
+        case #selector(undoBackdrop):
+            return tankReady && hasOldBackdrop
         case #selector(toggleNames):
             menuItem.state = namesOn ? .on : .off
             return tankReady
@@ -1487,6 +1492,9 @@ enum FinsicalApp {
         delegate.setPauseMenuItem(pause)
         tankMenu.addItem(withTitle: "Take a Picture",
                          action: #selector(AppDelegate.takePicture),
+                         keyEquivalent: "")
+        tankMenu.addItem(withTitle: "Use the Old Backdrop",
+                         action: #selector(AppDelegate.undoBackdrop),
                          keyEquivalent: "")
         tankMenu.addItem(withTitle: "Export Tank…",
                          action: #selector(AppDelegate.exportTank),

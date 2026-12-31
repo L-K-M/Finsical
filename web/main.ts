@@ -21,13 +21,15 @@ import { isPack } from "../core/data/fsh.js";
 import { isBmp } from "../core/data/bmp.js";
 import { hasMacPictures } from "../core/data/macpics.js";
 import { isPict } from "../core/data/pict.js";
-import { azpackDropMessage, BACKDROP_MIN, isRefusedPicture, prepareDrop }
+import { azpackDropMessage, BACKDROP_MIN, isPhoto, isRefusedPicture,
+         PHOTO_MAX_BYTES, PHOTO_MAX_PIXELS, prepareDrop }
   from "./drop.js";
 import { decodePackOffThread, PackDecodeCancelled } from "./packworker.js";
 import type { PackDecodeJob } from "./packworker.js";
 import { createDropQueue, reportsUnusableFiles } from "./dropqueue.js";
 import { EMPTY_HINT_TEXT, emptyHintVisible, isRealFish } from "./emptyhint.js";
 import { makeRng } from "../core/rng.js";
+import { photoDimensions, photoToIndexed } from "./photo.js";
 import { decorFrame, decorPhase, decorPhaseFrac, keyToZero }
   from "../core/data/decor.js";
 import { decorDepth, drawOrder } from "../core/depth.js";
@@ -64,7 +66,7 @@ import { clampDecorCopies, decorCopyRoom, decorRefusal, fetchAddon,
 import { SWAY_AMP, SWAY_BANDS, swayOffset } from "./sway.js";
 import { fitThenReplace } from "./sceneryfit.js";
 import { fileSoundRecords, qualifySoundNames } from "../core/data/snd.js";
-import { isLocalPack, LOCAL_PREFIX, localPacks, packDelete, packPut, packGet,
+import { isLocalPack, LOCAL_PREFIX, localPacks, packDelete, packPut, packGet, packHas,
          sndsGet, sndsMerge, sndsRemove } from "./store.js";
 import { azpackName, azpackStorageKey, zipFiles, unzipFiles, readUnzipped }
   from "./azpackstore.js";
@@ -238,6 +240,11 @@ function liftStaleSpotlight(): boolean {
 // localStorage. Add-ons are re-imported on launch — archives are
 // immutable per URL so the same packs come back, in install order, so
 // each fish's saved sheetIdx still points at the right sprite sheet.
+/** A sentence an import leaves for the tank it launches, said once. */
+const IMPORT_NOTE_KEY = "finsical:importNote";
+const IMPORT_NOTE_TEXT = "Photos aren't part of a tank file, so the " +
+  "imported tank has no photo backdrop.";
+
 // The storage mechanics (keys, whether a write landed) live in
 // web/tanksave.ts; SAVE_KEY is imported from there.
 /** Parse a raw save only when this build can read all of it: a valid
@@ -390,6 +397,15 @@ function loadTank(): SavedTank | null {
 }
 const saved = loadTank();
 const installedAddons: Importable[] = (saved?.addons ?? []).map(sceneryFix);
+/** The sentence an import left for this tank, read once and cleared:
+ *  it belongs to the launch it was written for. */
+const importNote = ((): string | null => {
+  try {
+    const note = sessionStorage.getItem(IMPORT_NOTE_KEY);
+    if (note !== null) sessionStorage.removeItem(IMPORT_NOTE_KEY);
+    return note;
+  } catch { return null; }
+})();
 const journal = sanitizeDiary(saved?.journal);
 
 // ---- startup parade (web/boot.ts) ---------------------------------------
@@ -900,12 +916,14 @@ function autosave(json: string, force = false): boolean {
 const NO_COPY_TEXT =
   "Finsical couldn't keep a copy of the tank as it was: storage is " +
   "full or blocked.";
+function canReplace(): boolean {
+  return claim.owned && !suppressSave && !saveIsNewer && sidecarOffer === null;
+}
+
 /** Snapshot the tank as it is, then run `step`. When the store has no
  * room for the copy, ask first — Empty Tank, Remove, Revert and fish
  * removal go on without the copy only when the owner says so. */
 function withCopyThen(step: () => void): void {
-  const canReplace = () => claim.owned && !suppressSave && !saveIsNewer &&
-                           sidecarOffer === null;
   if (!canReplace()) {
     if (saveIsNewer) alertNewerSave();
     return;
@@ -944,8 +962,34 @@ function downloadAnchor(href: string, name: string,
   if (cleanup === "revoke")
     setTimeout(() => URL.revokeObjectURL(href), revokeMs);
 }
+/** The tank as a .fins file. The photo backdrop stays out: a tank
+ *  file names its add-ons by URL so the next launch fetches them
+ *  again, and a photo has no URL: its bytes live only in this
+ *  browser's store. A file that named it would import as a Background
+ *  row with no picture behind it. */
+function exportedTank(): SavedTank {
+  const snap = tankSnapshot();
+  const scenery = { ...snap.scenery };
+  if (scenery.backdrop === PHOTO_STORE_KEY) delete scenery.backdrop;
+  return { ...snap, scenery,
+           addons: snap.addons.filter((a) => a.url !== PHOTO_STORE_KEY) };
+}
 function exportTank(): void {
-  const json = JSON.stringify(tankSnapshot(), null, 2);
+  if (!photoInstalled()) { writeTankFile(); return; }
+  showAlert({
+    icon: "note",
+    text: "Your photo stays on this device. The tank file won’t include " +
+          "it. To use it elsewhere, drop the original photo onto the tank there.",
+    buttons: [
+      { title: "Cancel", cancel: true },
+      { title: "Export Tank", default: true,
+        action: (alert) => { alert.close(); writeTankFile(); } },
+    ],
+  });
+}
+
+function writeTankFile(): void {
+  const json = JSON.stringify(exportedTank(), null, 2);
   // WKWebView ignores <a download>: hand the JSON to the shell for a real
   // NSSavePanel, as takePicture hands it the PNG.
   if (inNativeShell()) {
@@ -1000,6 +1044,15 @@ tankFile.addEventListener("change", () => {
                   buttons: [{ title: "OK", default: true, cancel: true }] });
       return;
     }
+    // A tank file never carries a photo (see exportedTank), so a
+    // record or a choice naming one is dropped here instead of
+    // becoming a Background row with no picture behind it.
+    const namesPhoto =
+      parsed.addons.some((a) => a.url === PHOTO_STORE_KEY) ||
+      parsed.scenery?.backdrop === PHOTO_STORE_KEY;
+    parsed.addons = parsed.addons.filter((a) => a.url !== PHOTO_STORE_KEY);
+    if (parsed.scenery?.backdrop === PHOTO_STORE_KEY)
+      delete parsed.scenery.backdrop;
     // The launch path does the rest: roster, add-ons, scenery. Write
     // and reload rather than swap a live tank out from under the sim.
     // The living tank joins the ring first, so Revert to… can bring
@@ -1013,6 +1066,11 @@ tankFile.addEventListener("change", () => {
                   buttons: [{ title: "OK", default: true, cancel: true }] });
       return;
     }
+    try {
+      if (namesPhoto || photoInstalled())
+        sessionStorage.setItem(IMPORT_NOTE_KEY, IMPORT_NOTE_TEXT);
+      else sessionStorage.removeItem(IMPORT_NOTE_KEY);
+    } catch { /* the note is best-effort */ }
     // Reload fires pagehide/visibilitychange, whose saveTank calls
     // would overwrite the import with a snapshot of the old tank.
     suppressSave = true;
@@ -2318,6 +2376,402 @@ function pickBackdrop(images: Iterable<IndexedImage>, src: string,
     gravelCv = gravelByPack.get(src)!; gravelSrc = src;
   }
 }
+
+// ---- F-42: own photo as backdrop -------------------------------------
+// A dropped PNG/JPEG/GIF becomes the tank backdrop: decoded with
+// EXIF orientation respected, cover-cropped to the tank frame, and
+// quantized to the Mac's 256 system colours with a Bayer 8x8 ordered
+// dither (web/photo.ts). The finished indexed picture is stored in
+// IndexedDB beside the packs (one at a time) so it survives a restart.
+//
+// The photo is a first-class scenery add-on: it records in
+// installedAddons under PHOTO_STORE_KEY, so it stands in the Add-ons
+// list, removes in one step, is chosen again in Overview, and
+// sweepDroppedFiles cannot take it for an orphan.
+//
+// Five things together say "a photo backdrop is installed": its bytes
+// in the store, its add-on record, its art in backdropByPack, the
+// scenery choice, and the one undo that takes it back. This section
+// owns all five and nothing else writes them for the photo's key, so
+// they cannot drift apart into a photo that shows without a record, a
+// record with no picture behind it, or art a later Remove brings back.
+
+/** The serialized form of a stored photo (JSON in IndexedDB). */
+interface SerializedPhoto {
+  w: number; h: number;
+  palette: [number, number, number][];
+  idx: number[];
+}
+
+const PHOTO_STORE_KEY = "local:photo-backdrop";
+
+/** The backdrop state before the last photo drop, for one undo.
+ *  photoBytes/photoName are set when the previous backdrop was itself
+ *  a photo: its stored bytes are the only copy of it, so the undo
+ *  puts them back. */
+interface OldBackdrop {
+  cv: HTMLCanvasElement | null;
+  src: string;
+  photoBytes?: Uint8Array;
+  photoName?: string;
+}
+let oldBackdrop: OldBackdrop | null = null;
+
+/** Bumped when the photo is taken away (Empty Tank, Remove, undo). A
+ *  drop that began before the bump must not commit afterwards. */
+let photoWipes = 0;
+
+/** Photo drops are numbered as they arrive, and the newest one wins
+ *  whichever is read first: a drop commits unless a later one has. */
+let photoDrops = 0;
+let photoCommitted = 0;
+
+/** One photo drop: its number, and the wipes seen when it began. */
+interface PhotoTicket { drop: number; wipes: number; }
+
+function photoCurrent(t: PhotoTicket): boolean {
+  return canReplace() && t.wipes === photoWipes && t.drop > photoCommitted;
+}
+
+/** The photo's store writes run one after another, so a put that lands
+ *  after a wipe or a newer photo takes itself back out instead of
+ *  overwriting what won. */
+let photoWrites: Promise<unknown> = Promise.resolve();
+function photoWrite<T>(job: () => Promise<T>): Promise<T> {
+  const run = photoWrites.then(job, job);
+  photoWrites = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+/** Whether a photo backdrop is installed: the add-on record is the
+ *  fact, and its bytes, art and choice follow it. */
+function photoInstalled(): boolean {
+  return installedAddons.some((a) => a.url === PHOTO_STORE_KEY);
+}
+
+/** Whether "Use the Old Backdrop" has something to go back to. The
+ *  undo belongs to the photo on display, so it lapses the moment
+ *  another backdrop takes the photo's place or the photo leaves. */
+function photoUndoReady(): boolean {
+  return oldBackdrop !== null && backdropSrc === PHOTO_STORE_KEY &&
+    photoInstalled();
+}
+
+/** Serialize an IndexedImage for storage. */
+function serializePhoto(img: IndexedImage): SerializedPhoto {
+  return { w: img.w, h: img.h, palette: img.palette,
+           idx: Array.from(img.idx) };
+}
+
+/** Stored bytes back into a picture, or null when they are not a photo
+ *  this build can read. */
+function deserializePhoto(raw: Uint8Array): IndexedImage | null {
+  try {
+    const data = JSON.parse(new TextDecoder().decode(raw)) as SerializedPhoto;
+    const byte = (v: number) => Number.isInteger(v) && v >= 0 && v <= 255;
+    if (data.w !== TANK.width || data.h !== TANK.height ||
+        !Array.isArray(data.palette) || data.palette.length !== 256 ||
+        !data.palette.every(c => Array.isArray(c) && c.length === 3 && c.every(byte)) ||
+        !Array.isArray(data.idx) || data.idx.length !== data.w * data.h ||
+        !data.idx.every(byte)) return null;
+    return { w: data.w, h: data.h, palette: data.palette,
+             idx: Uint8Array.from(data.idx) };
+  } catch { return null; }
+}
+
+/** What a photo drop came to: whether it went in, and the one
+ *  sentence the owner reads. */
+interface PhotoOutcome {
+  added: boolean;
+  /** The dropped file's name. */
+  name: string;
+  note: string;
+  /** Whether the picture is an animated GIF, which decodes to its
+   *  first frame. */
+  gif?: boolean;
+}
+
+/** The sentence for a drop the tank moved past while it was read. */
+function photoStale(name: string): PhotoOutcome {
+  return { added: false, name,
+    note: `Finsical didn't add ${name}: the tank changed while the ` +
+      "picture was read." };
+}
+
+/** Put `indexed` in as the photo backdrop under `name`, replacing an
+ *  earlier photo. The bytes go in first: nothing the owner can see
+ *  changes until they are stored, so a full store leaves the tank as
+ *  it was, an earlier photo included. `ticket` was taken when the
+ *  drop began. */
+async function installPhoto(name: string, indexed: IndexedImage,
+                            ticket: PhotoTicket): Promise<PhotoOutcome> {
+  const bytes = new TextEncoder().encode(
+    JSON.stringify(serializePhoto(indexed)));
+  return photoWrite(async () => {
+    if (!photoCurrent(ticket)) return photoStale(name);
+    const record = installedAddons.find((a) => a.url === PHOTO_STORE_KEY);
+    const prevName = record?.inner;
+    const prevCv = backdropCv, prevSrc = backdropSrc;
+    // The previous photo's bytes are the only copy of it: read them
+    // before this one overwrites them, or an undo could not bring it
+    // back.
+    const prevWasPhoto = prevSrc === PHOTO_STORE_KEY && !!record;
+    const prevBytes = prevWasPhoto
+      ? await packGet(PHOTO_STORE_KEY).catch(() => null) : null;
+    if (!photoCurrent(ticket)) return photoStale(name);
+    const stored = await packPut(PHOTO_STORE_KEY, bytes)
+      .catch((e) => {
+        console.warn("photo backdrop storage failed:", e);
+        return null;
+      });
+    if (stored == null)
+      return { added: false, name,
+        note: `Finsical couldn't save ${name} as the backdrop, so ` +
+          "nothing was added; remove some add-ons to make room and " +
+          "drop it again." };
+    if (!photoCurrent(ticket)) {
+      // The photo was taken away while the bytes were written: take
+      // them back out.
+      if (canReplace()) await packDelete(PHOTO_STORE_KEY);
+      return photoStale(name);
+    }
+    photoCommitted = ticket.drop;
+    pickBackdrop([indexed], PHOTO_STORE_KEY, true);
+    thumbMemo.delete(`a:${PHOTO_STORE_KEY}`);
+    if (record) record.inner = name;
+    else installedAddons.push(
+      { section: "backgrounds", inner: name, url: PHOTO_STORE_KEY });
+    chooseScenery("backdrop", PHOTO_STORE_KEY);
+    // An undo back to a photo whose bytes could not be read would
+    // leave the tank showing a picture the store does not have.
+    oldBackdrop = prevWasPhoto && !prevBytes ? null
+      : { cv: prevCv, src: prevSrc,
+          ...(prevBytes ? { photoBytes: prevBytes } : {}),
+          ...(prevBytes && prevName !== undefined
+            ? { photoName: prevName } : {}) };
+    saveTank();
+    requestPaint();
+    return { added: true, name, note: `Added ${name} as the backdrop.` };
+  });
+}
+
+/** Take the photo out: bytes, art, record, choice and undo together.
+ *  The backdrop falls back to the most recent remaining pack, as
+ *  removing any scenery add-on does. */
+function uninstallPhoto(opts: { persist?: boolean } = {}): void {
+  photoWipes++;
+  oldBackdrop = null;
+  for (let i = installedAddons.length - 1; i >= 0; i--)
+    if (installedAddons[i]!.url === PHOTO_STORE_KEY)
+      installedAddons.splice(i, 1);
+  backdropByPack.delete(PHOTO_STORE_KEY);
+  if (backdropSrc === PHOTO_STORE_KEY) {
+    const prev = [...backdropByPack.keys()].pop();
+    backdropCv = prev !== undefined ? backdropByPack.get(prev)! : null;
+    backdropSrc = prev ?? "";
+  }
+  if (sceneryChoice.backdrop === PHOTO_STORE_KEY)
+    chooseScenery("backdrop", backdropSrc);
+  void photoWrite(async () => {
+    if (canReplace()) await packDelete(PHOTO_STORE_KEY);
+  }).catch((e) => console.warn("photo backdrop delete failed:", e));
+  thumbMemo.delete(`a:${PHOTO_STORE_KEY}`);
+  pendingThumbs.delete(`a:${PHOTO_STORE_KEY}`);
+  sweepThumbs();
+  if (opts.persist !== false) saveTank();
+  requestPaint();
+}
+
+/** Decode a dropped photo file and set it as the backdrop. Returns
+ *  what the drop came to, in one sentence. */
+async function handlePhotoDrop(name: string, file: File):
+    Promise<PhotoOutcome> {
+  const ticket: PhotoTicket = { drop: ++photoDrops, wipes: photoWipes };
+  // Size gate before decoding: a huge file must not reach the decoder.
+  if (file.size > PHOTO_MAX_BYTES)
+    return { added: false, name,
+      note: `Finsical can't use ${name}: the file is over 30 MB. ` +
+        "Drop a PNG, JPEG or GIF." };
+  // Pixel gate from the header, before createImageBitmap unpacks the
+  // whole image. The whole file is read (capped at 30 MB above), so a
+  // JPEG whose frame header sits behind large segments is measured
+  // instead of decoded blind, and a header that cannot be read is
+  // refused here rather than handed to the decoder.
+  let dims: { w: number; h: number } | null = null;
+  try {
+    dims = photoDimensions(new Uint8Array(await file.arrayBuffer()));
+  } catch { dims = null; }
+  if (!dims)
+    return { added: false, name,
+      note: `Finsical can't read ${name}: the picture is broken. ` +
+        "Drop a PNG, JPEG or GIF." };
+  if (dims.w * dims.h > PHOTO_MAX_PIXELS)
+    return { added: false, name,
+      note: `Finsical can't use ${name}: the picture is over 40 ` +
+        "megapixels." };
+
+  let bitmap: ImageBitmap;
+  try {
+    // imageOrientation: "from-image" applies EXIF rotation automatically.
+    bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+  } catch {
+    return { added: false, name,
+      note: `Finsical can't read ${name}: the picture is broken. ` +
+        "Drop a PNG, JPEG or GIF." };
+  }
+
+  // Safety net: the header may lie about its dimensions.
+  const { width: bw, height: bh } = bitmap;
+  if (bw * bh > PHOTO_MAX_PIXELS) {
+    bitmap.close();
+    return { added: false, name,
+      note: `Finsical can't use ${name}: the picture is over 40 ` +
+        "megapixels." };
+  }
+
+  // Scale to the tank frame via canvas (smooth), then cover-crop and
+  // dither via the pure functions in web/photo.ts.
+  const targetW = TANK.width;
+  const targetH = TANK.height;
+  const canvas = document.createElement("canvas");
+  canvas.width = targetW; canvas.height = targetH;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) { bitmap.close(); return { added: false, name,
+    note: `Finsical can't process ${name}.` }; }
+
+  // Fill with the tank's deep-water blue before drawing, so
+  // transparent pixels blend into a colour that suits a tank rather
+  // than rendering as solid black. This is the same blue the default
+  // gradient backdrop starts from at the top of the tank.
+  ctx.fillStyle = "#1a3a5c";
+  ctx.fillRect(0, 0, targetW, targetH);
+
+  // Draw scaled to cover the target, then extract pixels.
+  const scale = Math.max(targetW / bw, targetH / bh);
+  const dw = Math.round(bw * scale), dh = Math.round(bh * scale);
+  ctx.drawImage(bitmap, Math.round((targetW - dw) / 2),
+                Math.round((targetH - dh) / 2), dw, dh);
+  bitmap.close();
+
+  const imageData = ctx.getImageData(0, 0, targetW, targetH);
+  const indexed = photoToIndexed(new Uint8Array(imageData.data.buffer),
+    targetW, targetH, { linearLight: true });
+
+  const outcome = await installPhoto(name, indexed, ticket);
+  const isGif = /\.gif$/i.test(name) || file.type === "image/gif";
+  return isGif ? { ...outcome, gif: true } : outcome;
+}
+
+/** Put a stored photo's art back at launch, and repair what the save
+ *  and the store disagree about: a record without bytes is a row with
+ *  no picture, bytes without a record are an orphan, and a choice
+ *  naming a photo nobody has is dead. All three are cleared here, so
+ *  the tank never lists or remembers a photo it cannot show. A store
+ *  that does not answer proves none of that: the photo stays listed
+ *  and the next launch tries again. */
+async function restorePhotoBackdrop(): Promise<void> {
+  const record = installedAddons.find((a) => a.url === PHOTO_STORE_KEY);
+  const wipes = photoWipes, committed = photoCommitted;
+  const changed = () => wipes !== photoWipes || committed !== photoCommitted;
+  const raw = await packGet(PHOTO_STORE_KEY).catch(() => null);
+  if (changed()) return;
+  const indexed = raw ? deserializePhoto(raw) : null;
+  if (record && indexed) {
+    try {
+      pickBackdrop([indexed], PHOTO_STORE_KEY, false);
+      console.info("photo backdrop restored");
+      return;
+    } catch (e) {
+      console.warn("photo backdrop restore failed:", e);
+    }
+  }
+  // Only the owning window may settle what a save and the store
+  // disagree about; a view-only window's save can be out of date.
+  if (!canReplace()) return;
+  if (!raw && await packHas(PHOTO_STORE_KEY).catch(() => null) !== false) {
+    if (record) console.warn("photo backdrop: the store did not answer");
+    return;
+  }
+  if (changed() || !canReplace()) return;
+  let repaired = false;
+  for (let i = installedAddons.length - 1; i >= 0; i--)
+    if (installedAddons[i]!.url === PHOTO_STORE_KEY) {
+      installedAddons.splice(i, 1);
+      repaired = true;
+    }
+  if (sceneryChoice.backdrop === PHOTO_STORE_KEY) {
+    delete sceneryChoice.backdrop;
+    repaired = true;
+  }
+  if (raw)
+    void photoWrite(async () => {
+      if (canReplace() && !changed()) await packDelete(PHOTO_STORE_KEY);
+    }).catch((e) => console.warn("photo backdrop cleanup failed:", e));
+  if (repaired) {
+    console.warn("photo backdrop: the save and the store disagreed; " +
+      "cleared the photo's record and choice");
+    saveTank();
+  }
+}
+
+/** "Use the Old Backdrop": put back the backdrop that showed before
+ *  the last photo drop, once. Only while that photo is still on
+ *  display; otherwise there is nothing to go back from. Returns
+ *  whether the old backdrop came back. */
+async function undoPhotoBackdrop(): Promise<boolean> {
+  if (!canReplace()) return false;
+  const prev = oldBackdrop;
+  oldBackdrop = null;
+  if (!prev || backdropSrc !== PHOTO_STORE_KEY || !photoInstalled())
+    return false;
+  photoWipes++; // a drop still being read belongs to what is undone
+  if (!prev.photoBytes) {
+    // The previous backdrop was not a photo: the undone photo leaves
+    // the tank as a whole.
+    backdropCv = prev.cv;
+    backdropSrc = prev.src;
+    uninstallPhoto();
+    return true;
+  }
+  // The previous backdrop was a photo. As at a drop, its bytes go in
+  // first: when they can't be stored, the newer photo stays, in the
+  // tank and in the store, and the undo stays on offer.
+  const bytes = prev.photoBytes;
+  const wipes = photoWipes;
+  return photoWrite(async () => {
+    if (!canReplace() || photoWipes !== wipes) return false; // taken away meanwhile
+    const stored = await packPut(PHOTO_STORE_KEY, bytes)
+      .catch((e) => {
+        console.warn("photo undo store failed:", e);
+        return null;
+      });
+    // Whatever took the photo away has queued its delete behind this.
+    if (!canReplace() || photoWipes !== wipes) return false;
+    const record = installedAddons.find((a) => a.url === PHOTO_STORE_KEY);
+    if (stored == null) {
+      oldBackdrop = prev;
+      dropSay(`Finsical couldn't save ${prev.photoName ?? "the old photo"} ` +
+        `as the backdrop, so ${record?.inner ?? "the new one"} stays; ` +
+        "remove some add-ons to make room and try again.");
+      return false;
+    }
+    // Its name and its place in the art map come back with the bytes,
+    // or a later Remove would fall back to art the store no longer
+    // holds.
+    backdropByPack.delete(PHOTO_STORE_KEY);
+    backdropByPack.set(PHOTO_STORE_KEY, prev.cv!);
+    thumbMemo.delete(`a:${PHOTO_STORE_KEY}`);
+    if (record && prev.photoName) record.inner = prev.photoName;
+    if (backdropSrc === PHOTO_STORE_KEY) {
+      backdropCv = prev.cv;
+      chooseScenery("backdrop", PHOTO_STORE_KEY);
+    }
+    saveTank();
+    requestPaint();
+    return true;
+  });
+}
+
 function pickGravel(images: Iterable<IndexedImage>, src: string,
                     live: boolean): void {
   // .grv packs also carry a ~square texture-fill tile — strip-only, never a backdrop
@@ -2885,6 +3339,7 @@ function sendState(): void {
     autoFeed,
     names: namesOn,
     arrange: arranging,
+    hasOldBackdrop: photoUndoReady(),
     // Both native shells cache their silhouette by id. Give Zen a
     // rectangular mask with the same window dimensions, and keep the
     // actual case id available to the machine picker.
@@ -3257,6 +3712,7 @@ function addonMatch(url: string): {
 function removeAddonNow(url: string,
                         opts: { persist?: boolean; keepBytes?: boolean },
                         gone: Importable[]): void {
+  if (url === PHOTO_STORE_KEY) { uninstallPhoto(opts); return; }
   const persist = opts.persist !== false;
   const { group, hit } = addonMatch(url);
   for (let i = installedAddons.length - 1; i >= 0; i--)
@@ -3354,6 +3810,9 @@ function emptyTankNow(): void {
   tankEpoch++;
   dropDecode?.cancel(); // a decode still running works on a dead tank
   dropDecode = null;
+  // A photo still being read must not land in the emptied tank, and
+  // one that is installed leaves with everything else.
+  uninstallPhoto({ persist: false });
   // Nothing is left to reconcile: the empty roster is final (saves as
   // v=2), so a relaunch keeps the tank empty.
   rosterComplete = true;
@@ -4410,6 +4869,7 @@ function openImport(): void {
 const finsicalBridge = {
   feedFish, changeWater, toggleLights, takePicture,
   exportTank, importTank,
+  undoBackdrop: () => { void undoPhotoBackdrop(); },
   // Returns the new flag, like togglePause.
   toggleAutoFeed,
   // The shell reports a failed Export Tank write here.
@@ -4571,11 +5031,14 @@ mountTankMenuBar({
     bootEnabled = !bootEnabled;
     savePreference(BOOT_KEY, bootEnabled ? "on" : "off");
   },
+  undoBackdrop: () => { void undoPhotoBackdrop(); },
   state: () => ({ autoFeed, crtUsable: crt?.usable ?? false, crtOn,
                   lampOn: lighting.lamp, muted: soundCfg.muted, paused,
                   zen, scoldOn, hintsOn, bootOn: bootEnabled,
                   names: namesOn, arrange: arranging,
-                  autosaves: readAutosaves(saveStore).length }),
+                  autosaves: readAutosaves(saveStore).length,
+
+                  hasOldBackdrop: photoUndoReady() }),
 });
 // The bar may have mounted after the first layout — place the case
 // below it now rather than waiting for a resize.
@@ -4664,8 +5127,10 @@ void (async () => {
   .then(() => restoreStoredAzpacks())
   .then(() => importPanel.restore(
     [...installedAddons].filter((a) =>
+      a.url !== PHOTO_STORE_KEY &&
       !(isLocalPack(a.url) && a.url.endsWith(".azpack"))),
     stillListed))
+  .then((failed) => restorePhotoBackdrop().then(() => failed))
   .then((failed) => {
     restoreFailed = failed;
     // The user's chosen scenery wins over install-recency — applied
@@ -4712,6 +5177,9 @@ void (async () => {
     requestPaint();
   })
   .finally(() => {
+    if (importNote !== null && claim.owned)
+      showAlert({ icon: "note", text: importNote,
+                  buttons: [{ title: "OK", default: true, cancel: true }] });
     try { retryRestores(restoreFailed); }
     catch (e) { console.warn("add-on restore retry failed to start:", e); }
     void sweepDroppedFiles();
@@ -4892,6 +5360,7 @@ function importDroppedFiles(entries: FileSystemEntry[],
                             droppedFiles: File[],
                             eventStamp: number): Promise<void> {
   const epoch = tankEpoch;
+  const wipes = photoWipes;
   return dropQueue(async () => {
     if (epoch !== tankEpoch) {
       console.warn("drop: the tank was emptied before the files were read");
@@ -5022,10 +5491,17 @@ function importDroppedFiles(entries: FileSystemEntry[],
     // Pack files and pictures (BMP and PICT files, and resource forks
     // that carry pictures) are collected here and decoded in the pass
     // below. The head covers a PICT file's 512-byte header.
+    // F-42: PNG/JPEG/GIF photos are collected separately for the
+    // photo-backdrop path (web/photo.ts).
     const packFiles: [string, File][] = [];
+    const photoFiles: [string, File][] = [];
     let sndSkipped = 0;
     for (const [name, file] of flat) {
       const head = new Uint8Array(await file.slice(0, 0x210).arrayBuffer());
+      if (isPhoto(head)) {
+        photoFiles.push([name, file]);
+        continue;
+      }
       if (isPack(head) || isBmp(head) || isPict(head)) {
         packFiles.push([name, file]);
         continue;
@@ -5123,6 +5599,10 @@ function importDroppedFiles(entries: FileSystemEntry[],
       // restores next launch like an installed add-on. Same-named
       // drops reuse the record and overwrite the stored bytes.
       const url = `${LOCAL_PREFIX}${name}`;
+      if (url === PHOTO_STORE_KEY) {
+        notes.push("Rename this file before dropping it. This name is reserved for photos.");
+        continue;
+      }
       // A full tank takes no new fish, and a plant dropped again takes
       // no copy past its cap: say so rather than store and record a
       // pack that adds nothing.
@@ -5192,6 +5672,32 @@ function importDroppedFiles(entries: FileSystemEntry[],
       if (!packName) packName = p.name || name;
       console.info(`${name}: pack imported${stored ? "" : " (session only)"}`);
     }
+    // F-42: process dropped photos as backdrops. One at a time — the
+    // last photo in the drop wins, matching how same-named packs
+    // replace each other. The owner reads one sentence for the whole
+    // set: the winner, and what stayed out.
+    const photoAdded: PhotoOutcome[] = [];
+    const photoRefused: string[] = [];
+    for (const [name, file] of photoFiles) {
+      if (!canReplace() || wipes !== photoWipes || epoch !== tankEpoch) {
+        console.warn(`drop: ${name}: the tank was emptied while it was read`);
+        continue;
+      }
+      const outcome = await handlePhotoDrop(name, file);
+      if (outcome.added) photoAdded.push(outcome);
+      else photoRefused.push(outcome.note);
+      console.info(`photo: ${outcome.note}`);
+    }
+    const winner = photoAdded.at(-1);
+    if (winner) {
+      notes.push(photoAdded.length > 1
+        ? `Added ${winner.name} as the backdrop, the last of ` +
+          `${photoAdded.length} pictures in the drop.`
+        : winner.note);
+      if (winner.gif)
+        notes.push("Only the first frame of an animated GIF is used.");
+    }
+    notes.push(...photoRefused);
     if (imported)
       notes.push(imported === 1 ? `Added ${packName}.`
                                 : `Added ${imported} add-ons.`);
@@ -5219,7 +5725,7 @@ function importDroppedFiles(entries: FileSystemEntry[],
     if (imageAlerts.length)
       showAlert({ icon: "caution", text: imageAlerts.join(" "),
         buttons: [{ title: "OK", default: true, cancel: true }] });
-    if (!imported && !recs.length)
+    if (!imported && !recs.length && !photoFiles.length)
       console.warn("drop: no manifest.json, pack file, or 'snd ' found");
   });
 }

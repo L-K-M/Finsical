@@ -48,6 +48,9 @@ jobs:
       # Mac PICT scenery from archive.org and drops, with archive.org
       # answered by synthesized pictures.
       - run: npm run verify:mac-scenery
+      # The owner's own photo as the backdrop: drop, undo, remove, a
+      # full store, export and import, each with a restart.
+      - run: npm run verify:photo-backdrop
       # The runner's Chrome exercises real Canvas blending and alpha.
       - run: npm run test:caustics
       - run: python3 -m unittest discover -s tools/tests -p 'test_*.py' -t .
