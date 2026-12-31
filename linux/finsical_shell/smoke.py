@@ -9,6 +9,7 @@ Import only after app.py has chosen the GDK backend.
 from __future__ import annotations
 
 import enum
+import json
 from typing import Any, Optional
 
 from gi.repository import GLib
@@ -65,6 +66,7 @@ class Step(enum.Enum):
     )
     MENU_CALL = ("the menu's Pause Simulation reaches the tank and back", 10)
     PICTURE = ("the menu's Take a Picture hands the shell a PNG", 15)
+    EXPORT = ("the menu's Export Tank hands the shell the tank JSON", 15)
     HANG = (
         "a tank that stops answering has its web process ended and comes"
         " back",
@@ -176,6 +178,25 @@ class SmokeTest(Observer):
         if not name.endswith(".png"):
             self._fail(f"the picture's suggested name {name!r} is not .png")
             return True
+        self._begin(Step.EXPORT)
+        self._app.activate_action("export-tank", None)
+        return True  # no save dialog in a test run
+
+    def tank_export_offered(self, name: str, text: str) -> bool:
+        if self._step is not Step.EXPORT:
+            return False
+        # decode_tank_export already checked the cap.
+        if not name.endswith(".fins"):
+            self._fail(f"the export's suggested name {name!r} is not .fins")
+            return True
+        try:
+            parsed = json.loads(text)
+        except ValueError as e:
+            self._fail(f"the exported tank is not JSON: {e}")
+            return True
+        if not isinstance(parsed, dict) or "v" not in parsed:
+            self._fail("the exported tank JSON has no version field")
+            return True
         self._freeze_tank()
         return True  # no save dialog in a test run
 
@@ -194,13 +215,14 @@ class SmokeTest(Observer):
             self._begin(Step.STATS_ROWS)
             GLib.timeout_add(STATS_POLL_MS, self._poll_stats)
 
-    def quit_finished(self, via_timeout: bool) -> None:
+    def quit_finished(
+        self, via_timeout: bool, save_error: Optional[str] = None
+    ) -> None:
         if self._step is not Step.QUIT:
             return
-        if via_timeout:
-            self._record_failure(
-                "the tank did not answer before the quit timeout"
-            )
+        reason = logic.quit_failure(via_timeout, save_error)
+        if reason is not None:
+            self._record_failure(reason)
             return
         self._end_step()
         self.passed = self.failure is None

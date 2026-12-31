@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as water from "./water.js";
 import { makeRng } from "../rng.js";
 import { DEFAULT_CARE } from "../data/species.js";
 import type { SpeciesCare } from "../data/species.js";
@@ -6,7 +7,7 @@ import { Aquarium } from "./aquarium.js";
 import type { Resident } from "./aquarium.js";
 import { Cause, newLife, vitalityAt } from "./life.js";
 import { DISEASES } from "./disease.js";
-import { acidity, hardness, mixIn, o2Saturation, setElement, tapWater }
+import { addElement, acidity, hardness, mixIn, o2Saturation, setElement, tapWater }
   from "./water.js";
 
 const DAY = 24 * 60;
@@ -14,6 +15,11 @@ const DAY = 24 * 60;
 /** Run live, an hour at a time: longer single steps are catch-up. */
 function live(a: Aquarium, minutes: number, fish: Resident[]): void {
   for (let m = minutes; m > 0; m -= 60) a.advanceMinutes(Math.min(60, m), fish);
+}
+
+/** Make a zero-time guard observable without changing production code. */
+function pendingMinute(a: Aquarium): void {
+  (a as unknown as { carry: number }).carry = 1;
 }
 
 function resident(id: number, rand: () => number,
@@ -48,6 +54,13 @@ describe("water chemistry", () => {
     expect(acidity(4, 50)).toBeLessThan(acidity(4, 4));
     expect(hardness(0, 0, 100)).toBe(0.1);
   });
+
+  it("applies a one-unit element addition", () => {
+    const w = tapWater(100, 26, true);
+    w.protein = 0;
+    expect(addElement(w, "protein", 1)).toBe(1);
+    expect(w.protein).toBe(1);
+  });
 });
 
 describe("equipment", () => {
@@ -74,6 +87,40 @@ describe("equipment", () => {
     // Cleaning takes out 5 points at a time.
     seasoned.cleanFilter();
     expect(seasoned.filter.dirt).toBeLessThan(40);
+  });
+
+  it("filter efficiency is one tent peaking at dirt 50, without cliffs", () => {
+    // Ammonia removed in one hour (mg) at a dirt level, with the tank at
+    // its ammonia ceiling so the cap doesn't bite: proportional to the
+    // efficiency. ORIGINAL-SIM: efficiency rises with dirt to a peak just
+    // under 50% and falls to 0 when clogged — one rise, one fall.
+    const removed = (dirt: number): number => {
+      const a = new Aquarium(makeRng(1));
+      a.filter.dirt = dirt;
+      a.water.ammonia = 1000; // the 100 L ceiling
+      a.advanceMinutes(60, []);
+      return 1000 - a.water.ammonia;
+    };
+    const k = removed(40) / 40; // mg per hour per point of dirt
+    // The rising limb is one straight line from spotless (0 removes none).
+    expect(removed(0)).toBe(0);
+    expect(removed(5) / 5).toBeCloseTo(k, 3);
+    expect(removed(10) / 10).toBeCloseTo(k, 3);
+    expect(removed(49) / 49).toBeCloseTo(k, 3);
+    // The peak is continuous and the falling limb mirrors the rise.
+    expect(removed(50)).toBeCloseTo(50 * k, 3);
+    expect(removed(75) / 25).toBeCloseTo(k, 3);
+    expect(removed(99)).toBeCloseTo(k, 3);
+  });
+
+  it("clogs the filter as it removes ammonia", () => {
+    const a = new Aquarium(makeRng(1));
+    a.filter.dirt = 40;
+    a.water.ammonia = 100;
+    for (const e of ["protein", "carbohydrate", "fat", "vitamin"] as const)
+      a.water[e] = 0;
+    a.advanceMinutes(DAY, []);
+    expect(a.filter.dirt).toBeGreaterThan(40);
   });
 
   it("the heater brings the water to its target at watts ÷ litres °C/h", () => {
@@ -153,6 +200,19 @@ describe("plants", () => {
       expect(idle.water.o2).toBeCloseTo(bare.water.o2, 6);
       expect(idle.water.co2).toBeCloseTo(bare.water.co2, 6);
       expect(idle.water.nitrate).toBeCloseTo(bare.water.nitrate, 6);
+    }
+  });
+
+  it("does not issue plant writes at plantSize 0", () => {
+    const spy = vi.spyOn(water, "addElement");
+    try {
+      const a = new Aquarium(makeRng(1));
+      a.plantSize = 0;
+      a.advanceMinutes(60, []);
+      expect(spy.mock.calls.filter(([, element]) => element === "co2"))
+        .toHaveLength(0);
+    } finally {
+      spy.mockRestore();
     }
   });
 });
@@ -318,6 +378,23 @@ describe("pacing (review regressions)", () => {
     expect(a.doses).toEqual([]);
   });
 
+  it("a dose in a very large tank still acts instead of banking forever", () => {
+    const rand = makeRng(26);
+    // 1000 L: one capped release (72 ml of a medicine) is only strength
+    // 0.43, but the whole 3000 ml label dose would be 18 — the dose must
+    // keep banking until a release can act, not wait forever at the
+    // one-hour cap.
+    const a = new Aquarium(rand, tapWater(1000, 26.5, true));
+    const r = resident(1, rand);
+    r.life.sick = { disease: 0, amount: 5 }; // White Spot
+    a.addMedicine(1100, 3000);               // Green Remedy, label dose
+    live(a, DAY, [r]);
+    expect(r.life.sick?.amount ?? 0).toBeLessThan(5);
+    live(a, DAY, [r]);
+    expect(a.doses).toEqual([]);
+    expect(r.life.dead).toBeNull();
+  });
+
   it("a topped-up dose doesn't come out as an overdose", () => {
     const rand = makeRng(24);
     const a = new Aquarium(rand);
@@ -360,6 +437,20 @@ describe("review round 1", () => {
     a.water.o2 = 0;
     a.advanceMinutes(360, [r]);  // one catch-up step
     expect(r.life.dead?.cause).toBe(Cause.oxygen);
+  });
+
+  it("ignores a zero real-time step with a pending minute", () => {
+    const a = new Aquarium(makeRng(32));
+    pendingMinute(a);
+    a.advance(0, []);
+    expect(a.minutes).toBe(0);
+  });
+
+  it("ignores a zero minute step with a pending minute", () => {
+    const a = new Aquarium(makeRng(32));
+    pendingMinute(a);
+    a.advanceMinutes(0, []);
+    expect(a.minutes).toBe(0);
   });
 
   it("ignores an infinite time step", () => {
@@ -420,6 +511,19 @@ describe("water change", () => {
     expect(w.pH).toBeCloseTo(7.55, 9);
   });
 
+  it("mixes the requested fraction above one half", () => {
+    const w = tapWater(100, 26, true);
+    w.nitrate = 1000;
+    mixIn(w, tapWater(100, 26, true), 0.9);
+    expect(w.nitrate).toBeCloseTo(100, 6);
+  });
+  it("clamps a zero water change to the minimum fraction", () => {
+    const a = new Aquarium(makeRng(10));
+    a.food = 100;
+    a.changeWater(0, 26, []);
+    expect(a.food).toBe(99);
+  });
+
   it("caps oxygen at the mixed temperature's saturation", () => {
     // 36 °C water topped up with a quarter of 16 °C tap water: the mix
     // lands at 31 °C, which holds less than the blended oxygen.
@@ -455,10 +559,35 @@ describe("time", () => {
     const r = resident(1, makeRng(13));
     a.advanceMinutes(30 * DAY, [r]);
     expect(a.minutes).toBe(30 * DAY);
-    // It aged the whole time, up to the six-hour step it starved in.
+    // It aged the whole time, up to the six-hour step it starved in. The
+    // death is stamped at that step's start, so the age at the end of it
+    // is up to one step past the stamp.
     const lived = r.life.dead ? r.life.dead.at : 30 * DAY;
-    expect(r.life.age - DEFAULT_CARE.adultAge).toBeGreaterThanOrEqual(lived - 360);
-    expect(r.life.age - DEFAULT_CARE.adultAge).toBeLessThanOrEqual(lived);
+    expect(r.life.age - DEFAULT_CARE.adultAge).toBeGreaterThanOrEqual(lived);
+    expect(r.life.age - DEFAULT_CARE.adultAge).toBeLessThanOrEqual(lived + 360);
+  });
+
+  it("stamps a catch-up death at its chunk's start, a live death now", () => {
+    // Suffocating in the first catch-up chunk: the stamp is the chunk's
+    // start (minute 0), so syncLife reads minutes - at = 360 > 60 and
+    // finds the corpse sinking, not rising.
+    const a = new Aquarium(makeRng(34));
+    const r = resident(1, makeRng(34));
+    a.filter.power = 0;
+    a.water.o2 = 0;
+    a.advanceMinutes(360, [r]);
+    expect(r.life.dead?.cause).toBe(Cause.oxygen);
+    expect(r.life.dead?.at).toBe(0);
+    expect(a.minutes - r.life.dead!.at).toBe(360);
+    // Live running visits a minute at a time: the stamp is that minute
+    // (check at the moment of death, before more time runs).
+    const b = new Aquarium(makeRng(35));
+    const s = resident(1, makeRng(35));
+    b.filter.power = 0;
+    b.water.o2 = 0;
+    for (let i = 0; i < 200 && !s.life.dead; i++) b.advanceMinutes(1, [s]);
+    expect(s.life.dead?.cause).toBe(Cause.oxygen);
+    expect(b.minutes - s.life.dead!.at).toBe(1);
   });
 
   it("keeps partial minutes across saves, pauses and speed changes", () => {
@@ -498,6 +627,37 @@ describe("time", () => {
     expect(b.speed).toBe(2.5);
   });
 
+  it("preserves high filter dirt in a save", () => {
+    const a = new Aquarium(makeRng(14));
+    const b = Aquarium.fromJSON({ ...a.toJSON(), dirt: 75 }, makeRng(1));
+    expect(b.filter.dirt).toBe(75);
+  });
+  it("preserves tank minutes in a save", () => {
+    const a = new Aquarium(makeRng(14));
+    a.minutes = 123;
+    const b = Aquarium.fromJSON(JSON.parse(JSON.stringify(a)), makeRng(1));
+    expect(b.minutes).toBe(123);
+  });
+
+  it("restores filter, food and waste clocks from a save", () => {
+    const a = new Aquarium(makeRng(14));
+    a.food = 1;
+    a.waste = 2;
+    a.advanceMinutes(5, []);
+    const expected = { filter: 5, food: 5, waste: 5 };
+    expect(a.toJSON().clocks).toMatchObject(expected);
+    const b = Aquarium.fromJSON(JSON.parse(JSON.stringify(a)), makeRng(1));
+    expect(b.toJSON().clocks)
+      .toEqual({ filter: 5, food: 5, waste: 5, feeder: 5 });
+  });
+
+  it("restores uneaten food in a save", () => {
+    const a = new Aquarium(makeRng(14));
+    a.food = 4;
+    const b = Aquarium.fromJSON(JSON.parse(JSON.stringify(a)), makeRng(1));
+    expect(b.food).toBe(4);
+  });
+
   it("keeps a restored frozen tank safe during a long absence", () => {
     const a = new Aquarium(makeRng(14));
     a.setSpeed(0);
@@ -520,5 +680,67 @@ describe("time", () => {
     expect(b.water.temp).toBe(26.5);
     expect(b.speed).toBe(100);
     expect(b.doses).toEqual([]);
+  });
+});
+
+describe("breathing (C25-15)", () => {
+  it("keeps the established hourly carbon dioxide output", () => {
+    const a = new Aquarium(makeRng(36));
+    const r = resident(1, makeRng(36));
+    a.filter.power = 0;            // no aeration: O2 only falls
+    const w = a.water;
+    const o2Before = w.o2, co2Before = w.co2;
+    a.advanceMinutes(60, [r]);     // a live hour
+    const dO2 = w.o2 - o2Before, dCO2 = w.co2 - co2Before;
+    expect(dO2).toBeLessThan(0);
+    const expected = (w.temp * 0.0076 + 0.0496) * r.weight * 0.096 / 20;
+    expect(dCO2).toBeCloseTo(expected, 5);
+  });
+});
+
+describe("auto-feeder", () => {
+  const feeds = (a: Aquarium): number =>
+    a.events.filter((e) => e.kind === "feed").length;
+
+  it("trips every 45 minutes of aquarium time while live", () => {
+    const a = new Aquarium(makeRng(41));
+    live(a, 44, []);
+    expect(feeds(a)).toBe(0);
+    live(a, 1, []);
+    expect(feeds(a)).toBe(1);
+    live(a, 45, []);
+    expect(feeds(a)).toBe(2);
+  });
+
+  it("follows the speed setting, not wall-clock time", () => {
+    const a = new Aquarium(makeRng(42));
+    a.setSpeed(100);
+    a.advance(27, []); // 27 real seconds at 100x = 45 aquarium minutes
+    expect(a.minutes).toBeCloseTo(45);
+    expect(feeds(a)).toBe(1);
+  });
+
+  it("stands still at speed 0 (frozen)", () => {
+    const a = new Aquarium(makeRng(43));
+    a.setSpeed(0);
+    a.advance(DAY * 60, []);
+    expect(a.minutes).toBe(0);
+    expect(feeds(a)).toBe(0);
+  });
+
+  it("drops once per catch-up chunk over a long absence, not per missed interval", () => {
+    const a = new Aquarium(makeRng(44));
+    a.advanceMinutes(7 * DAY, []); // 28 six-hour chunks, 224 missed intervals
+    expect(feeds(a)).toBe(28);
+  });
+
+  it("keeps its place in the cycle across a save", () => {
+    const a = new Aquarium(makeRng(45));
+    live(a, 30, []);
+    const b = Aquarium.fromJSON(JSON.parse(JSON.stringify(a)), makeRng(1));
+    live(b, 14, []);
+    expect(feeds(b)).toBe(0);
+    live(b, 1, []);
+    expect(feeds(b)).toBe(1);
   });
 });

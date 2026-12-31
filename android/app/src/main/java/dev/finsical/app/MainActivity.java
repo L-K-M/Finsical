@@ -26,7 +26,9 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
 import android.webkit.RenderProcessGoneDetail;
@@ -106,7 +108,7 @@ public final class MainActivity extends Activity {
     private ShellClient client;
     private final ShellChromeClient chrome = new ShellChromeClient();
     private SmokeTest smoke;
-    /** Registered while a panel is open, on API 33+; see syncBackCallback. */
+    /** Registered while a panel is open, on API 33+; see onPanelsChanged. */
     private OnBackInvokedCallback panelBack;
     // Back to the UI thread from PageBridge (WebView's JavaBridge thread)
     // and from the thread that writes a saved file.
@@ -128,6 +130,10 @@ public final class MainActivity extends Activity {
      * thread only.
      */
     private static final RestartLimiter RENDERER_RESTARTS = new RestartLimiter();
+    /** Crash pages shown since the tank page last loaded fine; from the
+     *  second in a row the page offers "Start with an Empty Tank". Static:
+     *  the renderer loss kills the WebViews, not the Activity. */
+    private static int crashPagesShown;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -144,8 +150,10 @@ public final class MainActivity extends Activity {
         }
 
         client = new ShellClient(new AssetServer(getAssets()));
-        panels = new PanelLayer(this, this::syncBackCallback);
+        panels = new PanelLayer(this, this::onPanelsChanged);
         tank = newWebView(Role.TANK);
+        // Drags that miss every panel go to the tank's drop import.
+        panels.attachTank(tank);
         // Before the first load, which is when it appears on the page. The
         // tank only: popups lose interfaces when WebView binds them.
         tank.addJavascriptInterface(new PageBridge(), BlobDownload.INTERFACE_NAME);
@@ -186,14 +194,24 @@ public final class MainActivity extends Activity {
     }
 
     private void showProblem(String message) {
+        showProblem(message, false);
+    }
+
+    /** A full-screen message; `bottom` pins it under the crash page panel. */
+    private void showProblem(String message, boolean bottom) {
         TextView text = new TextView(this);
         text.setText(message);
         text.setTextColor(Color.WHITE);
         text.setTextSize(TypedValue.COMPLEX_UNIT_SP, MESSAGE_TEXT_SP);
-        text.setGravity(Gravity.CENTER);
+        text.setGravity(bottom ? Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL
+                               : Gravity.CENTER);
         int padding = Math.round(MESSAGE_PADDING_DP * getResources().getDisplayMetrics().density);
         text.setPadding(padding, padding, padding, padding);
-        root.addView(text, matchParent());
+        FrameLayout.LayoutParams lp = matchParent();
+        if (bottom) {
+            lp.gravity = Gravity.BOTTOM;
+        }
+        root.addView(text, lp);
     }
 
     /**
@@ -313,9 +331,10 @@ public final class MainActivity extends Activity {
 
     /**
      * The tank page's way back to the shell, as window.FinsicalAndroid
-     * (BlobDownload.INTERFACE_NAME); only the reader script calls it.
-     * WebView calls these methods on its JavaBridge thread while the page
-     * waits for them to return, so they only hand over to the UI thread.
+     * (BlobDownload.INTERFACE_NAME); the download reader script and the
+     * keep-screen-on switch call it. WebView calls these methods on its
+     * JavaBridge thread while the page waits for them to return, so they
+     * only hand over to the UI thread.
      */
     private final class PageBridge {
         @JavascriptInterface
@@ -334,6 +353,27 @@ public final class MainActivity extends Activity {
                 if (kind.isPresent()) {
                     Log.e(LOG_TAG, "The tank page could not read a download: " + reason);
                     toast(failedMessage(kind.get()));
+                }
+            });
+        }
+
+        /**
+         * The Preferences "Keep screen on" switch (web/keepscreen.ts):
+         * hold FLAG_KEEP_SCREEN_ON while on, so the tank runs all day
+         * without the screen sleeping. The page re-applies the saved
+         * flag at every launch, so a recreated Activity comes back too.
+         */
+        @JavascriptInterface
+        public void keepScreenOn(boolean on) {
+            mainHandler.post(() -> {
+                Window window = getWindow();
+                if (window == null) {
+                    return;
+                }
+                if (on) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 }
             });
         }
@@ -626,19 +666,34 @@ public final class MainActivity extends Activity {
      * while a panel is open: an enabled callback would otherwise take Back
      * from the system and suppress the predictive back-to-home animation.
      */
-    private void syncBackCallback(int visiblePanels) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            return;
+    private void onPanelsChanged(int visiblePanels, boolean tankCovered) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            OnBackInvokedDispatcher dispatcher = getOnBackInvokedDispatcher();
+            if (visiblePanels > 0 && panelBack == null) {
+                panelBack = () -> panels.closeTop();
+                dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, panelBack);
+            } else if (visiblePanels == 0 && panelBack != null) {
+                dispatcher.unregisterOnBackInvokedCallback(panelBack);
+                panelBack = null;
+            }
         }
-        OnBackInvokedDispatcher dispatcher = getOnBackInvokedDispatcher();
-        if (visiblePanels > 0 && panelBack == null) {
-            panelBack = () -> panels.closeTop();
-            dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, panelBack);
-        } else if (visiblePanels == 0 && panelBack != null) {
-            dispatcher.unregisterOnBackInvokedCallback(panelBack);
-            panelBack = null;
-        }
+        applyLifecycle(tankCovered ? LifecycleOrder.Event.PANELS_COVERED
+                                   : LifecycleOrder.Event.PANELS_UNCOVERED);
     }
+
+    // While the visible panels together cover the whole tank, pause the
+    // tank's WebView: the page then gets its hidden visibilitychange —
+    // saves the tank, suspends audio, stops the rAF loop — instead of
+    // simulating at full rate where nobody can see it. Panels centred on
+    // a big screen leave tank visible beside them, and then the tank
+    // keeps running. The panels do not need the running page: they talk
+    // over the BroadcastChannel bus (delivered while hidden) and share
+    // localStorage/IndexedDB, and the tank answers their hellos and
+    // mutations on message events, not timers. Resuming needs no
+    // catch-up: the page clamps a long frame gap to a couple of ticks.
+    // Never pauseTimers(): it is global to every WebView in the process,
+    // panels included. Applied through LifecycleOrder's PANELS_* events
+    // (see applyLifecycle), so the pause order is pinned in one place.
 
     // API 24-32 only: with enableOnBackInvokedCallback, API 33+ sends Back
     // to panelBack and never calls this, which is what GestureBackNavigation
@@ -660,19 +715,86 @@ public final class MainActivity extends Activity {
     // keep swimming there. A paused WebView's page is hidden, so the page
     // saves the tank and suspends its audio. Never pauseTimers(): it is
     // global to every WebView in the process.
+    //
+    // Saving is different from pausing and happens in onPause too: the
+    // page's own hidden-save is a queued task that a background process
+    // kill can beat, while this call runs while the process is alive.
+    // Saving while still visible (multi-window) is harmless — it just
+    // writes the current state.
+    @Override
+    protected void onPause() {
+        super.onPause();
+        applyLifecycle(LifecycleOrder.Event.PAUSE);
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (TankSave.onTrimMemory(level)) {
+            applyLifecycle(LifecycleOrder.Event.TRIM_LOW);
+        }
+    }
+
+    // The one order of lifecycle effects, pinned by LifecycleOrderTest
+    // and shared with #567's panel pause: SAVE before any pause on the
+    // way out, RESUME_ALL before any panel pause on the way in.
+    private final LifecycleOrder lifecycle = new LifecycleOrder();
+
+    private void applyLifecycle(LifecycleOrder.Event event) {
+        for (LifecycleOrder.Effect effect : lifecycle.handle(event)) {
+            switch (effect) {
+                case SAVE:
+                    saveTankNow();
+                    break;
+                case PAUSE_ALL:
+                    for (WebView view : webViews()) {
+                        view.onPause();
+                    }
+                    break;
+                case RESUME_ALL:
+                    for (WebView view : webViews()) {
+                        view.onResume();
+                    }
+                    break;
+                case PAUSE_TANK:
+                    if (tank != null) {
+                        tank.onPause();
+                    }
+                    break;
+                case RESUME_TANK:
+                    if (tank != null) {
+                        tank.onResume();
+                    }
+                    break;
+                default:
+                    // CLEAR_PANEL_PAUSE needs no view call: LifecycleOrder
+                    // already cleared its own flag.
+                    break;
+            }
+        }
+    }
+
+    /** Ask the tank page to save now; see TankSave.SCRIPT. */
+    private void saveTankNow() {
+        WebView view = tank;
+        if (view != null) {
+            view.evaluateJavascript(TankSave.SCRIPT, null);
+        }
+    }
+
     @Override
     protected void onStart() {
         super.onStart();
-        for (WebView view : webViews()) {
-            view.onResume();
+        applyLifecycle(LifecycleOrder.Event.START);
+        // A panel may still be open from before the stop: re-apply.
+        if (panels != null && panels.tankCovered()) {
+            applyLifecycle(LifecycleOrder.Event.PANELS_COVERED);
         }
     }
 
     @Override
     protected void onStop() {
-        for (WebView view : webViews()) {
-            view.onPause();
-        }
+        applyLifecycle(LifecycleOrder.Event.STOP);
         super.onStop();
     }
 
@@ -724,8 +846,24 @@ public final class MainActivity extends Activity {
         }
         destroyWebViews();
         if (!RENDERER_RESTARTS.allowRestart(SystemClock.elapsedRealtime())) {
-            Log.e(LOG_TAG, "The WebView renderer keeps failing; not restarting");
-            showProblem(getString(R.string.renderer_keeps_failing));
+            // Past the cap the window would stay blank: show the crash
+            // page instead — a plain sentence, Try Again (a manual retry
+            // with a fresh limiter window) and Export the last saved tank
+            // (the page is on the app origin, so it shares the save's
+            // localStorage and the blob download reaches the save picker
+            // like Take a Picture's).
+            Log.e(LOG_TAG, "The WebView renderer keeps failing; showing the crash page");
+            RENDERER_RESTARTS.reset();
+            crashPagesShown++;
+            tank = newWebView(Role.TANK);
+            tank.addJavascriptInterface(new PageBridge(), BlobDownload.INTERFACE_NAME);
+            root.addView(tank, matchParent());
+            tank.loadUrl(AppOrigin.CRASHED_URL + "?failures=" + crashPagesShown);
+            tank.requestFocus();
+            // The advice sentence stays under the panel (it is Android-only:
+            // update Android System WebView if this keeps happening).
+            showProblem(getString(R.string.renderer_keeps_failing), true);
+            restarting = false;
             return;
         }
         recreate();
@@ -840,6 +978,11 @@ public final class MainActivity extends Activity {
 
         @Override
         public void onPageFinished(WebView view, String url) {
+            // A tank page that loaded fine resets the crash-page count.
+            if (view == tank && url != null &&
+                url.split("\\?")[0].equals(AppOrigin.START_URL)) {
+                crashPagesShown = 0;
+            }
             if (view == tank && smoke != null) {
                 smoke.onTankLoaded(view);
             }

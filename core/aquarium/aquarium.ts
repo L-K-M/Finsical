@@ -18,6 +18,7 @@
  */
 import type { SpeciesCare } from "../data/species.js";
 import { dissolveRate, medicineById } from "./disease.js";
+import type { Medicine } from "./disease.js";
 import {
   Cause, eat, lowerHealth, shock, startSickness, stepAge,
   stepHunger, stepSickness, stepWaterHealth, cure, randInt,
@@ -42,7 +43,10 @@ export interface Resident {
 export type AquariumEvent =
   | { kind: "died"; fish: number; cause: number }
   | { kind: "sick"; fish: number; disease: number }
-  | { kind: "recovered"; fish: number; disease: number };
+  | { kind: "recovered"; fish: number; disease: number }
+  /** The scheduled feeder tripped. The view drops the pellets; during
+   * catch-up at most one event fires per chunk, not per missed interval. */
+  | { kind: "feed" };
 
 export interface Heater { watts: number; min: number; max: number; target: number }
 export interface Filter { power: number; dirt: number }
@@ -62,11 +66,30 @@ const WASTE_NH3 = 0.05;
 /** Most minutes a dose banks toward a release (an hour: 72 ml of a
  * medicine). */
 const MAX_DOSE_CLOCK = 60;
+
+/** The clock cap for one dose in a tank of `litres`: an hour, or more in
+ * a tank so large that one hour's release could never reach an acting
+ * concentration (strength x ml / litres >= 1). The cap keeps a top-up
+ * from releasing the whole backlog at once as an overdose, while still
+ * letting a dose that is strong enough for the tank in total act. */
+function doseClockCap(med: Medicine, litres: number): number {
+  if (med.kind !== 1) return MAX_DOSE_CLOCK;
+  const strength = Math.min(med.strength, 10);
+  const need = Math.ceil(litres / strength); // ml for a concentration >= 1
+  // +1 so floor(cap x rate) still reaches `need`.
+  return Math.max(MAX_DOSE_CLOCK,
+                  Math.ceil(need / dissolveRate(med.kind)) + 1);
+}
 /** Catch-up chunk, simulated minutes (the original's 21600 s ÷ speed). */
 const CATCH_UP_CHUNK = 360;
 /** Live running visits every routine once per simulated minute; a gap
  * longer than this is replayed in catch-up chunks instead. */
 const LIVE_LIMIT = 60;
+/** The auto-feeder's interval, simulated minutes. Like every routine it
+ * keeps its own clock, so it agrees with hunger at any speed and across
+ * catch-up — the view used to schedule it on swim ticks, which starved
+ * fish at high speeds and kept feeding a frozen tank. */
+export const FEED_INTERVAL_MIN = 45;
 export const MAX_SPEED = 100;
 
 const clamp = (v: number, lo: number, hi: number): number =>
@@ -95,7 +118,13 @@ export class Aquarium {
 
   private rand: () => number;
   private carry = 0;
-  private clocks = { filter: 0, food: 0, waste: 0 };
+  private clocks = { filter: 0, food: 0, waste: 0, feeder: 0 };
+  /** The simulated minute events fired now are stamped with: the start
+   * of the visit in progress, so a death inside a catch-up chunk is not
+   * stamped at the chunk's end (which made syncLife read it as "just
+   * died" and float the corpse up instead of finding it sunk). Between
+   * visits — host calls like changeWater — it is the current minute. */
+  private eventAt = 0;
 
   constructor(rand: () => number, water?: Water) {
     this.rand = rand;
@@ -128,10 +157,13 @@ export class Aquarium {
       this.carry -= 1;
       this.visit(1, fish, false);
     }
+    // Outside a visit, events stamp the current minute.
+    this.eventAt = this.minutes;
   }
 
   /** One pass over every routine, `m` more minutes accumulated. */
   private visit(m: number, fish: readonly Resident[], catchUp: boolean): void {
+    this.eventAt = this.minutes;
     this.minutes += m;
     const w = this.water;
     // Chlorine gasses off: 1.1 mg/L over 4 days lit, 7 dark.
@@ -150,6 +182,17 @@ export class Aquarium {
     for (const d of [...this.doses]) {
       d.clock += m;
       if (this.stepDose(d, fish, catchUp) === "applied") d.clock = 0;
+    }
+    this.clocks.feeder += m;
+    if (this.clocks.feeder >= FEED_INTERVAL_MIN) {
+      if (catchUp)
+        // A long absence crosses many intervals; one trip per catch-up
+        // chunk keeps the supply coming without a burst of pinches.
+        this.clocks.feeder %= FEED_INTERVAL_MIN;
+      else
+        // Live visits are one minute, so the clock crosses by one.
+        this.clocks.feeder -= FEED_INTERVAL_MIN;
+      this.events.push({ kind: "feed" });
     }
   }
 
@@ -171,8 +214,11 @@ export class Aquarium {
   private stepFilter(m: number, catchUp: boolean): Step {
     if (m < 10 && !catchUp) return "wait";
     const w = this.water, f = this.filter, dirt = f.dirt;
-    const eff = dirt < 10 ? dirt * 0.0005
-      : dirt < 50 ? dirt * 0.00075 : (100 - dirt) * 0.0005;
+    // Efficiency is one tent peaking at dirt 50 (ORIGINAL-SIM: rises with
+    // dirt to a peak just under 50%, falls to 0 when clogged) — the
+    // piecewise port had cliffs at both joins (0.50%→0.75% at 10,
+    // 3.75%→2.50% at 50).
+    const eff = dirt < 50 ? dirt * 0.00075 : (100 - dirt) * 0.00075;
     const nh3 = Math.min(m * f.power / 1440 * eff, w.ammonia);
     const k = m / 1440 * f.power * 8e-5 * (100 - dirt);
     let trapped = 0;
@@ -283,8 +329,10 @@ export class Aquarium {
       return "applied";
     }
     // A dose too weak for the tank waits to act; cap what it banks so a
-    // top-up can't release the backlog at once as an overdose.
-    d.clock = Math.min(d.clock, MAX_DOSE_CLOCK);
+    // top-up can't release the backlog at once as an overdose — but high
+    // enough that a dose strong enough for the tank in total can still
+    // reach an acting concentration in one release.
+    d.clock = Math.min(d.clock, doseClockCap(med, this.water.litres));
     const n = Math.min(Math.floor(d.clock * dissolveRate(med.kind)), d.ml);
     if (n < 1) return "wait";
     // Medicines don't act on fish during catch-up; the original kept
@@ -337,7 +385,7 @@ export class Aquarium {
       care: r.care, rand: this.rand, weight: r.weight,
       events: {
         died: (cause) => {
-          if (r.life.dead) r.life.dead.at = this.minutes;
+          if (r.life.dead) r.life.dead.at = this.eventAt;
           this.events.push({ kind: "died", fish: r.id, cause });
         },
         sick: (disease) => this.events.push({ kind: "sick", fish: r.id, disease }),
@@ -387,7 +435,9 @@ export class Aquarium {
         ["temp", d.temp], ["chlorine", d.chlorine / L],
         ["ammonia", d.ammonia / L], ["nitrate", d.nitrate / L],
         ["CO2", d.co2 / L], ["pH", d.pH],
-        ["mineral", (d.calcium + d.magnesium) / L], ["gH", d.gH],
+        // The same truncated total waterReadings reads, so the shock and
+        // the reading agree (C25-14).
+        ["mineral", Math.trunc(d.calcium + d.magnesium) / L], ["gH", d.gH],
       ];
       for (const [k, v] of steps) if (shock(l, k, v, ctx) === "died") break;
     }
@@ -455,7 +505,7 @@ export class Aquarium {
     if (typeof o.carry === "number" && o.carry >= 0 && o.carry < 1)
       a.carry = o.carry;
     const c = (o.clocks ?? {}) as Partial<Record<string, unknown>>;
-    for (const k of ["filter", "food", "waste"] as const)
+    for (const k of ["filter", "food", "waste", "feeder"] as const)
       a.clocks[k] = num(c[k], 0, 1e6, 0);
     if (Array.isArray(o.doses))
       for (const d of o.doses as unknown[]) {
@@ -463,9 +513,12 @@ export class Aquarium {
         if (typeof x.medicine === "number" && medicineById(x.medicine) &&
             a.addMedicine(x.medicine, num(x.ml, 0, 1e5, 0))) {
           const dose = a.doses.find((y) => y.medicine === x.medicine)!;
-          dose.clock = num(x.clock, 0, MAX_DOSE_CLOCK, 0);
+          dose.clock = num(x.clock, 0,
+                           doseClockCap(medicineById(x.medicine)!,
+                                        a.water.litres), 0);
         }
       }
+    a.eventAt = a.minutes;
     return a;
   }
 }
@@ -481,5 +534,5 @@ export interface SavedAquarium {
   minutes: number;
   /** Fraction of the next simulated minute. Absent from older saves. */
   carry?: number;
-  clocks: { filter: number; food: number; waste: number };
+  clocks: { filter: number; food: number; waste: number; feeder: number };
 }

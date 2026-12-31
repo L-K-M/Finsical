@@ -162,6 +162,9 @@ class TestSmokeRecovery(unittest.TestCase):
         smoke._boot = "old"
         smoke._begin(self.Step.PICTURE)
         self.assertTrue(smoke.picture_offered("shot.png", b"png"))
+        self.assertIs(smoke._step, self.Step.EXPORT)
+        self.assertEqual(app.actions, [("export-tank", None)])
+        self.assertTrue(smoke.tank_export_offered("tank.fins", '{"v":2}'))
         self.assertIs(smoke._step, self.Step.HANG)
         self.assertEqual(smoke._hung_boot, "old")
         script, _done = app.tank.page.evaluations[-1]

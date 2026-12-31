@@ -26,4 +26,10 @@ final class RestartLimiter {
         times.addLast(nowMs);
         return times.size() <= LIMIT;
     }
+
+    /** Clears the window: the crash page's Try Again is a manual retry and
+     *  gets a fresh set of attempts. */
+    void reset() {
+        times.clear();
+    }
 }

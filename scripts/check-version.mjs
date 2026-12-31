@@ -15,7 +15,7 @@ const read = (path) => readFileSync(join(root, path), "utf8");
 
 /** The first capture group of `pattern` in `path`, or null when absent. */
 function find(path, pattern) {
-  return read(path).match(pattern)?.[1] ?? null;
+  return read(path).match(pattern)?.[1]?.trim() ?? null;
 }
 
 const sources = [

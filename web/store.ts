@@ -2,10 +2,11 @@
  * Persistent local cache (IndexedDB). Two stores:
  *  - "packs": raw add-on/zip bytes keyed by fetch URL. archive.org
  *    entries are immutable per URL, so entries never expire.
- *  - "meta": small JSON records (listing pages), timestamped — callers
- *    decide freshness and stale fallback. Also holds user-supplied data
- *    (imported 'snd ' WAVs) that must NOT be LRU-evicted like the
- *    packs cache.
+ *  - "meta": small JSON records, timestamped — callers decide freshness
+ *    and stale fallback. Cached listing pages live under "page:" keys
+ *    with "pagestat:" stats and are trimmed oldest-first (pageGet/
+ *    pagePut). Also holds user-supplied data (imported 'snd ' WAVs)
+ *    that must NOT be LRU-evicted like the packs cache.
  * Both app webviews share one origin, so a pack fetched for the
  * panel's preview is already local when the tank page installs it —
  * and launch-time restores of installed add-ons go fully offline.
@@ -284,6 +285,144 @@ export function metaGet<T>(key: string): Promise<T | null> {
 }
 export function metaPut(key: string, val: unknown): Promise<unknown> {
   return rw("meta", "readwrite", (s) => s.put(val, key));
+}
+
+// ---- cached listing pages (L-06) ---------------------------------------
+// Listing HTML persists under a `page:` key with a `pagestat:` stat
+// ({bytes, at}) in the same store, so the cache is trimmed like the
+// packs are: oldest first, under a byte budget and a count cap. Before
+// the prefix existed, pages sat under their raw URL with no stat and
+// were never trimmed; pageGet migrates them on first hit.
+export const PAGE_PREFIX = "page:";
+const PAGE_STAT_PREFIX = "pagestat:";
+/** Listing HTML is a few hundred KB per collection at most; the catalog
+ *  is fixed, so these caps bound the store explicitly rather than by
+ *  hope. */
+const PAGE_BUDGET = 8 * 1024 * 1024;
+const PAGE_MAX = 64;
+
+/** A cached listing page's record. */
+export interface StoredPage { t: number; html: string }
+/** Structured-clone size estimate of a page record (UTF-16 chars). */
+function pageBytes(p: StoredPage): number {
+  return 16 + p.html.length * 2;
+}
+
+/** A listing stat considered for eviction. */
+export interface PageStat { key: string; bytes: number; at: number }
+
+/** The stat keys to evict so the page cache stays within `budget` bytes
+ *  and `max` entries: oldest `at` first. The newest entry never evicts
+ *  — trimPages runs right after the newest page was written, and an
+ *  over-budget page would otherwise be dropped at once. Pure, for
+ *  tests. */
+export function planPageEvict(stats: readonly PageStat[],
+                              budget: number, max: number): string[] {
+  const sorted = [...stats].sort((a, b) => a.at - b.at);
+  let total = 0;
+  for (const s of stats) total += s.bytes;
+  const drop: string[] = [];
+  // All but the newest are candidates, oldest first.
+  for (const s of sorted.slice(0, -1)) {
+    if (total <= budget && stats.length - drop.length <= max) break;
+    drop.push(s.key);
+    total -= s.bytes;
+  }
+  return drop;
+}
+
+/** Read a cached listing page, refreshing its stat's age on hit so
+ *  eviction is least-recently-used. Legacy raw-URL entries (written
+ *  before the page: prefix) are migrated on first hit. */
+export function pageGet(page: string): Promise<StoredPage | null> {
+  const key = PAGE_PREFIX + page;
+  const got = rw<StoredPage>("meta", "readonly", (s) => s.get(key));
+  void got.then((d) => {
+    if (d) {
+      rw("meta", "readwrite", (s) =>
+        s.put({ bytes: pageBytes(d), at: Date.now() },
+              PAGE_STAT_PREFIX + page)).catch(() => {});
+      return;
+    }
+    // Legacy: the page sat under its raw URL with no stat.
+    rw<StoredPage>("meta", "readonly", (s) => s.get(page)).then((old) => {
+      if (!old || typeof old.html !== "string") return;
+      void transact("meta", "readwrite").then((tx) => {
+        if (!tx) return;
+        try {
+          const m = tx.objectStore("meta");
+          m.put(old, key);
+          m.put({ bytes: pageBytes(old), at: Date.now() },
+                PAGE_STAT_PREFIX + page);
+          m.delete(page); // raw URL key goes — it is now under page:
+        } catch { /* best-effort */ }
+      });
+    }).catch(() => {});
+  });
+  return got;
+}
+
+/** Store a listing page with its stat in one transaction, then trim
+ *  the page cache. Fire-and-forget for callers, like packPut. */
+export function pagePut(page: string, rec: StoredPage): Promise<unknown> {
+  askPersist();
+  const key = PAGE_PREFIX + page;
+  const put = transact("meta", "readwrite").catch(() => null)
+    .then((tx) => tx && new Promise<unknown>((res) => {
+      try {
+        const m = tx.objectStore("meta");
+        m.put(rec, key);
+        m.put({ bytes: pageBytes(rec), at: Date.now() },
+              PAGE_STAT_PREFIX + page);
+        tx.oncomplete = () => res(true);
+        tx.onerror = (e) => { e.stopPropagation(); };
+        tx.onabort = () => res(null);
+      } catch { res(null); }
+    }));
+  void put.then((ok) => {
+    if (ok == null) return;
+    void trimPages().catch(() => {});
+  });
+  return put;
+}
+
+/** Evict cached listing pages oldest-first until the cache is within
+ *  PAGE_BUDGET bytes and PAGE_MAX entries. Best-effort, like
+ *  trimPacks. */
+async function trimPages(): Promise<void> {
+  try {
+    const tx = await transact("meta", "readwrite");
+    if (!tx) return;
+    await new Promise<void>((res) => {
+      tx.oncomplete = tx.onabort = () => res();
+      tx.onerror = (e) => { e.stopPropagation(); };
+      const meta = tx.objectStore("meta");
+      // Range-bound to stat keys — an unscoped getAll would
+      // deserialize every page body on each trim.
+      const range = IDBKeyRange.bound(PAGE_STAT_PREFIX,
+                                     PAGE_STAT_PREFIX + "\uffff");
+      const vals = meta.getAll(range);
+      vals.onsuccess = () => {
+        const keys = meta.getAllKeys(range);
+        keys.onsuccess = () => {
+          const stats: PageStat[] = [];
+          keys.result.forEach((k, i) => {
+            if (typeof k !== "string" || !k.startsWith(PAGE_STAT_PREFIX))
+              return;
+            const v = vals.result[i] as
+              { bytes?: unknown; at?: unknown } | undefined;
+            stats.push({ key: k.slice(PAGE_STAT_PREFIX.length),
+                         bytes: typeof v?.bytes === "number" ? v.bytes : 0,
+                         at: typeof v?.at === "number" ? v.at : 0 });
+          });
+          for (const k of planPageEvict(stats, PAGE_BUDGET, PAGE_MAX)) {
+            meta.delete(PAGE_PREFIX + k);
+            meta.delete(PAGE_STAT_PREFIX + k);
+          }
+        };
+      };
+    });
+  } catch { /* trimming is best-effort */ }
 }
 
 // User-imported 'snd ' sets, WAV-wrapped, keyed under one record.

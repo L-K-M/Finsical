@@ -74,8 +74,16 @@ export function packResources(d: Uint8Array): PackResource[] {
 
   const out: PackResource[] = [];
   let mapped = true;
+  // A well-formed map's reference lists occupy distinct bytes past the
+  // type entries, so the total ref count can't exceed what the file
+  // holds there. A crafted map points many types at one ref list, which
+  // would otherwise multiply into (types x refs) records from a small
+  // file; cut the scan off at the size-derived bound instead.
+  const maxRefs = Math.floor((d.length - m - 30) / 12);
+  let refsRead = 0;
   for (const t of types) {
     for (let j = 0; j < t.count && mapped; j++) {
+      if (++refsRead > maxRefs) { mapped = false; break; }
       const r = t.refs + j * 12;
       if (r + 12 > d.length) { mapped = false; break; }
       const noff = u16(d, r + 2);

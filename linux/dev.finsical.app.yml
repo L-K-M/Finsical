@@ -13,6 +13,7 @@ finish-args:
   # above, on every desktop and where you left it (x11.py). On Wayland
   # it is a native Wayland window.
   - --socket=fallback-x11
+  # The global menu uses the app's own name on the filtered session bus.
   # WebKit's GPU rendering.
   - --device=dri
   - --socket=pulseaudio

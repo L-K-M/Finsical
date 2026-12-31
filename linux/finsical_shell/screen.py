@@ -52,10 +52,6 @@ def _work_area(monitor: Gdk.Monitor) -> Rect:
     return _rect(monitor.get_geometry())
 
 
-def monitor_rects(display: Gdk.Display) -> list[Rect]:
-    return [_rect(m.get_geometry()) for m in _monitors(display)]
-
-
 def work_areas(display: Gdk.Display) -> list[Rect]:
     return [_work_area(m) for m in _monitors(display)]
 

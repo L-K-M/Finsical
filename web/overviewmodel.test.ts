@@ -112,6 +112,48 @@ describe("itemsOf", () => {
     expect(kelp).toBeDefined();
     expect(kelp?.use).toBeUndefined();
   });
+
+  it("groups a dropped folder's or disc image's files under one row", () => {
+    // 300 pictures unpacked from Test.dmg all sit under local:Test.dmg/:
+    // the list gets one row for the image, and its Remove takes them
+    // all in one step (the trailing-slash url is the group marker).
+    const fromImage = Array.from({ length: 300 }, (_, i) => ({
+      section: "backgrounds" as const, inner: `b${i}.bmp`,
+      url: `local:Test.dmg/Backdrops/b${i}.bmp`,
+    }));
+    const items = itemsOf({ ...STATE, addons: [
+      ...fromImage,
+      { section: "fish", inner: "Guppy.fsh",
+        url: "local:Test.dmg/fish/Guppy.fsh" },
+      { section: "gravel", inner: "Blue.grv", url: "u:blue" },
+      { section: "fish", inner: "tang.fsh", url: "u:tang" },
+      { section: "backgrounds", inner: "loose.bmp", url: "local:loose.bmp" },
+    ] });
+    const group = items.find((i) => i.name === "Test.dmg");
+    expect(group).toBeDefined();
+    expect(group!.kind).toBe("Disc image");
+    expect(group!.status).toBe("301 files");
+    expect(group!.remove).toEqual({ op: "removeAddon", url: "local:Test.dmg/" });
+    // Single dropped files (no slash) stay their own rows.
+    expect(items.some((i) => i.name === "loose.bmp" &&
+      i.remove.op === "removeAddon" && i.remove.url === "local:loose.bmp"))
+      .toBe(true);
+    // Remote add-ons never group.
+    expect(items.filter((i) => i.remove.url === "u:blue")).toHaveLength(1);
+    // 300 image files + the fish pack count as one row, plus the rest.
+    expect(items.filter((i) => i.remove.op === "removeAddon")).toHaveLength(4);
+  });
+
+  it("calls a dropped folder's group row a Folder, not a Disc image", () => {
+    const items = itemsOf({ ...STATE, addons: [
+      { section: "fish", inner: "a.fsh", url: "local:My Packs/a.fsh" },
+      { section: "fish", inner: "b.fsh", url: "local:My Packs/b.fsh" },
+    ] });
+    const g = items.find((i) => i.name === "My Packs");
+    expect(g!.kind).toBe("Folder");
+    expect(g!.status).toBe("2 files");
+    expect(g!.remove).toEqual({ op: "removeAddon", url: "local:My Packs/" });
+  });
 });
 
 describe("sortItems", () => {
@@ -213,6 +255,31 @@ describe("sortItems", () => {
     expect(rows.map((i) => i.name)).toEqual(["Mort", "Zombie", "Alive"]);
     expect(rows[0]!.status).toMatch(/^Dead/);
     expect(rows[1]!.status).toMatch(/^Sick/);
+  });
+  it("shows Weak for a low-health fish that is not yet sick", () => {
+    const items = itemsOf({ ...STATE, addons: [], fish: [
+      { id: 1, species: "Guppy", hunger: 0.2, state: "drift", health: 20 },
+    ] });
+    expect(items[0]!.status).toBe("Weak, full");
+  });
+  it("sorts weak fish between sick and healthy", () => {
+    const rows = sortItems(itemsOf({ ...STATE, addons: [], fish: [
+      { id: 1, species: "Alive", hunger: 0.2, state: "drift", health: 80 },
+      { id: 2, species: "Weakling", hunger: 0.2, state: "drift",
+        health: 20 },
+      { id: 3, species: "Sicky", hunger: 0.2, state: "drift", health: 20,
+        sick: 0 },
+      { id: 4, species: "Mort", hunger: 0.2, state: "dead", dead: 1 },
+    ] }), "status");
+    expect(rows.map((i) => i.name))
+      .toEqual(["Mort", "Sicky", "Weakling", "Alive"]);
+    expect(rows[2]!.status).toBe("Weak, full");
+  });
+  it("a weak fish still shows its hunger band", () => {
+    const items = itemsOf({ ...STATE, addons: [], fish: [
+      { id: 1, species: "Guppy", hunger: 0.9, state: "seek", health: 20 },
+    ] });
+    expect(items[0]!.status).toBe("Weak, starving");
   });
   it("defaults to ascending, as a first click on a column does", () => {
     expect(sortItems(items, "name")).toEqual(sortItems(items, "name", 1));

@@ -4,7 +4,7 @@ import { fishThumbKey } from "./bus.js";
 import type { BusMsg } from "./bus.js";
 import type { Importable } from "./import.js";
 import type { FishState } from "../core/sim.js";
-import { conditionLabel } from "./lifecopy.js";
+import { conditionLabel, isWeak } from "./lifecopy.js";
 import { fishLabel } from "./fishname.js";
 import { hungerLabel, uptime } from "./statsmodel.js";
 import type { HungerBand } from "./statsmodel.js";
@@ -15,6 +15,7 @@ export interface FishSnap {
   /** The owner's name for it; absent, it goes by its species. */
   name?: string;
   /** From the life model: health 0..100, disease index, cause of death. */
+  age?: number; lifeSpan?: number;
   health?: number; sick?: number | null; dead?: number | null;
   /** Starter art a fish pack will replace — label it honestly. */
   standIn?: boolean;
@@ -52,9 +53,10 @@ export interface Item {
   /** Fish rows carry the sim id so a selection can spotlight it. */
   fishId?: number;
   /** Status-column order as an explicit lexicographic key: ailing fish
-   * first, then hunger bands, then a fixed state order — a fish turning
-   * or startling for a second must not reshuffle the list under the
-   * pointer. A tuple can't collide the way packed integer ranks can. */
+   * first, then weak fish, then hunger bands, then a fixed state
+   * order — a fish turning or startling for a second must not
+   * reshuffle the list under the pointer. A tuple can't collide the
+   * way packed integer ranks can. */
   statusKey: readonly number[];
 }
 
@@ -141,26 +143,43 @@ export function itemsOf(s: TankState): Item[] {
   const fish = s.fish ?? [];
   const items: Item[] = fish.map((f) => {
     const ailing = typeof f.dead === "number" || typeof f.sick === "number";
+    const weak = !ailing && isWeak(f);
     const stateTxt = stateLabel(f.state);
     return {
       key: fishThumbKey(f),
       name: fishRowName(f),
       kind: "Fish",
       // Bus data is untrusted: an unknown state reads as swimming.
+      // A weak fish (low health, not yet sick) warns in the status
+      // column — conditionLabel's "Weak" band was unreachable before,
+      // gated behind the dead/sick check every caller makes.
       status: ailing ? conditionLabel(f)
-                     : `${stateTxt}, ${hungerLabel(f.hunger)}`,
+        : weak ? `${conditionLabel(f)}, ${hungerLabel(f.hunger)}`
+        : `${stateTxt}, ${hungerLabel(f.hunger)}`,
       remove: { op: "removeFish", id: f.id },
       fishId: f.id,
       // Ailing rows lead the list, Dead before Sick — a corpse needs
-      // attention before a patient does.
+      // attention before a patient does. Weak fish follow the sick,
+      // then healthy fish by hunger band and state.
       statusKey: ailing ? [typeof f.dead === "number" ? 0 : 1]
-        : [2, hungerBand(f.hunger), stateRank(f.state)],
+        : weak ? [2, hungerBand(f.hunger)]
+        : [3, hungerBand(f.hunger), stateRank(f.state)],
     };
   });
   const showing = new Set(
     [s.scenery?.backdrop, s.scenery?.gravel].filter(
       (u): u is string => typeof u === "string" && u !== ""));
+  // Files unpacked from a dropped folder or disc image sit under one
+  // local:<name>/ prefix; they list as a single row whose Remove takes
+  // them all in one step, like a dropped .azpack folder.
+  const groups = new Map<string, number>();
+  const loose: Importable[] = [];
   for (const a of s.addons ?? []) {
+    const g = dropGroup(a.url);
+    if (g) groups.set(g, (groups.get(g) ?? 0) + 1);
+    else loose.push(a);
+  }
+  for (const a of loose) {
     if (a.section === "fish" && fish.some((f) => f.pack === a.url ||
         (f.pack === undefined && f.species === a.inner)))
       continue;
@@ -172,13 +191,38 @@ export function itemsOf(s: TankState): Item[] {
       status: on ? "Showing" : "In tank",
       // Add-ons sit after every fish; "In tank" sorts ahead of
       // "Showing" the way the old status-text compare did.
-      statusKey: [3, on ? 1 : 0],
+      statusKey: [4, on ? 1 : 0],
       remove: { op: "removeAddon", url: a.url },
       use: !on && USABLE.has(a.section)
         ? { op: "useAddon", url: a.url } : undefined,
     });
   }
+  for (const [g, n] of groups) {
+    const name = g.slice(LOCAL.length, -1);
+    items.push({
+      key: `a:${g}`,
+      name,
+      kind: /\.(dmg|img|iso|toast|cdr)$/i.test(name) ? "Disc image" : "Folder",
+      status: `${n} file${n === 1 ? "" : "s"}`,
+      statusKey: [3, 0],
+      // The trailing slash marks the group: removeAddon takes every
+      // add-on under the prefix with it.
+      remove: { op: "removeAddon", url: g },
+    });
+  }
   return items;
+}
+
+/** store.ts's LOCAL_PREFIX, spelled out so this pure model stays free
+ *  of the store's IndexedDB imports. */
+const LOCAL = "local:";
+
+/** The group a dropped file belongs to: its url under local:<name>/,
+ *  trailing slash included, or null for anything else. */
+function dropGroup(url: string): string | null {
+  if (!url.startsWith(LOCAL)) return null;
+  const slash = url.indexOf("/", LOCAL.length);
+  return slash > 0 ? url.slice(0, slash + 1) : null;
 }
 
 /** Lexicographic compare for status keys — prefix-free. */

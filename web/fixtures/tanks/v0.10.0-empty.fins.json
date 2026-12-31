@@ -1,0 +1,42 @@
+{
+ "v": 2,
+ "tickCount": 123,
+ "waterQuality": 1,
+ "fish": [],
+ "addons": [],
+ "scenery": {},
+ "aquarium": {
+  "water": {
+   "litres": 100,
+   "temp": 26.5,
+   "pH": 7,
+   "gH": 4,
+   "o2": 786,
+   "co2": 1500,
+   "nitrate": 0,
+   "ammonia": 0,
+   "chlorine": 0,
+   "calcium": 4200,
+   "magnesium": 1000,
+   "protein": 0,
+   "carbohydrate": 0,
+   "fat": 0,
+   "vitamin": 0
+  },
+  "target": 26.5,
+  "dirt": 0,
+  "food": 0,
+  "waste": 0,
+  "doses": [],
+  "speed": 1,
+  "minutes": 0,
+  "clocks": {
+   "filter": 0,
+   "food": 0,
+   "waste": 0
+  }
+ },
+ "savedAt": 1798563066581,
+ "care": {},
+ "journal": []
+}

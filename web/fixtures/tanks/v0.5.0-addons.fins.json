@@ -1,0 +1,127 @@
+{
+ "v": 2,
+ "tickCount": 324,
+ "waterQuality": 1,
+ "fish": [
+  {
+   "id": 1,
+   "species": "neon",
+   "x": 65.9480046197168,
+   "y": 61.79248990904321,
+   "facing": 1,
+   "heading": 0.3211003773103478,
+   "speed": 0.15,
+   "cruise": 1,
+   "vy": 0.04734163306173523,
+   "bandY": 57,
+   "z": 0.5,
+   "hunger": 0.5,
+   "scale": 1,
+   "name": "Fish1",
+   "life": {
+    "health": 84,
+    "vitalityBase": 10,
+    "vitality": 12,
+    "resilience": 50,
+    "age": 73669.8290732503,
+    "ate": 2,
+    "stomach": 4,
+    "sick": null,
+    "dead": null,
+    "clock": {
+     "hunger": 0,
+     "age": 0,
+     "health": 0,
+     "sick": 0
+    }
+   }
+  },
+  {
+   "id": 2,
+   "species": "neon",
+   "x": 71.2023355692313,
+   "y": 64,
+   "facing": 1,
+   "heading": 0,
+   "speed": 0.08862938119652508,
+   "cruise": 1,
+   "vy": 0,
+   "bandY": 64,
+   "z": 0.5,
+   "hunger": 0.5,
+   "scale": 1,
+   "name": "Fish2",
+   "life": {
+    "health": 94,
+    "vitalityBase": 16,
+    "vitality": 19,
+    "resilience": 89,
+    "age": 98358.46184760332,
+    "ate": 2,
+    "stomach": 4,
+    "sick": null,
+    "dead": null,
+    "clock": {
+     "hunger": 0,
+     "age": 0,
+     "health": 0,
+     "sick": 0
+    }
+   }
+  }
+ ],
+ "addons": [
+  {
+   "url": "https://archive.org/download/aquazonewithguppiesandaddons/fish.zip#angel.fsh",
+   "section": "fish",
+   "inner": "angel"
+  },
+  {
+   "url": "https://archive.org/download/aquazonewithguppiesandaddons/gravel.zip#brownsand",
+   "section": "gravel",
+   "inner": "brownsand",
+   "places": [
+    70,
+    200,
+    260
+   ]
+  }
+ ],
+ "scenery": {
+  "backdrop": "https://archive.org/download/aquazonewithguppiesandaddons/gravel.zip#brownsand",
+  "gravel": "https://archive.org/download/aquazonewithguppiesandaddons/gravel.zip#brownsand"
+ },
+ "aquarium": {
+  "water": {
+   "litres": 100,
+   "temp": 26.5,
+   "pH": 7,
+   "gH": 4,
+   "o2": 786,
+   "co2": 1500,
+   "nitrate": 0,
+   "ammonia": 0,
+   "chlorine": 0,
+   "calcium": 4200,
+   "magnesium": 1000,
+   "protein": 0,
+   "carbohydrate": 0,
+   "fat": 0,
+   "vitamin": 0
+  },
+  "target": 26.5,
+  "dirt": 0,
+  "food": 0,
+  "waste": 0,
+  "doses": [],
+  "speed": 1,
+  "minutes": 0,
+  "clocks": {
+   "filter": 0,
+   "food": 0,
+   "waste": 0
+  }
+ },
+ "savedAt": 1798562170296,
+ "care": {}
+}

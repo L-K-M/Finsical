@@ -66,6 +66,18 @@ def open_in_browser(uri: str) -> None:
     Gio.AppInfo.launch_default_for_uri_async(uri, None, None, done)
 
 
+def _reload_view(view: WebKit.WebView) -> None:
+    """Reload a view after its web process died. A crash before the
+    first commit leaves no back-forward item, and reload() would then
+    load nothing at all: load its URI instead (still the page's URI
+    while the signal runs, even when the load never committed)."""
+    uri = view.get_uri()
+    if view.get_back_forward_list().get_current_item() is None and uri:
+        view.load_uri(uri)
+    else:
+        view.reload()
+
+
 class WebHost:
     """Owns the web context every page view shares, so all pages share
     one origin's storage (the add-ons page writes sounds the tank
@@ -81,6 +93,12 @@ class WebHost:
         self._root = root
         self._console_to_stdout = console_to_stdout
         self._menu_factory: Optional[MenuFactory] = None
+        # Called with (view, limiter) when a view's web process died
+        # past the crash limiter's cap (the shell shows its crash
+        # panel then, instead of leaving a blank window).
+        self._on_crash_exhausted: Optional[
+            Callable[[Any, "logic.CrashLimiter"], None]
+        ] = None
         self._session = WebKit.NetworkSession.new(data_dir, cache_dir)
         self._context = WebKit.WebContext()
         self._context.register_uri_scheme(logic.SCHEME, self._serve)
@@ -93,6 +111,11 @@ class WebHost:
     def set_menu_factory(self, factory: MenuFactory) -> None:
         """The app menu a right-click outside a text field opens."""
         self._menu_factory = factory
+
+    def set_crash_exhausted_handler(
+        self, handler: Optional[Callable[[Any, logic.CrashLimiter], None]]
+    ) -> None:
+        self._on_crash_exhausted = handler
 
     def create_view(self, handlers: dict[str, MessageHandler]) -> PageView:
         return PageView(self, handlers)
@@ -152,18 +175,12 @@ class WebHost:
         )
         if not allowed:
             log.warning("not reloading %s: it keeps crashing", view.get_uri())
+            if self._on_crash_exhausted is not None:
+                self._on_crash_exhausted(view, limiter)
             return
-        # Still the page's URI while the signal runs, even when the load
-        # never committed.
-        uri = view.get_uri()
 
         def reload() -> bool:
-            # A crash before the first commit leaves no back-forward item,
-            # and reload() would then load nothing at all.
-            if view.get_back_forward_list().get_current_item() is None and uri:
-                view.load_uri(uri)
-            else:
-                view.reload()
+            _reload_view(view)
             return GLib.SOURCE_REMOVE
 
         GLib.timeout_add(logic.CRASH_RETRY_DELAY_MS, reload)
@@ -193,17 +210,32 @@ class WebHost:
         return menu
 
     def _serve(self, request: WebKit.URISchemeRequest) -> None:
-        try:
-            response = self._root.respond(request.get_path())
-        except OSError as e:
-            log.warning("cannot serve %s: %s", request.get_uri(), e)
-            request.finish_error(
-                GLib.Error.new_literal(
-                    Gio.io_error_quark(), str(e), int(Gio.IOErrorEnum.FAILED)
-                )
+        if request.get_path() == "/" + logic.STORED_TANK_PAGE:
+            # The stored-tank helper page: served here, never read from
+            # disk, so no bundled file of that name is needed or
+            # shadowed.
+            response = logic.WebResponse(
+                logic.HTTP_OK, "text/html", logic.stored_tank_page()
             )
-            return
-
+        elif request.get_path() == "/" + logic.START_EMPTY_PAGE:
+            # The start-empty helper page: same, for the crash panel's
+            # third button.
+            response = logic.WebResponse(
+                logic.HTTP_OK, "text/html", logic.start_empty_page()
+            )
+        else:
+            try:
+                response = self._root.respond(request.get_path())
+            except OSError as e:
+                log.warning("cannot serve %s: %s", request.get_uri(), e)
+                request.finish_error(
+                    GLib.Error.new_literal(
+                        Gio.io_error_quark(),
+                        str(e),
+                        int(Gio.IOErrorEnum.FAILED),
+                    )
+                )
+                return
         stream = Gio.MemoryInputStream.new_from_bytes(
             GLib.Bytes.new(response.body)
         )
@@ -318,6 +350,19 @@ class PageView:
     def load(self, uri: str) -> None:
         self.view.load_uri(uri)
 
+    def reload_page(self) -> None:
+        """Reload the page (the crash panel's Try Again)."""
+        _reload_view(self.view)
+
+    def watch_load_finished(self, on_loaded: Callable[[], None]) -> None:
+        """Call on_loaded when a load finishes: a page that loaded is
+        back, so the crash panel hides and the failure streak resets."""
+        def on_load(_view: WebKit.WebView, event: WebKit.LoadEvent) -> None:
+            if event == WebKit.LoadEvent.FINISHED:
+                on_loaded()
+
+        self.view.connect("load-changed", on_load)
+
     def evaluate(self, script: str, done: Optional[ScriptDone] = None) -> None:
         def finished(view: WebKit.WebView, result: Gio.AsyncResult) -> None:
             try:
@@ -332,7 +377,10 @@ class PageView:
         self.view.evaluate_javascript(script, -1, None, None, None, finished)
 
     def watch_for_hangs(
-        self, policy: logic.HangPolicy, on_hung: Callable[[], None]
+        self,
+        policy: logic.HangPolicy,
+        on_hung: Callable[[], None],
+        on_exhausted: Optional[Callable[[logic.CrashLimiter], None]] = None,
     ) -> None:
         """End this page's web process once it stops answering pings
         (logic.HangWatch), so the crash recovery reloads the page. Pings
@@ -384,6 +432,8 @@ class PageView:
                         self.view.get_uri(),
                         policy.timeout_s,
                     )
+                    if on_exhausted is not None:
+                        on_exhausted(restarts)
                     return GLib.SOURCE_CONTINUE
                 log.warning(
                     "%s has not answered for %.0f s; ending its web process",
