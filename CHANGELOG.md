@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.0 - 2026-12-31
+
 - Import Tank asks before replacing your aquarium if a recovery copy
   won't fit. Cancel keeps your current tank and earlier recovery copies.
 - Tank Stats shows the affected fish's ideal range when the water is
@@ -33,6 +35,9 @@
   mostly said "Golden meal!". That line now shows the latest event of
   note. The diary keeps 200 entries, where it kept 50; the entries of
   older tanks read as before.
+
+- Finsical is drawn with Osmium UI 0.4.0.
+
 ## 0.10.0 - 2026-12-27
 
 - Linux releases include an `.rpm` for Fedora and openSUSE. It is the
