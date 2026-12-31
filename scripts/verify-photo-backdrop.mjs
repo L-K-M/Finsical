@@ -132,6 +132,7 @@ window.__probe = {
     };
   },
   settled: () => settled,
+  ticks: () => sim.tickCount,
   state: () => ({
     src: backdropSrc,
     choice: { ...sceneryChoice },
@@ -740,12 +741,16 @@ try {
       await dropPhoto("first.png", FIRST, tank);
       await waitFor(`__probe.state().src === ${JSON.stringify(PHOTO)}`, tank);
       const file = await exportWithPhoto(tank);
+      // An unmistakable clock value proves the reloaded simulation
+      // actually used the file even if the old tank looked identical.
+      file.tickCount = 7_654_321;
       await importFile(file, tank);
       const alerts = await waitImportNote(tank);
       assert.equal(alerts.length, 1, `alerts: ${JSON.stringify(alerts)}`);
       assert.match(alerts[0], /Photos aren't part of a tank file/);
       await waitFor("!!window.__probe && __probe.settled()", tank);
       await assertNoPhoto(tank, "imported over");
+      assert.ok(await evalJs("__probe.ticks()", tank) >= file.tickCount);
     });
 
   await test("add, replace, undo, remove, undo: one owner, restart after each",

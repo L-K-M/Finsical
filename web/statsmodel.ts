@@ -36,6 +36,7 @@ export interface OutOfBand {
   value: number;
   pct: number;   // % of the way from the ideal edge to the survivable edge
   low: boolean;  // below the ideal band (vs above it)
+  idealTemp?: [number, number]; // this fish's range, in °C
 }
 
 /** The tank page's aquariumState() payload: water per litre and the
@@ -137,7 +138,14 @@ function validOutside(raw: unknown): Omit<OutOfBand, "name"> | null {
   if (typeof o.value !== "number" || !Number.isFinite(o.value)) return null;
   if (typeof o.pct !== "number" || !Number.isFinite(o.pct) || o.pct < 0)
     return null;
-  return { key: o.key, value: o.value, pct: o.pct, low: o.low === true };
+  const reading = { key: o.key, value: o.value, pct: o.pct, low: o.low === true };
+  const { idealMin, idealMax } = o;
+  if (o.key === "temp" &&
+      typeof idealMin === "number" && Number.isFinite(idealMin) &&
+      typeof idealMax === "number" && Number.isFinite(idealMax) &&
+      idealMin <= idealMax && (reading.low ? o.value < idealMin : o.value > idealMax))
+    return { ...reading, idealTemp: [idealMin, idealMax] };
+  return reading;
 }
 
 /** Number.isFinite, not ??: a NaN payload mustn't render "NaN%" and
@@ -615,9 +623,9 @@ export interface OutsideAction {
 }
 export const OUTSIDE_ACTIONS: Record<string, [OutsideAction, OutsideAction]> = {
   temp: [
-    { text: "Raise the heater (Keeping tab) or change some warmer water.",
+    { text: "Raise the heater (Keeping tab) or mix in warmer water.",
       controls: ["setHeaterTarget", "changeWater"] },
-    { text: "Lower the heater (Keeping tab) or change some cooler water.",
+    { text: "Lower the heater (Keeping tab) or mix in cooler water.",
       controls: ["setHeaterTarget", "changeWater"] },
   ],
   pH: [
@@ -670,7 +678,8 @@ export function outOfBandHint(o: OutOfBand): string {
   const unit = o.key === "pH" ? "" : OUTSIDE_UNIT[o.key] ?? " mg/L";
   const action = OUTSIDE_ACTIONS[o.key]?.[o.low ? 0 : 1] ??
     { text: "Nothing in the tank's controls changes this directly." };
-  return `The water is too ${adj} for ${o.name} (${v}${unit})` +
+  const ideal = o.idealTemp ? `, ideal ${o.idealTemp.join("–")} °C` : "";
+  return `The water is too ${adj} for ${o.name} (${v}${unit}${ideal})` +
     (o.pct >= 100 ? " — past what it can survive." : ".") + " " +
     action.text;
 }

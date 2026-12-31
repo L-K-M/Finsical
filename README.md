@@ -234,6 +234,10 @@ and has the controls to keep it on its Keeping tab:
   Frozen stops aging, hunger, water simulation, medicine dissolving and
   the auto-feeder, but fish keep swimming. It stays with an exported tank.
   **Pause Simulation** also stops swimming and feeding.
+- **Auto-Feed** in the Tank menu checks every 45 minutes of tank time.
+  It skips a feeding if food is still in the water or no fish is ready
+  to eat. When you reopen the tank, it drops at most one pinch for
+  missed feedings.
 
 Fish fall sick when poor water, hunger or shocks wear their health
 down, and a sick fish can pass its disease to the weakest fish in the
@@ -450,6 +454,14 @@ which uninstalling deletes. Android's cloud backup covers it only while
 the app's data stays under Android's 25 MB limit, and the add-on cache
 usually grows past that, so don't count on a restore bringing back your
 tank; Export Tank saves a copy you can import again.
+
+To move a tank, choose **Export Tank…** in the Tank menu. On the
+other device, choose **Import Tank…** and select the `.fins` file.
+Import replaces the current tank. You can use **Revert to…** to go
+back if Finsical saved a recovery copy. The file lists online add-ons
+by address so Finsical can fetch them again. Keep the originals of
+photos and packs you dropped onto the tank and add them again on the
+new device.
 
 The only network host Finsical contacts is archive.org, for add-on listings
 and downloads. Other web links open in your default browser.

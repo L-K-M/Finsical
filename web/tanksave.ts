@@ -145,27 +145,27 @@ export function readAutosaves(store: StorageLike): Autosave[] {
   } catch { return []; }
 }
 
-/** Append one snapshot, dropping the oldest past `cap`. A snapshot
- * identical to the newest entry adds nothing and is skipped. On a store
- * that refuses the write, drop the oldest entries and try again, down
- * to the newest entries that fit, so a nearly full origin doesn't freeze
- * the ring on day one. If nothing containing the new snapshot fits,
- * leave no stale ring behind to hold space the tank needs; false means
- * the copy wasn't kept (autosaves are best-effort). */
+export type AutosaveMode = "periodic" | "before-replace";
+
+/** Append a snapshot unless it repeats the newest one. Drop older
+ * entries to fit the cap and the available space. Return false if
+ * even the new snapshot alone didn't fit. */
 export function pushAutosave(store: StorageLike, json: string, at: number,
-                             cap = AUTOSAVE_CAP): boolean {
+                             mode: AutosaveMode = "periodic"): boolean {
   const ring = readAutosaves(store);
   if (ring.length > 0 && ring[ring.length - 1]!.json === json) return true;
   ring.push({ at, json });
-  while (ring.length > cap) ring.shift();
+  while (ring.length > AUTOSAVE_CAP) ring.shift();
   for (let keep = ring.length; keep > 0; keep--) {
     if (writeSave(store, AUTOSAVE_KEY,
                   JSON.stringify(ring.slice(ring.length - keep))))
       return true;
   }
-  // Even the new snapshot alone does not fit. A failed write leaves the
-  // stored ring untouched, so drop a stale one only when removal works.
-  try { store.removeItem(AUTOSAVE_KEY); } catch { /* blocked */ }
+  // A periodic save frees space for the next tank write. Before a
+  // replacement the owner can still cancel, so keep their history.
+  if (mode === "periodic") {
+    try { store.removeItem(AUTOSAVE_KEY); } catch { /* blocked */ }
+  }
   return false;
 }
 

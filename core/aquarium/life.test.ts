@@ -182,12 +182,15 @@ describe("sickness and vitality", () => {
     startSickness(life, WHITE_SPOT, ctx);
     const knocked = life.vitality;
     expect(life.sick).not.toBeNull();
-    expect(knocked).toBeLessThan(healthy);
+    const penalty = Math.trunc(healthy * DISEASES[WHITE_SPOT]!.severity / 100);
+    expect(knocked).toBe(healthy - penalty);
     stepAge(life, 11, false, ctx);
     expect(life.sick).not.toBeNull();
-    expect(life.vitality).toBe(vitalityAt(life.vitalityBase, life.age, care));
+    const curve = vitalityAt(life.vitalityBase, life.age, care);
+    expect(life.vitality).toBe(curve);
     cure(life, ctx);
     expect(life.sick).toBeNull();
+    expect(life.vitality).toBe(curve);
   });
 });
 

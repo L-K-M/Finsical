@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Import Tank asks before replacing your aquarium if a recovery copy
+  won't fit. Cancel keeps your current tank and earlier recovery copies.
+- Tank Stats shows the affected fish's ideal range when the water is
+  too warm or too cold.
+- In narrow Preferences windows, slider labels stay aligned with the
+  tracks and the help text stays inside the footer.
+
 - After a crash, the tank that comes back owns the tank again at once.
   The shell reloads the tank page half a second after its web process
   dies, while the dead page's four-second lease was still fresh, so the

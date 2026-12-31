@@ -39,6 +39,7 @@ jobs:
       # client state pushes, spectator persistence) in the same Chrome.
       - run: npm run verify:pr-integration
       - run: npm run verify:spectator
+      - run: npm run verify:tank-save
       # A dropped .azpack folder: its fish and pictures after a restart.
       - run: npm run verify:dropped-folder
       # Tank > Arrange Decorations: real drags, per-copy saves, restores.
