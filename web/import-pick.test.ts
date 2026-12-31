@@ -35,7 +35,8 @@ describe("Import panel Choose files… button", () => {
       /window\.addEventListener\("drop",[^)]*\)\s*=>\s*\{[^}]*takeInFiles\(/);
     expect(addonsSrc).toMatch(/pickFiles: \(files\) => \{[^}]*takeInFiles\(files\)/);
     // The 32 MB cap the tank's drop uses stays on that shared path.
-    expect(addonsSrc).toMatch(/takeInFiles[\s\S]*?file\.size > 32 \* 1024 \* 1024/);
+    expect(addonsSrc).toMatch(/takeInFiles[\s\S]*?await prepareDrop\(entries\)/);
+    expect(mainSrc).toContain("await prepareDrop(flat)");
   });
 
   it("the tank page's overlay runs picks through the drop path", () => {

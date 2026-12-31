@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bufferBytes, FEEDBACK_MAX_S, gainForVolume, loadSoundConfig,
          panFor, planSoundEvict, SLEEP_AFTER_MS, SOUND_CACHE_BYTES,
-         SOUND_DEFAULTS, sanitizeSoundConfig, TankAudio }
+         SOUND_DEFAULTS, SOURCE_CACHE_BYTES, sanitizeSoundConfig,
+         TankAudio }
   from "./audio.js";
 import type { AzpackManifest } from "../core/data/azpack.js";
 
@@ -323,6 +324,52 @@ describe("TankAudio.load", () => {
     wavs.set(`s/${LOOP}.wav`, wav(30));
     await audio.load(readWav, manifestOf(LOOP));
     expect(FakeContext.last!.loops()).toBe(1); // begins, not silent
+  });
+
+  it("an evicted pack sound re-decodes through its pack reader on demand",
+     async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    // Each fill decodes to > budget/2 at 8 kHz mono float32.
+    const big = Math.ceil(SOUND_CACHE_BYTES / (8000 * 4) / 2) + 1;
+    wavs.set("s/drop.wav", wav(1));
+    for (const m of ["m0", "m1", "m2", "m3", "m4", "m5"])
+      wavs.set(`s/${m}.wav`, wav(big));
+    const audio = new TankAudio();
+    // drop sits oldest in the manifest, so the budget pressure the
+    // big fills bring evicts it while they survive.
+    await audio.load(readWav,
+      manifestOf("drop", "m0", "m1", "m2", "m3", "m4", "m5"));
+    expect(audio.decodedNames("buffers")).toEqual(["m5"]);
+    const ac = FakeContext.last!;
+    const decodes = vi.spyOn(ac, "decodeAudioData");
+    // The first feed after the eviction can only kick the rebuild;
+    // the next one plays the refilled sound.
+    audio.feed();
+    expect(ac.sources).toHaveLength(0); // a rebuild kicked, not a play
+    await flush();
+    expect(decodes).toHaveBeenCalledTimes(1);
+    expect(audio.decodedNames("buffers")).toContain("drop");
+    audio.feed();
+    expect(ac.sources).toHaveLength(1);
+    expect(decodes).toHaveBeenCalledTimes(1);
+  });
+
+  it("an evicted exact-name sound refills through its pack reader too",
+     async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const big = Math.ceil(SOUND_CACHE_BYTES / (8000 * 4) / 2) + 1;
+    wavs.set("s/switch.wav", wav(1));
+    for (const m of ["m0", "m1", "m2", "m3", "m4", "m5"])
+      wavs.set(`s/${m}.wav`, wav(big));
+    const audio = new TankAudio();
+    await audio.load(readWav,
+      manifestOf("switch", "m0", "m1", "m2", "m3", "m4", "m5"));
+    const ac = FakeContext.last!;
+    audio.lampSwitch(); // evicted: the first call only kicks the rebuild
+    expect(ac.sources).toHaveLength(0);
+    await flush();
+    audio.lampSwitch();
+    expect(ac.sources).toHaveLength(1);
   });
 });
 
@@ -1924,18 +1971,26 @@ describe("sound cache budget (L-05 / P-04)", () => {
     expect(planSoundEvict([entries[0]!], 10)).toEqual([]);
   });
 
-  it("evicts the oldest unused sounds once the banks pass the budget", async () => {
+  it("evicts the oldest unused sounds once the banks pass the budget, " +
+     "and replays an evicted sound on demand", async () => {
     const audio = new TankAudio();
-    // Each of these decodes to > budget/2, so two together exceed it.
-    await audio.addWavs(["s0", "s1", "s2"].map((name) => ({
-      name, wav: wav(big),
-    })));
+    // s0/s1 decode to > budget/2 each — two together exceed it — and
+    // s2 is small, so exactly the oldest entry evicts.
+    await audio.addWavs([{ name: "s0", wav: wav(big) },
+                          { name: "s1", wav: wav(big) },
+                          { name: "s2", wav: wav(1) }]);
+    expect(audio.decodedNames("imported")).toEqual(["s1", "s2"]);
     const ac = FakeContext.last!;
+    const decodes = vi.spyOn(ac, "decodeAudioData");
     const before = ac.sources.length;
-    audio.playImported("s0"); // oldest — evicted
-    expect(ac.sources.length).toBe(before);
-    audio.playImported("s2"); // newest — kept
-    expect(ac.sources.length).toBe(before + 1);
+    audio.playImported("s0"); // evicted — no bank buffer to play...
+    expect(ac.sources.length).toBe(before); // ...it decodes instead
+    await flush();
+    expect(decodes).toHaveBeenCalledTimes(1); // its original bytes re-decoded
+    expect(ac.sources.length).toBe(before + 1); // the rebuilt copy plays
+    audio.playImported("s2"); // never evicted — straight from the bank
+    expect(ac.sources.length).toBe(before + 2);
+    expect(decodes).toHaveBeenCalledTimes(1);
   });
 
   it("a sound that is playing (the ambient loop) is never evicted", async () => {
@@ -1949,12 +2004,19 @@ describe("sound cache budget (L-05 / P-04)", () => {
     // The loop's buffer survived: it still answers by name, and the
     // loop itself was never stopped.
     const before = ac.sources.length;
+    // The loop's own sound was never dropped from its bank: it plays
+    // without a re-decode, while the newer unprotected imports were
+    // the ones evicted — n0 must re-decode its original bytes.
+    const decodes = vi.spyOn(ac, "decodeAudioData");
     audio.playImported(LOOP);
     expect(ac.sources.length).toBe(before + 1);
+    expect(decodes).not.toHaveBeenCalled();
     expect(ac.loops()).toBe(1);
-    // The newer unprotected imports were the ones evicted.
     audio.playImported("n0");
-    expect(ac.sources.length).toBe(before + 1);
+    await flush();
+    expect(decodes).toHaveBeenCalledTimes(1);
+    expect(ac.sources.length).toBe(before + 2);
+    expect(ac.loops()).toBe(1);
   });
 
   it("using a sound (feed) marks it recent, so it survives eviction", async () => {
@@ -1971,5 +2033,76 @@ describe("sound cache budget (L-05 / P-04)", () => {
     await audio.addWavs([{ name: "n1", wav: wav(big) }]);
     audio.feed();
     expect(ac.sources.length).toBe(played + 1); // "drop" still there
+  });
+
+  it("a clip larger than the whole budget still plays right after install",
+     async () => {
+    const audio = new TankAudio();
+    // Decodes past SOUND_CACHE_BYTES on its own: the banks can never
+    // hold it, yet an install must not mute its first play.
+    const oversize = Math.ceil(SOUND_CACHE_BYTES / PCM_PER_WAV_BYTE) + 1;
+    await audio.addWavs([{ name: "song", wav: wav(oversize) }]);
+    expect(audio.decodedNames("imported")).toEqual([]); // cache stays bounded
+    audio.playImported("song");
+    await flush();
+    const ac = FakeContext.last!;
+    expect(ac.sources.length).toBe(1); // rebuilt from the dropped bytes
+    expect(audio.decodedNames("imported")).toEqual(["song"]); // kept this round
+  });
+
+  it("removeWavs ends a sound's replay life with its bank entry", async () => {
+    const audio = new TankAudio();
+    await audio.addWavs(["s0", "s1", "s2"].map((name) => ({
+      name, wav: wav(big),
+    })));
+    const ac = FakeContext.last!;
+    const decodes = vi.spyOn(ac, "decodeAudioData");
+    const before = ac.sources.length;
+    audio.removeWavs(["s0"]); // uninstall: entry and original bytes go
+    audio.playImported("s0");
+    await flush();
+    expect(ac.sources.length).toBe(before);
+    expect(decodes).not.toHaveBeenCalled();
+  });
+
+  it("does not resurrect a removed cue while its decode is pending", async () => {
+    const audio = new TankAudio();
+    await audio.addWavs([{ name: "song", wav: wav(big * 2) }]);
+    audio.playImported("song");
+    audio.removeWavs(["song"]);
+    await flush();
+    expect(audio.decodedNames("imported")).toEqual([]);
+    expect(FakeContext.last!.sources).toHaveLength(0);
+  });
+
+  it("can replay a saved sound past the original byte budget", async () => {
+    const read = vi.fn(async (_name: string) => wav(2));
+    const audio = new TankAudio(read);
+    await audio.addWavs([{ name: "song", wav: wav(SOURCE_CACHE_BYTES + 1) }]);
+    audio.playImported("song");
+    await flush();
+    expect(read).toHaveBeenCalledWith("song");
+    expect(FakeContext.last!.sources).toHaveLength(1);
+  });
+
+  it("the original-bytes cache has its own budget and drops the oldest first",
+     async () => {
+    // Each source alone fits, both together do not: the older set's
+    // bytes prune when the newer arrive, ending its replay life.
+    const half = Math.ceil(SOURCE_CACHE_BYTES / 2) + 1;
+    const audio = new TankAudio();
+    await audio.addWavs([{ name: "old", wav: wav(half) },
+                          { name: "new", wav: wav(half) }]);
+    const ac = FakeContext.last!;
+    const decodes = vi.spyOn(ac, "decodeAudioData");
+    const before = ac.sources.length;
+    audio.playImported("old"); // pruned — nothing left to re-decode
+    await flush();
+    expect(ac.sources.length).toBe(before);
+    expect(decodes).not.toHaveBeenCalled();
+    audio.playImported("new"); // newest bytes survive — rebuilt and played
+    await flush();
+    expect(ac.sources.length).toBe(before + 1);
+    expect(decodes).toHaveBeenCalledTimes(1);
   });
 });

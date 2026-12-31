@@ -3,10 +3,7 @@ import { openBus, TANK_QUIET_MS } from "./bus.js";
 import { qualifySoundNames } from "../core/data/snd.js";
 import { showAlert } from "./alert.js";
 import { swallowContextMenu } from "./contextmenu.js";
-import { BACKDROP_MIN, dropTooBigMessage, hfsCompressedDmgNote, hfsImageNote,
-         hfsLeftOutNote, hfsUnreadableNote, MAX_DROP_BYTES, sortClientDrop,
-         unpackHfsImage } from "./drop.js";
-import { isHfsImageHead, isKolyTrailer } from "../core/data/hfs.js";
+import { BACKDROP_MIN, prepareDrop, sortClientDrop } from "./drop.js";
 import { capSoundDrop, DROP_SOUNDS_MAX } from "./dropcap.js";
 import { mountImportPanel } from "./import.js";
 import { previewOf } from "./render.js";
@@ -81,75 +78,19 @@ const showNote = (text: string, icon: "note" | "caution" = "caution") =>
 // to the shared IndexedDB store, then the tank page is asked to take
 // them in, since it owns the sim and the audio context: sounds through
 // the store's sound records, a picture under its own local: key, as a
-// Files dropped on the window or picked with its "Choose files…"
-// button — one path, so a picked file gets the same limits and
-// messages as a dropped one: sounds and pictures. Their bytes persist
-// to the shared IndexedDB store, then the tank page is asked to take
-// them in, since it owns the sim and the audio context: sounds through
-// the store's sound records, a picture under its own local: key, as a
 // drop on the tank keeps one. Pack files stay out; the tank's own
 // drop takes them (drop.ts).
 async function takeInFiles(dropped: Iterable<File>): Promise<void> {
-    // Refuse an oversized drop before a single byte is read: File.size
-    // is free, arrayBuffer() is not — one limit and one message on every
-    // platform, the tank's drop included (web/main.ts).
-    let dropBytes = 0;
-    for (const file of Array.from(dropped)) dropBytes += file.size;
-    const tooBig = dropTooBigMessage(dropBytes);
-    if (tooBig) {
-      console.warn(`drop: ${dropBytes} bytes over the ${MAX_DROP_BYTES} limit`);
-      showNote(tooBig, "caution");
-      return;
-    }
+    // Snapshot the drag data while it is still available.
+    const entries = Array.from(dropped, (file): [string, File] => [file.name, file]);
+    const { files: prepared, imageNotes, imageAlerts, refusal } = await prepareDrop(entries);
+    if (refusal) { showNote(refusal, "caution"); return; }
+    imageNotes.push(...imageAlerts);
     const files: { name: string; data: Uint8Array }[] = [];
-    const imageNotes: string[] = [];
-    for (const file of Array.from(dropped)) {
-      // A disc image with an HFS side is unpacked through Blob.slice —
-      // the image itself is too big for the cap above, and it never
-      // loads whole: only the files the decoders can draw come out,
-      // keyed under the image's name.
-      const head = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
-      const tail = new Uint8Array(await file.slice(
-        Math.max(0, file.size - 512), file.size).arrayBuffer());
-      if (isKolyTrailer(tail)) {
-        // The window's notes are alerts with OK already, so the
-        // compressed .dmg's steps belong here.
-        imageNotes.push(hfsCompressedDmgNote(file.name));
-        continue;
-      }
-      if (isHfsImageHead(head)) {
-        const r = await unpackHfsImage(file);
-        if (r) {
-          for (const f of r.files)
-            files.push({ name: `${file.name}/${f.name}`, data: f.data });
-          if (r.unreadable.length)
-            imageNotes.push(hfsUnreadableNote(file.name, r.unreadable));
-          if (r.leftOut.length)
-            imageNotes.push(hfsLeftOutNote(file.name, r.files.length,
-              r.files.length + r.unreadable.length + r.leftOut.length,
-              r.leftOut.length, r.leftOutReason ?? "bytes", r.totalBytes));
-          console.info(`drop: ${file.name}: HFS volume “${r.volume}” — ` +
-            `${r.files.length} files taken, ${r.unreadable.length} not ` +
-            `readable, ${r.leftOut.length} left out by a limit, ` +
-            `${r.bytesRead} bytes read`);
-          continue;
-        }
-        // An HFS+ volume gets its own sentence.
-        const note = hfsImageNote(file.name, head);
-        if (note) { imageNotes.push(note); continue; }
-        // damaged HFS: falls through to the ordinary handling below
-      } else {
-        const note = hfsImageNote(file.name, head);
-        if (note) { imageNotes.push(note); continue; }
-      }
-      if (file.size > 32 * 1024 * 1024) { // a single file past the cap (MAX_DROP_BYTES)
-        console.warn("drop skip (too large):", file.name);
-        continue;
-      }
+    for (const [name, file] of prepared) {
       try {
-        files.push({ name: file.name,
-                     data: new Uint8Array(await file.arrayBuffer()) });
-      } catch (err) { console.warn("drop skip:", file.name, err); }
+        files.push({ name, data: new Uint8Array(await file.arrayBuffer()) });
+      } catch (err) { console.warn("drop skip:", name, err); }
     }
     const { sounds: allRecs, pictures, refused } = sortClientDrop(files);
     // Same cap the tank's own drop uses (web/dropcap.ts): a folder of

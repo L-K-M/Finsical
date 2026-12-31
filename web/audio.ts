@@ -108,6 +108,11 @@ export const EVENT_MAX_S = 20;
  * evicts (see planSoundEvict). */
 export const SOUND_CACHE_BYTES = 24 * 1024 * 1024;
 
+/** Bound the original audio kept for replay independently of decoded PCM.
+ * Older imported WAVs can be read back from the saved sound bank. */
+const SOURCE_COUNT_MAX = 512;
+export const SOURCE_CACHE_BYTES = 24 * 1024 * 1024;
+
 /** Decoded size of a buffer in bytes: frames x channels x float32. */
 export function bufferBytes(b: { duration: number; sampleRate: number;
                                    numberOfChannels: number }): number {
@@ -143,6 +148,17 @@ export function planSoundEvict(entries: readonly SoundEntry[],
     total -= e.bytes;
   }
   return drop;
+}
+
+interface SoundSource {
+  bank: SoundEntry["bank"];
+  name: string;
+  /** Known source size in bytes, for the prune's accounting. */
+  bytes: number;
+  /** Decoded length in seconds, so event lookups can skip recordings
+   *  they would never pick (find's EVENT_MAX_S rule) pre-decode. */
+  duration: number;
+  get: () => Promise<Uint8Array | undefined>;
 }
 
 // The original game's sounds, by the names its 'snd ' resources carry
@@ -252,6 +268,12 @@ function substringHit(name: string, needle: string): boolean {
 }
 
 export class TankAudio {
+  private readonly readStored?: (name: string) => Promise<Uint8Array | undefined>;
+
+  constructor(readStored?: (name: string) => Promise<Uint8Array | undefined>) {
+    if (readStored) this.readStored = readStored;
+  }
+
   private ctx: AudioContext | null = null;
   // Every sound's per-play gain feeds this one node, created with the
   // context, so volume and mute also reach sounds already playing.
@@ -278,6 +300,14 @@ export class TankAudio {
   // Dropped/imported 'snd ' sets persist across pack loads — load()
   // only swaps manifest sounds, never user-supplied ones.
   private imported = new Map<string, AudioBuffer>();
+  // Original sources (pack reader fetches, dropped bytes) so a sound
+  // evicted from the banks above can re-decode on demand. Bounded by
+  // SOURCE_CACHE_BYTES in evictSounds; removeWavs drops a name's
+  // source with its entry.
+  private sources = new Map<string, SoundSource>();
+  // Re-decodes in flight, so repeated lookups during one decode don't
+  // stack copies of the same rebuild.
+  private refilling = new Set<SoundSource>();
   private ambientSrc: AudioBufferSourceNode | null = null;
   // The loop's own gain, kept so a stop fades it out (play() records
   // it for the loop — the only looping sound is the ambient bubbling).
@@ -329,14 +359,23 @@ export class TankAudio {
         try {
           const raw = await read(s.file);
           // A copy: decodeAudioData detaches the buffer it is given.
-          return { name: s.name,
+          return { name: s.name, file: s.file, srcBytes: raw.length,
                    data: await ac.decodeAudioData(raw.slice().buffer) };
         } catch (e) {
           console.warn(`audio skip ${s.file}:`, e);
           return null; // undecodable entry — keep the rest
         }
       }));
-      for (const d of decoded) if (d) this.buffers.set(d.name, d.data);
+      for (const d of decoded) {
+        if (!d) continue;
+        this.buffers.set(d.name, d.data);
+        // The reader stays reachable so an evicted sound can decode
+        // again on demand (SOURCE_CACHE_BYTES bounds how long it is
+        // kept; see evictSounds).
+        this.remember({ bank: "buffers", name: d.name, bytes: d.srcBytes,
+                        duration: d.data.duration,
+                        get: () => read(d.file) });
+      }
     }
     this.evictSounds();
     this.ambientAfterMerge();
@@ -351,14 +390,23 @@ export class TankAudio {
       const decoded = await Promise.all(records.map(async (r) => {
         try {
           // A copy: decodeAudioData detaches the buffer it is given.
-          return { name: r.name,
+          return { name: r.name, srcBytes: r.wav.length,
                    data: await ac.decodeAudioData(r.wav.slice().buffer) };
         } catch (e) {
           console.warn(`audio skip imported ${r.name}:`, e);
           return null; // undecodable entry — keep the rest
         }
       }));
-      for (const d of decoded) if (d) this.imported.set(d.name, d.data);
+      decoded.forEach((d, i) => {
+        if (!d) return;
+        this.imported.set(d.name, d.data);
+        // The dropped bytes stay reachable for an on-demand rebuild
+        // after eviction (see evictSounds).
+        const wav = records[i]!.wav;
+        this.remember({ bank: "imported", name: d.name, bytes: d.srcBytes,
+                        duration: d.data.duration,
+                        get: async () => wav });
+      });
     }
     this.evictSounds();
     // A dropped bubbling sound can replace what's looping (or supply the
@@ -372,14 +420,29 @@ export class TankAudio {
   private touch(map: Map<string, AudioBuffer>, name: string): void {
     const b = map.get(name);
     if (b !== undefined) { map.delete(name); map.set(name, b); }
+    const bank = map === this.imported ? "imported" : "buffers";
+    const src = this.sources.get(bank + "/" + name);
+    if (src) this.remember(src);
+  }
+
+  /** Names still decoded in `bank` — the maps are private, so this is
+   *  eviction's observable for shells and tests. */
+  decodedNames(bank: "imported" | "buffers"): string[] {
+    return [...(bank === "imported" ? this.imported : this.buffers).keys()];
   }
 
   /** Drop the oldest unused decoded sounds until both banks together
-   *  fit SOUND_CACHE_BYTES. A buffer backing a live source (the ambient
-   *  loop, install feedback, a one-shot in flight) is protected: the
-   *  source keeps its object alive regardless, but the bank must still
-   *  find it for a loop restart. Evicting only drops the map entry. */
-  private evictSounds(): void {
+   *  fit SOUND_CACHE_BYTES, then prune the original-source cache past
+   *  SOURCE_CACHE_BYTES the same way. A buffer backing a live source
+   *  (the ambient loop, install feedback, a one-shot in flight) is
+   *  protected: the source keeps its object alive regardless, but the
+   *  bank must still find it for a loop restart. Evicting a bank
+   *  entry drops only the decoded copy — its original source stays
+   *  reachable so the sound can re-decode on demand — until the
+   *  source's own budget or removeWavs ends that life. `keep` marks
+   *  names protected for this round only: a just-rebuilt sound must
+   *  not evict itself the moment it lands, yet stays evictable later. */
+  private evictSounds(keep?: Set<string>): void {
     const live = new Set<AudioBuffer>();
     if (this.ambientSrc?.buffer) live.add(this.ambientSrc.buffer);
     if (this.feedbackSrc?.buffer) live.add(this.feedbackSrc.buffer);
@@ -395,10 +458,58 @@ export class TankAudio {
       const map = bank === "imported" ? this.imported : this.buffers;
       for (const [name, buf] of map)
         entries.push({ bank, name, bytes: bufferBytes(buf),
-                       protected: live.has(buf) });
+                       protected: live.has(buf) || keep?.has(name) === true });
     }
     for (const e of planSoundEvict(entries, SOUND_CACHE_BYTES))
       (e.bank === "imported" ? this.imported : this.buffers).delete(e.name);
+    let total = 0;
+    for (const src of this.sources.values()) total += src.bytes;
+    for (const [key, src] of this.sources) {
+      if (total <= SOURCE_CACHE_BYTES && this.sources.size <= SOURCE_COUNT_MAX) break;
+      if (!src.bytes && this.sources.size <= SOURCE_COUNT_MAX) continue;
+      total -= src.bytes;
+      const read = this.readStored;
+      if (read && src.bank === "imported" && this.sources.size <= SOURCE_COUNT_MAX) {
+        const name = src.name;
+        src.bytes = 0;
+        src.get = () => read(name);
+      } else this.sources.delete(key);
+    }
+  }
+
+  private remember(src: SoundSource): void {
+    const key = src.bank + "/" + src.name;
+    this.sources.delete(key);
+    this.sources.set(key, src);
+  }
+
+  private async decodeSource(src: SoundSource): Promise<AudioBuffer | null> {
+    if (!this.ctx) return null;
+    try {
+      const raw = await src.get();
+      if (!raw) return null;
+      const buf = await this.ctx.decodeAudioData(raw.slice().buffer);
+      // Removal or replacement during either await takes precedence.
+      return this.sources.get(src.bank + "/" + src.name) === src ? buf : null;
+    } catch (e) {
+      console.warn("audio re-decode skipped", src.name, e);
+      return null;
+    }
+  }
+
+  /** A synchronous event cannot wait for a decoder. Warm its next play
+   * without stacking concurrent decodes of a missing buffer. */
+  private refill(src: SoundSource): void {
+    if (this.refilling.has(src)) return;
+    this.remember(src);
+    this.refilling.add(src);
+    void this.decodeSource(src).then((buf) => {
+      if (!buf || this.sources.get(src.bank + "/" + src.name) !== src) return;
+      (src.bank === "imported" ? this.imported : this.buffers).set(src.name, buf);
+      this.evictSounds(new Set([src.name]));
+      if (src.name.toLowerCase() === FILTER_BUBBLING && this.ambientWanted)
+        this.ambientAfterMerge();
+    }).finally(() => this.refilling.delete(src));
   }
 
   /** The restart rule after load() or addWavs() merged sounds in: a
@@ -703,7 +814,10 @@ export class TankAudio {
    * playing one, restart it on whatever bubbling remains — the
    * ambientAfterMerge rule without its non-empty guard. */
   removeWavs(names: Iterable<string>): void {
-    for (const n of names) this.imported.delete(n);
+    for (const n of names) {
+      this.imported.delete(n);
+      this.sources.delete("imported/" + n);
+    }
     this.evictSounds();
     // No non-empty guard here: deleting the loop's own sound must stop it.
     if (this.ambientWanted && this.ambientPick() !== this.ambientKey)
@@ -712,19 +826,53 @@ export class TankAudio {
 
   /** Play one imported sound by name as install feedback: replaces any
    * feedback still playing, and records longer than FEEDBACK_MAX_S
-   * fade out and stop there. */
+   * fade out and stop there. A clip evicted from the bank (a record
+   * too large for SOUND_CACHE_BYTES, or pushed out by newer installs)
+   * re-decodes from its original bytes on demand. */
   playImported(name: string): void {
     // A newer cue supersedes both a playing one and a deferred retry.
     this.feedbackGen++;
     this.stopFeedbackSource();
     const buf = this.imported.get(name);
     if (buf) this.touch(this.imported, name); // played now — newest in LRU
+    if (!buf) {
+      // Evicted (or never decoded): the dropped bytes can rebuild it.
+      // Only an imported sound answers here — manifest sounds restore
+      // through find()/namedEntry() instead. The generation guard
+      // drops a decode overtaken by a newer cue or a pack load; the
+      // silence rules below hold for the rebuilt cue the same way.
+      const src = this.sources.get("imported/" + name);
+      if (!this.ctx || !this.shouldRun() || !src) return;
+      this.remember(src);
+      const gen = this.feedbackGen;
+      void this.decodeSource(src)
+        .then((b) => {
+          if (!b || this.feedbackGen !== gen ||
+              this.sources.get("imported/" + name) !== src) return;
+          this.imported.set(name, b);
+          // The rebuild obeys the same budget as an install, kept for
+          // this round so an oversize clip doesn't evict itself
+          // before its cue starts.
+          this.evictSounds(new Set([name]));
+          this.startFeedback(name, b);
+        })
+        .catch(() => { /* re-decode failed — the cue drops */ });
+      return;
+    }
+    this.startFeedback(name, buf);
+  }
+
+  /** Start an imported cue that is in hand, waiting out a locked
+   *  context when it answers the install gesture still held. `buf`
+   *  may no longer be in the bank — an oversize rebuild plays from
+   *  the held object — so nothing here re-looks the name up. */
+  private startFeedback(name: string, buf: AudioBuffer): void {
     // Not through play() — but a feedback that answers the install
     // gesture itself may still wait out the lock, like play()'s
     // gesture retry. Without an activation (a remote relay, a drop
     // whose walk outlasted the gesture) resume() rejects quietly and
     // the cue drops rather than firing long after the install.
-    if (!buf || !this.ctx || !this.shouldRun()) return;
+    if (!this.ctx || !this.shouldRun()) return;
     if (this.ctx.state === "suspended") {
       // A live gesture always starts a fresh resume — a parked one
       // (a gesture-less unlock() can stay pending forever on an
@@ -764,6 +912,7 @@ export class TankAudio {
       if (this.feedbackSrc === src) {
         this.feedbackSrc = null;
         this.feedbackGain = null;
+        this.evictSounds();
       }
     };
     this.feedbackSrc = src;
@@ -797,6 +946,24 @@ export class TankAudio {
               return buf;
             }
           }
+    // Nothing decoded answers: an evicted sound whose name matches
+    // re-decodes in the background (from the pack reader or the
+    // dropped bytes) so its next event plays again. Only event-length
+    // sources qualify — find would never pick a long recording for an
+    // event, so rebuilding one would only spend the budget.
+    for (const exact of [true, false])
+      for (const sub of subs)
+        for (const bank of ["imported", "buffers"] as const)
+          for (const src of this.sources.values()) {
+            const name = src.name;
+            if (src.bank !== bank || src.duration > EVENT_MAX_S) continue;
+            const n = name.toLowerCase();
+            if (n === skip) continue;
+            if (exact ? n === sub : substringHit(name, sub)) {
+              this.refill(src);
+              return null;
+            }
+          }
     return null;
   }
 
@@ -812,6 +979,12 @@ export class TankAudio {
           this.touch(map, n); // the ambient pick counts as a use
           return { name: n, buf };
         }
+    // An exact name with no decoded buffer: its original bytes may
+    // rebuild it. The kick is fire-and-forget — this lookup still
+    // misses, the next one finds the refill. Requests by name accept
+    // any length, so no EVENT_MAX_S filter here.
+    for (const src of this.sources.values())
+      if (src.name.toLowerCase() === want) { this.refill(src); break; }
     return null;
   }
 

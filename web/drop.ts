@@ -18,7 +18,7 @@ import { openFork } from "../core/data/resfork.js";
 import { decodeDroppedPack, dropSection } from "./packdecode.js";
 import type { DroppedPack } from "./packdecode.js";
 import { HfsBudgetError, HFS_READ_CAP, isHfsImageHead, isHfsPlusImageHead,
-         openHfs } from "../core/data/hfs.js";
+         isKolyTrailer, openHfs } from "../core/data/hfs.js";
 import type { ByteSource, HfsEntry } from "../core/data/hfs.js";
 import { TANK_SIZE } from "../core/tuning.js";
 import { isGravelImage } from "./render.js";
@@ -243,10 +243,10 @@ export function hfsUnreadableNote(imageName: string,
 export function hfsLeftOutNote(imageName: string, taken: number,
                                considered: number, leftOut: number,
                                reason: "files" | "bytes",
-                               takenBytes: number): string {
+                               takenBytes: number, limit = HFS_READ_CAP): string {
   const cap = reason === "files"
     ? `at most ${HFS_FILES_MAX} files`
-    : `at most ${fmtMB(HFS_READ_CAP)} of file bytes`;
+    : `at most ${fmtMB(limit)} of file bytes`;
   const what = reason === "files"
     ? `${taken} of ${considered} files`
     : `${fmtMB(takenBytes)} in ${taken} file${taken === 1 ? "" : "s"}`;
@@ -281,7 +281,7 @@ export function hfsImageNote(name: string, head: Uint8Array): string | null {
  *  decoders can draw from its HFS side — through Blob.slice, so the
  *  image never loads whole. Null when the source is no HFS image or
  *  won't open. Never throws on damaged content. */
-export async function unpackHfsImage(src: ByteSource):
+export async function unpackHfsImage(src: ByteSource, limit = HFS_READ_CAP):
     Promise<HfsDrop | null> {
   try {
     const head = new Uint8Array(await src.slice(0, 65536).arrayBuffer());
@@ -306,7 +306,7 @@ export async function unpackHfsImage(src: ByteSource):
         leftOutReason ??= "files";
         continue;
       }
-      if (total >= HFS_READ_CAP) {
+      if (total >= limit) {
         leftOut.push(path);
         leftOutReason ??= "bytes";
         continue;
@@ -315,6 +315,7 @@ export async function unpackHfsImage(src: ByteSource):
       for (const fork of ["data", "resource"] as const) {
         const size = fork === "data" ? e.dataSize : e.rsrcSize;
         if (!size || size > HFS_FORK_CAP) continue;
+        if (size > limit - total) { budget = true; break; }
         let bytes: Uint8Array | null = null;
         try { bytes = await vol.readFork(e, fork, HFS_FORK_CAP); }
         catch (err) {
@@ -343,4 +344,52 @@ export async function unpackHfsImage(src: ByteSource):
     return null;
   }
 
+}
+
+/** Both import windows reserve space for ordinary files before extracting
+ * disc images. A CD can be large, but only its selected forks enter the
+ * drop. Keep the reader's independent cap on all reads, including metadata. */
+export async function prepareDrop(entries: Iterable<[string, File]>,
+                                  limit = MAX_DROP_BYTES) {
+  const files: [string, File][] = [], images: [string, File][] = [];
+  const imageNotes: string[] = [], imageAlerts: string[] = [];
+  let used = 0;
+  for (const [name, file] of entries) {
+    const tail = new Uint8Array(await file.slice(Math.max(0, file.size - 512)).arrayBuffer());
+    if (isKolyTrailer(tail)) {
+      imageAlerts.push(hfsCompressedDmgNote(name));
+      continue;
+    }
+    const head = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
+    const note = hfsImageNote(name, head);
+    if (note) { imageNotes.push(note); continue; }
+    if (isHfsImageHead(head)) {
+      images.push([name, file]);
+      continue;
+    }
+    files.push([name, file]);
+    used += file.size;
+  }
+  for (const [name, image] of images) {
+    if (used > limit) break;
+    const result = await unpackHfsImage(image, limit - used);
+    if (!result) {
+      files.push([name, image]);
+      used += image.size;
+      continue;
+    }
+    for (const { name: path, data } of result.files)
+      files.push([name + "/" + path,
+                  new File([new Uint8Array(data)], path.split("/").at(-1)!)]);
+    used += result.totalBytes;
+    const { unreadable, leftOut, leftOutReason } = result;
+    if (unreadable.length)
+      imageNotes.push(hfsUnreadableNote(name, unreadable));
+    if (leftOut.length)
+      imageNotes.push(hfsLeftOutNote(name, result.files.length,
+        result.files.length + unreadable.length + leftOut.length,
+        leftOut.length, leftOutReason ?? "bytes", result.totalBytes, limit));
+  }
+  const refusal = dropTooBigMessage(used, limit);
+  return { files, imageNotes, imageAlerts, refusal };
 }

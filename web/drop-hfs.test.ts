@@ -8,7 +8,7 @@ import { buildBmp8, buildChunkPack, cat, PAL, u16le, u32le }
 import { buildHfsImage, SparseSource, toBytes } from "../core/data/hfs.fixture.js";
 import type { FixtureFile } from "../core/data/hfs.fixture.js";
 import { hfsCompressedDmgNote, hfsImageNote, hfsLeftOutNote,
-         hfsUnreadableNote, sortClientDrop, unpackHfsImage } from "./drop.js";
+         hfsUnreadableNote, prepareDrop, sortClientDrop, unpackHfsImage } from "./drop.js";
 
 type Entry = [number, string | null, number, Uint8Array];
 const CLUT: [number, number, number][] = [[255, 255, 255], [40, 80, 160]];
@@ -71,6 +71,26 @@ function cdImage(): { img: ReturnType<typeof buildHfsImage>;
                     "Items/Gravel/star sand": gravel,
                     "fish/Guppy.fsh": guppy } };
 }
+
+describe("prepareDrop", () => {
+  it("charges extracted files and regular files to one shared limit", async () => {
+    const pack = fishPack();
+    const disc = new SparseSource(buildHfsImage([{ path: "fish.fsh", data: pack }],
+      { imageSize: 600 * 1024 * 1024 })) as unknown as File;
+    const plain = new File(["abc"], "note");
+    const { files, refusal, imageNotes } = await prepareDrop(
+      [["one.iso", disc], ["two.iso", disc], ["note", plain]], pack.length + 3);
+    expect(refusal).toBeNull();
+    expect(files.map(([name]) => name).sort()).toEqual(["note", "one.iso/fish.fsh"]);
+    expect(imageNotes.join(" ")).toContain("two.iso");
+  });
+
+  it("refuses a large ordinary file before reading it whole", async () => {
+    const raw = new File(["abcd"], "raw");
+    raw.arrayBuffer = () => { throw new Error("unexpected read"); };
+    expect((await prepareDrop([["raw", raw]], 3)).refusal).toBeTruthy();
+  });
+});
 
 describe("unpackHfsImage", () => {
   it("takes the decodable files, byte-identical, and names the rest", async () => {
