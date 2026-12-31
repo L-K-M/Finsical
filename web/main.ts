@@ -2858,9 +2858,14 @@ function sendState(): void {
     autoFeed,
     names: namesOn,
     arrange: arranging,
-    // The native shell retunes the window's aspect to the machine's
-    // viewBox outline; prefs needs just the id.
-    machine: { id: machine.id, w: machine.vbW, h: machine.vbH,
+    // Both native shells cache their silhouette by id. Give Zen a
+    // rectangular mask with the same window dimensions, and keep the
+    // actual case id available to the machine picker.
+    machine: zen ? {
+      id: `zen-${machine.id}`, caseId: machine.id,
+      w: machine.vbW, h: machine.vbH, mask: null, hole: null,
+      shape: [{ x: 0, y: 0, w: machine.vbW, h: machine.vbH }],
+    } : { id: machine.id, w: machine.vbW, h: machine.vbH,
                shape: machine.shape,
                mask: machine.maskImage ?? machine.image ?? null,
                // hole is in viewBox units like sx..sh — the mask must
@@ -3645,6 +3650,7 @@ function applyCrtConfig(raw: unknown): void {
 // bare read here would abort module eval entirely; savedMachineId
 // owns the catch and always returns a valid id.
 let machine: Machine = machineById(savedMachineId())!;
+let zen = false;
 
 // ---- sound settings ------------------------------------------------------
 // Volume, mute and the bubble/ambience switches. Declared before the
@@ -4315,7 +4321,6 @@ function setSimSpeed(v: unknown): void {
 // Zen mode: the tank alone — menu bar, fish tips and the add-ons
 // trigger all hide. The sim, the lamp and the bubbler keep running;
 // it's the relaxation toy with every piece of chrome gone.
-let zen = false;
 /** The pointer rests while the desk picture sits: after this long
  * without movement the cursor hides (body.zen-idle), and any move or
  * tap brings it straight back — the picture must not keep a cursor
@@ -4346,9 +4351,11 @@ function setZen(on: boolean): boolean {
   // back on exit).
   layoutMachine();
   requestPaint();
-  if (zen !== was)
+  if (zen !== was) {
+    postState(0);
     say(zen ? "Zen mode on. Press Z or Escape to leave."
             : "Zen mode off.");
+  }
   return zen; // like togglePause: the native menu retitles at once
 }
 // Any movement or tap over the page is activity: the cursor comes

@@ -24,7 +24,14 @@ assert.equal(typeof WebSocket, "function",
              "verify:zen-desk needs Node.js 22+");
 
 const probe = `
+const post = bus.post.bind(bus);
+let lastMachine;
+bus.post = (message) => {
+  if (message.op === "state") lastMachine = message.machine;
+  return post(message);
+};
 window.__probe = { setCrt, sim,
+  get machine() { return lastMachine; },
   get zen() { return zen; },
   get crtOn() { return crtOn; } };`;
 const contents = await readFile(join(WEB, "main.ts"), "utf8");
@@ -176,6 +183,10 @@ try {
     await sleep(300);
     const g = await geo();
     assert.equal(g.zen, true);
+    const frame = await evalJs("window.__probe.machine");
+    assert.equal(frame?.id, "zen-plus", "native case mask still active");
+    assert.equal(frame.mask, null);
+    assert.deepEqual(frame.shape, [{ x: 0, y: 0, w: frame.w, h: frame.h }]);
     assert.equal(g.shellDisplay, "none", "case still visible in zen");
     assert.equal(g.shellBackDisplay, "none", "rear case still visible in zen");
     assert.equal(g.backDisplay, "none", "backplate still visible in zen");
@@ -257,6 +268,7 @@ try {
     await key("Escape", "Escape", 27);
     const g = await geo();
     assert.equal(g.zen, false, "Escape did not leave zen");
+    assert.equal(await evalJs("window.__probe.machine.id"), "plus");
     assert.equal(g.shellDisplay !== "none", true, "case did not come back");
     assert.equal(g.idle, false, "idle class survived the exit");
     await shot("f4-zen-exit-1000x760.png");
