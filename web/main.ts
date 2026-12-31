@@ -116,6 +116,7 @@ import { applyKeepScreenOn, applyKeepScreenOnToShell, inAndroidShell,
   from "./keepscreen.js";
 import { claimTank, LEASE_TTL_MS } from "./tankclaim.js";
 import { watchElementSize } from "./relayout.js";
+import type { AutosaveMode } from "./tanksave.js";
 import { autosaveDue, autosaveLabel, autosaveSummary, autosavesInTimeOrder,
          clearUnreadable, installSave, isNewerSave, localStore, pushAutosave,
          readAutosaves, readRaw, SAVE_KEY, stashUnreadable,
@@ -903,11 +904,12 @@ let lastAutosaveAt = 0;
  * blocked store). A non-forced push is throttled by autosaveDue —
  * a clock set back counts as the interval having passed, so it can't
  * freeze the ring. */
-function autosave(json: string, force = false): boolean {
+function autosave(json: string, mode: AutosaveMode = "periodic"): boolean {
   const now = Date.now();
-  if (!autosaveDue(now, lastAutosaveAt, force, AUTOSAVE_EVERY_MS))
+  if (!autosaveDue(now, lastAutosaveAt, mode === "before-replace",
+                   AUTOSAVE_EVERY_MS))
     return true; // throttled: nothing to write
-  if (!pushAutosave(saveStore, json, now)) return false;
+  if (!pushAutosave(saveStore, json, now, mode)) return false;
   lastAutosaveAt = now;
   return true;
 }
@@ -921,14 +923,16 @@ function canReplace(): boolean {
 }
 
 /** Snapshot the tank as it is, then run `step`. When the store has no
- * room for the copy, ask first — Empty Tank, Remove, Revert and fish
- * removal go on without the copy only when the owner says so. */
+ * room for the copy, only proceed with the owner's consent. */
 function withCopyThen(step: () => void): void {
   if (!canReplace()) {
     if (saveIsNewer) alertNewerSave();
     return;
   }
-  if (autosave(JSON.stringify(tankSnapshot()), true)) { step(); return; }
+  if (autosave(JSON.stringify(tankSnapshot()), "before-replace")) {
+    step();
+    return;
+  }
   showAlert({
     icon: "caution",
     text: NO_COPY_TEXT,
@@ -1036,7 +1040,7 @@ tankFile.addEventListener("change", () => {
   }
   void f.text().then((text) => {
     // Reading the file can outlive the window's lease.
-    if (!claim.owned || suppressSave || saveIsNewer || sidecarOffer !== null) return;
+    if (!canReplace()) return;
     const parsed = parseTank(JSON.parse(text));
     if (!parsed) {
       showAlert({ icon: "caution",
@@ -1044,43 +1048,44 @@ tankFile.addEventListener("change", () => {
                   buttons: [{ title: "OK", default: true, cancel: true }] });
       return;
     }
-    // A tank file never carries a photo (see exportedTank), so a
-    // record or a choice naming one is dropped here instead of
-    // becoming a Background row with no picture behind it.
-    const namesPhoto =
-      parsed.addons.some((a) => a.url === PHOTO_STORE_KEY) ||
-      parsed.scenery?.backdrop === PHOTO_STORE_KEY;
-    parsed.addons = parsed.addons.filter((a) => a.url !== PHOTO_STORE_KEY);
-    if (parsed.scenery?.backdrop === PHOTO_STORE_KEY)
-      delete parsed.scenery.backdrop;
-    // The launch path does the rest: roster, add-ons, scenery. Write
-    // and reload rather than swap a live tank out from under the sim.
-    // The living tank joins the ring first, so Revert to… can bring
-    // it back (.bak stays as the second copy). installSave keeps the
-    // outgoing tank recoverable under .bak before writing.
-    autosave(JSON.stringify(tankSnapshot()), true);
-    if (installSave(saveStore, JSON.stringify(parsed)) === "failed") {
-      showAlert({ icon: "caution",
-                  text: "The tank couldn't be saved — storage is " +
-                        "unavailable.",
-                  buttons: [{ title: "OK", default: true, cancel: true }] });
-      return;
-    }
-    try {
-      if (namesPhoto || photoInstalled())
-        sessionStorage.setItem(IMPORT_NOTE_KEY, IMPORT_NOTE_TEXT);
-      else sessionStorage.removeItem(IMPORT_NOTE_KEY);
-    } catch { /* the note is best-effort */ }
-    // Reload fires pagehide/visibilitychange, whose saveTank calls
-    // would overwrite the import with a snapshot of the old tank.
-    suppressSave = true;
-    location.reload();
+    withCopyThen(() => importNow(parsed));
   }).catch(() => {
     showAlert({ icon: "caution",
                 text: "That file couldn't be read as a tank.",
                 buttons: [{ title: "OK", default: true, cancel: true }] });
   });
 });
+
+function importNow(parsed: SavedTank): void {
+  // A tank file never carries a photo (see exportedTank), so a
+  // record or a choice naming one is dropped here instead of
+  // becoming a Background row with no picture behind it.
+  const namesPhoto =
+    parsed.addons.some((a) => a.url === PHOTO_STORE_KEY) ||
+    parsed.scenery?.backdrop === PHOTO_STORE_KEY;
+  parsed.addons = parsed.addons.filter((a) => a.url !== PHOTO_STORE_KEY);
+  if (parsed.scenery?.backdrop === PHOTO_STORE_KEY)
+    delete parsed.scenery.backdrop;
+  // The owner has a recovery copy or agreed to continue without one.
+  // Keep the last persisted tank under .bak before reloading.
+  if (installSave(saveStore, JSON.stringify(parsed)) === "failed") {
+    showAlert({ icon: "caution",
+                text: "The tank couldn't be saved — storage is " +
+                      "unavailable.",
+                buttons: [{ title: "OK", default: true, cancel: true }] });
+    return;
+  }
+  try {
+    if (namesPhoto || photoInstalled())
+      sessionStorage.setItem(IMPORT_NOTE_KEY, IMPORT_NOTE_TEXT);
+    else sessionStorage.removeItem(IMPORT_NOTE_KEY);
+  } catch { /* the note is best-effort */ }
+  // Reload fires pagehide/visibilitychange, whose saveTank calls
+  // would overwrite the import with a snapshot of the old tank.
+  suppressSave = true;
+  location.reload();
+}
+
 function importTank(): void {
   // A view-only tab can't import: the change handler would silently
   // drop the pick. Say so before opening the picker. The decision is

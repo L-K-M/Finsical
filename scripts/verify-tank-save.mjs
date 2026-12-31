@@ -19,7 +19,7 @@ assert.equal(typeof WebSocket, "function",
 const browser = findBrowser();
 
 // The production module is instrumented only in this test bundle. The
-// import reload is replaced so the test can inspect the write it made.
+// reloads are replaced so the test can inspect the writes they follow.
 const probe = `
 window.__probe = {
   parseTank, tankSnapshot, exportTank, tankFile, sim, installedAddons,
@@ -27,10 +27,7 @@ window.__probe = {
   get suppressSave() { return suppressSave; },
 };`;
 const source = await readFile(join(WEB, "main.ts"), "utf8");
-const reload = "    suppressSave = true;\n    location.reload();";
-assert.ok(source.includes(reload), "import reload probe did not match");
-const contents = source.replace(
-  reload, "    suppressSave = true;\n    window.__reloaded = true;") + probe;
+const contents = source.replaceAll("location.reload();", "window.__reloaded = true;") + probe;
 const bundle = buildSync({
   stdin: { contents, resolveDir: WEB, sourcefile: "main.ts", loader: "ts" },
   bundle: true, format: "iife", write: false,
@@ -216,6 +213,29 @@ try {
     }
   });
 
+  await test("invalid and oversized files leave the tank alone", async () => {
+    const errors = await evalJs(`(async () => {
+      const p = __probe, before = localStorage.getItem(p.SAVE_KEY);
+      const messages = [];
+      for (const text of ["{", '{"v":3,"fish":[],"addons":[]}',
+                          '{"v":2,"fish":[]}', "x".repeat(5_000_001)]) {
+        const file = new File([text], 'wrong.fins');
+        Object.defineProperty(p.tankFile, 'files', { value: [file], configurable: true });
+        p.tankFile.dispatchEvent(new Event('change'));
+        for (let i = 0; i < 100 && !document.querySelector('.alerttext'); i++)
+          await new Promise(r => setTimeout(r, 10));
+        messages.push(document.querySelector('.alerttext')?.textContent);
+        document.querySelector('.alertbuttons .osm-default')?.click();
+      }
+      return [messages, !p.suppressSave && localStorage.getItem(p.SAVE_KEY) === before];
+    })()`);
+    assert.equal(errors[1], true);
+    assert.match(errors[0][0], /couldn't be read/);
+    assert.match(errors[0][1], /isn't a Finsical tank/);
+    assert.match(errors[0][2], /isn't a Finsical tank/);
+    assert.match(errors[0][3], /too big/);
+  });
+
   await test("an import that loses its lease during the read cannot replace a save", async () => {
     const stayed = await evalJs(`(async () => {
       const key = "finsical:tank-owner";
@@ -238,6 +258,42 @@ try {
       }
     })()`);
     assert.ok(stayed);
+  });
+
+  await test("canceling an import without a recovery copy preserves the tank and history", async () => {
+    const result = await evalJs(`(async () => {
+      const p = __probe;
+      const key = p.SAVE_KEY + ":autosaves";
+      // Make the live snapshot different from the last recovery copy.
+      p.sim.aquarium.water.nitrate = 37;
+      localStorage.setItem(key, JSON.stringify([{ at: 1, json: await window.__exported.text() }]));
+      const before = localStorage.getItem(p.SAVE_KEY);
+      const history = localStorage.getItem(key);
+      const original = Storage.prototype.setItem;
+      Storage.prototype.setItem = function(k, v) {
+        if (k === key) throw new DOMException("full", "QuotaExceededError");
+        return original.call(this, k, v);
+      };
+      try {
+        const file = new File([window.__exported], 'import.fins');
+        Object.defineProperty(p.tankFile, 'files', { value: [file], configurable: true });
+        p.tankFile.dispatchEvent(new Event('change'));
+        for (let i = 0; i < 100 && !p.suppressSave && !document.querySelector('.alerttext'); i++)
+          await new Promise(r => setTimeout(r, 10));
+        const message = document.querySelector('.alerttext')?.textContent;
+        const cancel = document.querySelector('.alertbuttons .osm-default');
+        cancel?.click();
+        return { message, button: cancel?.textContent,
+          stayed: !p.suppressSave && localStorage.getItem(p.SAVE_KEY) === before,
+          kept: !!history && localStorage.getItem(key) === history };
+      } finally {
+        Storage.prototype.setItem = original;
+      }
+    })()`);
+    assert.deepEqual(result, {
+      message: "Finsical couldn't keep a copy of the tank as it was: storage is full or blocked.",
+      button: "Cancel", stayed: true, kept: true,
+    });
   });
 
   await test("exported tank round trips through the file picker", async () => {
@@ -291,7 +347,7 @@ try {
 
   assert.deepEqual(errors, [], "page errors");
   assert.deepEqual(failures, [], failures.join("\n"));
-  assert.equal(passed.length, 7, "Missing checks");
+  assert.equal(passed.length, 9, "Missing checks");
   console.log(`${passed.length} tank save scenarios passed`);
 } finally {
   await chrome?.close();
