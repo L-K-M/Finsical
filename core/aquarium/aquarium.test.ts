@@ -590,6 +590,20 @@ describe("time", () => {
     expect(b.minutes - s.life.dead!.at).toBe(1);
   });
 
+  it("dates water-change deaths after catch-up and restore at the current minute", () => {
+    const liveTank = new Aquarium(() => 0.9);
+    liveTank.advanceMinutes(720, []);
+    const restored = Aquarium.fromJSON(liveTank.toJSON(), () => 0.9);
+    for (const tank of [liveTank, restored]) {
+      const r = resident(1, makeRng(35));
+      r.life.health = 1;
+      tank.water.temp = 34;
+      // A manual change happens outside the last catch-up chunk.
+      tank.changeWater(0.9, 16, [r]);
+      expect(r.life.dead?.at).toBe(720);
+    }
+  });
+
   it("keeps partial minutes across saves, pauses and speed changes", () => {
     let split = new Aquarium(makeRng(14));
     const continuous = new Aquarium(makeRng(14));
