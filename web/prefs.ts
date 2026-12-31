@@ -322,11 +322,12 @@ const bus = openBus((m) => {
   }
   if (m.sound !== undefined) takeSound(sanitizeSoundConfig(m.sound));
   if (m.effects !== undefined) takeEffects(sanitizeEffects(m.effects));
-  const mc = m.machine as { id?: unknown } | undefined;
-  if (typeof mc?.id === "string" &&
-      (machinePending === null || mc.id === machinePending)) {
+  const mc = m.machine as { id?: unknown; caseId?: unknown } | undefined;
+  const caseId = mc?.caseId ?? mc?.id;
+  if (typeof caseId === "string" &&
+      (machinePending === null || caseId === machinePending)) {
     machinePending = null;
-    showMachine(mc.id);
+    showMachine(caseId);
   }
   // A missing field means an older tank build: keep what's shown.
   if (m.lighting !== undefined) {

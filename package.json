@@ -13,6 +13,7 @@
     "verify:spectator": "node scripts/verify-spectator.mjs",
     "verify:dropped-folder": "node scripts/verify-dropped-folder.mjs",
     "verify:arrange": "node scripts/verify-arrange.mjs",
+    "verify:zen-desk": "node scripts/verify-zen-desk.mjs",
     "verify:tank-save": "node scripts/verify-tank-save.mjs",
     "verify:focus": "node scripts/verify-focus.mjs",
     "verify:touch-gesture": "node scripts/verify-touch-gesture.mjs",
