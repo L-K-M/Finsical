@@ -184,21 +184,15 @@ species' `SuS#` list determines which of these diseases it can catch.
   fish never died of it. Finsical accumulates old-age damage as
   `trunc(accumulated minutes ÷ 600 × 100)` before the common vitality
   adjustment, rather than truncating each 11-minute step separately.
-- **A dose banks at most an hour.** A dose too weak for the tank waits,
-  as in the original, but a top-up no longer releases the whole backlog
-  at once as an overdose.
+- **Doses accumulate for up to an hour** or, in a large tank, long enough
+  for one release to reach an effective concentration. This limits how
+  much time a weak dose can bank before a top-up.
 - **Waste breaks down linearly.** The original measured its waste from
   when it first appeared, so release sped up with age; Finsical uses the
   intended rate of a unit per six minutes.
-- **Medicine during catch-up** acts on fish in the same steps in which
-  it dissolves; the original kept the dose undissolved until the next
-  live visit and then released the whole dose at once as an overdose.
-  Finsical's clock cap (MAX_DOSE_CLOCK) keeps each catch-up release the
-  same size as a 60-minute live step, so a closed laptop cannot release
-  an overdose — it simply lets the medicine finish curing while the
-  owner is away. (Before this change, Finsical dissolved the dose
-  during catch-up without acting on fish: the owner returned to
-  medicine gone and fish still sick.)
+- **Medicine during catch-up** acts on fish as it dissolves. The right
+  medicine can reduce sickness while the tank is closed. Side effects,
+  overdose damage and changes to the water still apply.
 - **The heater keeps regulating after a water change**; the original
   dropped its thermostat object until the tank was reloaded.
 - **New tanks start with aged water** (no chlorine), so a first tank

@@ -10,8 +10,8 @@
  * step, exactly as the original's per-object timestamps did. Long gaps
  * (a closed app, a hidden tab) are replayed like the original's
  * start-up catch-up: six simulated hours at a time, with the minimum
- * intervals waived, fish not chasing food, and medicines not acting on
- * fish.
+ * intervals waived and fish not chasing food. Dissolving medicines
+ * retain both their treatment effects and their risks.
  *
  * The engine knows nothing about sprites or the swim simulation: the
  * host passes the living (and dead) fish in as Residents.
@@ -335,13 +335,8 @@ export class Aquarium {
     d.clock = Math.min(d.clock, doseClockCap(med, this.water.litres));
     const n = Math.min(Math.floor(d.clock * dissolveRate(med.kind)), d.ml);
     if (n < 1) return "wait";
-    // Medicines act on fish during catch-up too, in the same steps in
-    // which they dissolve. The clock cap (MAX_DOSE_CLOCK) and the n cap
-    // keep each release the same size as a 60-minute live step, so a
-    // closed laptop cannot release an overdose — it simply lets the
-    // medicine finish curing while the owner is away. (Before, the dose
-    // dissolved during catch-up without touching the fish: the owner
-    // returned to medicine gone and fish still sick.)
+    // The clock cap above also bounds releases during long absences.
+    // Each release has the same benefits and risks as a live dose.
     if (med.kind === 1) {
       // The batching window is unconditional — a sub-threshold dose
       // can still be topped up into an effective one. Past the window,

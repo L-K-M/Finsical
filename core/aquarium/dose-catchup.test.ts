@@ -3,6 +3,7 @@ import { makeRng } from "../rng.js";
 import { DEFAULT_CARE } from "../data/species.js";
 import { Aquarium } from "./aquarium.js";
 import type { Resident } from "./aquarium.js";
+import { tapWater } from "./water.js";
 import { newLife } from "./life.js";
 
 function makeFish(id: number, rand: () => number): Resident {
@@ -73,6 +74,43 @@ describe("dose during catch-up cures fish (was: dissolved without effect)", () =
       expect(r.dead).toBe(0);
       for (const h of r.health) expect(h).toBeGreaterThanOrEqual(70);
     }
+  });
+
+  it("lets medicine reach an effective concentration in a large tank", () => {
+    const rand = makeRng(26);
+    const tank = new Aquarium(rand, tapWater(1000, 26.5, true));
+    const fish = makeFish(1, rand);
+    fish.life.sick = { disease: 0, amount: 5 };
+    tank.addMedicine(1100, 3000);
+    // One 70-minute visit is too short for this volume. The second
+    // must use the banked time instead of draining the first release.
+    tank.advanceMinutes(70, [fish]);
+    expect(tank.doses[0]!.ml).toBe(3000);
+    tank.advanceMinutes(70, [fish]);
+    expect(fish.life.sick?.amount ?? 0).toBeLessThan(5);
+    expect(fish.life.dead).toBeNull();
+    expect(tank.doses[0]!.ml).toBeLessThan(3000);
+  });
+
+  it("keeps the oxygen cost and only treats a matching illness", () => {
+    const wrong = doseThenGap(70, 1, 2500); // Rust Remedy for White Spot
+    const untreated = doseThenGap(70, 1, 2500, 0);
+    expect(wrong.sickReduced).toBe(untreated.sickReduced);
+    const green = doseThenGap(70, 1, 1100);
+    expect(green.o2Drop).toBeGreaterThan(untreated.o2Drop);
+    expect(green.sickReduced).toBeGreaterThan(wrong.sickReduced);
+  });
+
+  it("applies overdose damage to healthy fish during an absence", () => {
+    const run = (ml: number) => {
+      const rand = makeRng(26);
+      const tank = new Aquarium(rand, tapWater(40, 26.5, true));
+      const fish = makeFish(1, rand);
+      tank.addMedicine(1100, ml);
+      tank.advanceMinutes(70, [fish]);
+      return fish.life.health;
+    };
+    expect(run(72)).toBeLessThan(run(12));
   });
 
   it("a saved tank with a dose in progress still works after reload", () => {
