@@ -24,8 +24,9 @@ readonly ICON_SIZES=(16 22 24 32 48 64 128 256 512)
 readonly PYTHON="${PYTHON:-/usr/bin/python3}"
 # The same web payload build-deb.sh installs under /usr/share/finsical.
 readonly WEB_FILES=(index.html overview.html addons.html prefs.html stats.html
+                    crashed.html
                     bundle.js overview.js addons.js prefs.js stats.js
-                    app.css osmium.css icon.svg)
+                    pack-decoder.worker.js app.css osmium.css icon.svg)
 readonly MACE_SOURCE=core/data/mace.ts
 readonly DOC_DIR="share/doc/$PACKAGE"
 
@@ -64,6 +65,16 @@ export SOURCE_DATE_EPOCH LC_ALL=C TZ=UTC
 RELEASE_DAY="$(date -u -d "@$SOURCE_DATE_EPOCH" +%F)"
 
 npm run build
+
+# dist/'s top-level files must be exactly WEB_FILES (assets/ and the
+# optional pack/ are copied whole below): a page or chunk the list
+# misses would ship a package that 404s at run time, so fail here.
+built_files="$(find dist -mindepth 1 -maxdepth 1 -type f -printf '%f\n' | sort)"
+listed_files="$(printf '%s\n' "${WEB_FILES[@]}" | sort)"
+if [[ "$built_files" != "$listed_files" ]]; then
+  diff <(printf '%s\n' "$built_files") <(printf '%s\n' "$listed_files") >&2 || true
+  die "dist/ top-level files differ from WEB_FILES; every built file must be listed there"
+fi
 
 umask 022
 WORK="$(mktemp -d)"

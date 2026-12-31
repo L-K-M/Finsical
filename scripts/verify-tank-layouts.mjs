@@ -147,6 +147,9 @@ window.__probe = {
     saveTank();
   },
   plantArea: () => sim.plantArea,
+  nitrate: () => sim.aquarium.water.nitrate,
+  setNitrate: (mg) => { sim.aquarium.water.nitrate = mg; },
+  rewindLife: (ms) => { lifeClock -= ms; },
 };`;
 const contents = await readFile(join(WEB, "main.ts"), "utf8");
 const bundle = buildSync({
@@ -163,6 +166,7 @@ if (!localStorage.getItem('__fixture')) {
   localStorage.setItem('finsical:starterSounds', '1');
   localStorage.setItem('finsical:boot', 'off');
   localStorage.setItem('finsical:crt', '0');
+  localStorage.setItem('finsical:lighting', JSON.stringify({ mode: 'always', on: 8, off: 22, lamp: true }));
 }
 // A save from before layouts: its records carry no places. Stripped
 // here, before the page loads, so no save of the last page can put
@@ -331,6 +335,28 @@ try {
     assert.deepEqual(await xs(), [60, 270, 140]);
   });
 
+  await test("plants keep working through an offline catch-up", async () => {
+    const before = await evalJs(`(() => {
+      __probe.setNitrate(10 * 100); // 10 mg/L in the 100-litre tank
+      __probe.saveTank();
+      // The pagehide save carries this rewound clock into the save.
+      __probe.rewindLife(24 * 3600 * 1000);
+      return __probe.nitrate();
+    })()`);
+    const savedArea = await evalJs(`(() => {
+      const t = JSON.parse(localStorage.getItem(__probe.SAVE_KEY) ?? 'null');
+      return t?.plantArea ?? null;
+    })()`);
+    assert.equal(savedArea, 20 * 100 + 40 * 50,
+      "the tank save must carry the plants' drawn area into catch-up");
+    await load();
+    await waitFor(`__probe.pieces(${JSON.stringify(TANK_URL)}).length === 3`);
+    const after = await evalJs("__probe.nitrate()");
+    assert.ok(before - after > 0.05,
+      `a day lit with ${20 * 100 + 40 * 50}px² of plants should remove ` +
+      `nitrate: before ${before}, after ${after}`);
+  });
+
   await test("a tank saved before layouts gets its file's layout", async () => {
     // The fixture strips the key the tank saves under.
     assert.equal(await evalJs("__probe.SAVE_KEY"), "finsical:tank");
@@ -390,7 +416,7 @@ try {
 
   assert.deepEqual(errors, [], "page errors");
   assert.deepEqual(failures, [], failures.join("\n"));
-  assert.equal(passed.length, 8, "Missing checks");
+  assert.equal(passed.length, 9, "Missing checks");
   console.log(`${passed.length} tank layout scenarios passed`);
 } finally {
   await chrome?.close();

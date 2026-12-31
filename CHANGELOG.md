@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+- After a crash, the tank that comes back owns the tank again at once.
+  The shell reloads the tank page half a second after its web process
+  dies, while the dead page's four-second lease was still fresh, so the
+  new page opened view-only, said Finsical was already open in another
+  window, and reloaded once more when the lease ran out: a false alert
+  and two startup screens after every crash. The tank page now notes
+  its lease in the tab's session storage, and its successor takes that
+  lease back.
+- An alert in a small tank window is readable again. Alerts sit on the
+  screen inside the computer case, but in a window shrunk to a
+  desk-corner size that screen is a hundred-odd pixels across: the
+  first-launch welcome ran off the bottom of the window with its buttons
+  out of sight, and a fish's death notice broke off mid-word. Whenever
+  the screen cannot hold a readable dialog, the alert now covers the
+  window instead.
+- The tank keeps a diary you can read. Tank Stats gains a **Diary…**
+  button that opens the whole history, newest first: births, a fish
+  falling ill or recovering (by name, with the disease), each dose of
+  medicine, each water change, and deaths with their cause. Until now
+  the diary held three kinds of line, a death among them without the
+  fish's name or the cause, and Tank Stats showed a single line that
+  mostly said "Golden meal!". That line now shows the latest event of
+  note. The diary keeps 200 entries, where it kept 50; the entries of
+  older tanks read as before.
 ## 0.10.0 - 2026-12-27
 
 - Linux releases include an `.rpm` for Fedora and openSUSE. It is the

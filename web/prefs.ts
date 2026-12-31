@@ -7,6 +7,7 @@ import type { CrtConfig, CrtLevel, CrtMask, CrtPreset } from "./crt.js";
 import { centerText, hostWindow, installOsmium, mountList, mountPopup,
          pushButton, registerSprites, setEnabled, trackHighlight,
          trackPress } from "osmium-ui";
+import { swallowContextMenu } from "./contextmenu.js";
 import { ICON_PALETTE, ICON_SPRITES } from "./icons.js";
 import { hourLabel, LIGHTING_DEFAULTS, sanitizeLighting }
   from "../core/light.js";
@@ -222,7 +223,8 @@ const PANES: { id: PaneId; label: string; icon: string; hint: string;
 ];
 const PANE_KEY = "finsical:prefsPane";
 
-interface CrtSnap { available?: boolean; on?: boolean; cfg?: unknown }
+interface CrtSnap { available?: boolean; on?: boolean; cfg?: unknown;
+                     picture?: boolean }
 let cfg: CrtConfig = { ...CRT_DEFAULTS };
 let greeted = false;
 // Sliders being dragged ignore state echoes so a push can't tug the
@@ -272,6 +274,14 @@ const onBox = document.getElementById("crt-on") as HTMLInputElement;
 // in the Monitor pane but carries a sound setting, and syncEnabled —
 // which runs before the Sound section — dims it with the tube.
 const flybackBox = document.getElementById("crt-flyback") as HTMLInputElement;
+// The Monitor pane's "CRT effect in pictures" checkbox, under the
+// switch and the whine: a capture preference, not a shader uniform,
+// so it travels beside the CRT snap rather than inside CrtConfig.
+// Latched like the master switch so a stale echo mid-toggle can't
+// flip it back.
+const crtPictureBox = document.getElementById("crt-picture") as HTMLInputElement;
+let crtPictureTouched = false;
+let crtPictureTimer: ReturnType<typeof setTimeout> | undefined;
 const warnEl = document.getElementById("crt-warn")!;
 const descEl = document.getElementById("pfdesc")!;
 const defaultsBtn = document.getElementById("pfdefaults") as HTMLButtonElement;
@@ -288,6 +298,12 @@ const bus = openBus((m) => {
     onTouched = false;
     onBox.checked = crt.on === true;
     syncEnabled();
+  }
+  if (crt.picture !== undefined &&
+      (firstState || !crtPictureTouched ||
+       (crt.picture === true) === crtPictureBox.checked)) {
+    crtPictureTouched = false;
+    crtPictureBox.checked = crt.picture === true;
   }
   // Only warn when the tank explicitly reports the effect can't run —
   // a missing field just means an older page build.
@@ -320,6 +336,13 @@ const bus = openBus((m) => {
       lighting = l;
       syncLighting();
     }
+  }
+  const ks = m.keepScreenOn as { available?: unknown; on?: unknown } |
+    undefined;
+  if (ks !== undefined) {
+    keepAvailable = ks.available === true;
+    keepOn = ks.on === true;
+    syncKeepScreen();
   }
   syncControls();
 });
@@ -367,7 +390,7 @@ function describe(spec: SliderSpec | ChoiceSpec | LightSpec | CheckItem | null,
   const p = PANES.find((x) => x.id === pane)!;
   if (!spec) {
     descEl.textContent = !crtAvail && p.offHint
-      ? "This Mac can't show the CRT effect. Settings are kept."
+      ? "This device can't show the CRT effect. Settings are kept."
       : !onBox.checked && p.offHint ? p.offHint : p.hint;
     return;
   }
@@ -665,6 +688,7 @@ addGroups(PICTURE_GROUPS, document.getElementById("pfpicture")!);
 const endDrags = () => {
   dragging.clear();
   volDragging = false;
+  resyncVolume();
   // Lighting pop-ups have no drag to end.
   if (!described || !("key" in described || "input" in described)) return;
   // WebKit doesn't focus a range input on click, so a release over the
@@ -703,6 +727,8 @@ function syncEnabled(): void {
   for (const input of sliders.values()) setEnabled(input, live);
   // The whine is the tube's: nothing to sing while the CRT is off.
   setEnabled(flybackBox, live);
+  // The picture capture through the tube needs the tube running.
+  setEnabled(crtPictureBox, live);
   if (maskBtn) maskBtn.disabled = !live;
   for (const btn of presetBtns) btn.disabled = !live;
   // Defaults only resets CRT sliders — dim it where none are live
@@ -727,6 +753,12 @@ onBox.addEventListener("change", () => {
   onTouchTimer = setTimeout(() => { onTouched = false; }, 1500);
   bus.post({ op: "crtEnabled", on: onBox.checked });
 });
+crtPictureBox.addEventListener("change", () => {
+  crtPictureTouched = true;
+  clearTimeout(crtPictureTimer);
+  crtPictureTimer = setTimeout(() => { crtPictureTouched = false; }, 1500);
+  bus.post({ op: "crtPicture", on: crtPictureBox.checked });
+});
 
 // ---- lighting pane -------------------------------------------------------
 // The mode in one pop-up, the timer's hours in two more that dim unless
@@ -737,7 +769,7 @@ const MODES: { mode: LightMode; name: string; blurb: string }[] = [
     blurb: "A whole day and night pass every 13 minutes, with a warm " +
       "dawn and dusk in between." },
   { mode: "timer", name: "Light timer",
-    blurb: "The lights follow this Mac's clock, fading on and off at " +
+    blurb: "The lights follow the device's clock, fading on and off at " +
       "the hours you set. Nights stay light enough to watch, with a " +
       "moonbeam that follows the real moon." },
   { mode: "always", name: "Always on", blurb: "Daylight all the time." },
@@ -846,6 +878,24 @@ lampBox.addEventListener("blur", () => {
 lampBox.addEventListener("change",
   () => setLighting({ lamp: lampBox.checked }));
 
+// Keep screen on (Android only): the tank applies the flag through its
+// shell bridge; this page just posts the intent and resyncs from the
+// tank's state push. The row stays hidden where no shell can act.
+let keepAvailable = false;
+let keepOn = false;
+const keepRow = document.getElementById("pfkeep-row")!;
+const keepBox = document.getElementById("pl-keep") as HTMLInputElement;
+function syncKeepScreen(): void {
+  keepRow.hidden = !keepAvailable;
+  keepBox.checked = keepOn;
+}
+keepBox.addEventListener("change", () => {
+  keepOn = keepBox.checked;
+  syncKeepScreen();
+  bus.post({ op: "keepScreenOn", on: keepOn });
+});
+syncKeepScreen();
+
 function syncLighting(): void {
   // setSelected closes an open menu, so only touch pop-ups that differ.
   const pick = (c: typeof modeCtl, i: number) => {
@@ -933,11 +983,30 @@ function syncSound(): void {
   if (described) describe(described);
 }
 
+/** Re-sync the volume thumb from the tank when its drag latch clears.
+ * While the latch holds, state echoes skip the volume, so a post that
+ * never landed — the window was hidden before its animation frame
+ * ran — would leave the thumb showing a value the tank never took
+ * until some later push happened to arrive. Dropping the volume's echo
+ * latch and asking for fresh state lets the tank's answer correct the
+ * thumb in one round-trip. Trade-off: an older push still in flight
+ * can flicker the thumb back until this change's own post lands and
+ * echoes; a thumb stuck wrong is the worse failure. */
+function resyncVolume(): void {
+  if (pendingSound?.volume === undefined &&
+      soundTouched.volume === undefined) return;
+  delete soundTouched.volume;
+  bus.post({ op: "hello" });
+}
+
 /** Point the caption area at a control while it's hovered or focused. */
 function captioned(item: CheckItem, host: HTMLElement): void {
   item.input.addEventListener("focus", () => describe(item));
   item.input.addEventListener("blur", () => {
-    if (item.input === volInput) volDragging = false;
+    if (item.input === volInput) {
+      volDragging = false;
+      resyncVolume();
+    }
     if (described === item) describe(null);
   });
   host.addEventListener("pointerenter", () => describe(item));
@@ -1000,6 +1069,17 @@ flybackBox.addEventListener("change", () =>
   postSound({ flyback: flybackBox.checked }));
 for (const id of ["pfmute", "pfbubbles", "pfambient", "pfmusic", "pfflyback"])
   trackHighlight(document.getElementById(id)!);
+// The Monitor pane's capture checkbox, captioned here because the
+// captioned() helper reads Sound-pane state (volInput, volDragging)
+// that is only defined by this point in the module.
+captioned({ label: "CRT effect in pictures", input: crtPictureBox,
+            value: () => crtPictureBox.checked ? "On" : "Off",
+            blurb: "Take a Picture saves the tank as seen through the " +
+              "tube — scanlines, curvature and all — instead of the " +
+              "clean 2D pixels. Needs Simulate a CRT monitor on; the " +
+              "clean capture stays the default." },
+          document.getElementById("pfcrtpicture")!);
+trackHighlight(document.getElementById("pfcrtpicture")!);
 syncSound();
 
 // ---- the Effects pane ---------------------------------------------------
@@ -1165,10 +1245,6 @@ document.addEventListener("visibilitychange", () => {
 });
 // Right-click inside a borderless WebKit window surfaces WebKit's
 // generic menu (Reload etc.) — nothing in it applies to a desk
-// accessory, so swallow it like the tank page does.
-window.addEventListener("contextmenu", (e) => {
-  // Editable fields keep their native Cut/Copy/Paste menu.
-  if ((e.target as HTMLElement).closest(
-      "input, textarea, select, [contenteditable]")) return;
-  e.preventDefault();
-});
+// accessory, so swallow it like the tank page does. Editable fields
+// keep their native Cut/Copy/Paste menu (web/contextmenu.ts).
+window.addEventListener("contextmenu", swallowContextMenu);

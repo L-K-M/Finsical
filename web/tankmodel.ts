@@ -1,7 +1,7 @@
 import type { Fish } from "../core/sim.js";
 import type { FishLife } from "../core/aquarium/life.js";
 import { sanitizeLife } from "../core/aquarium/life.js";
-import { TANK_SIZE } from "../core/tuning.js";
+import { FISH_CAP, TANK_SIZE } from "../core/tuning.js";
 import { cleanFishName } from "./fishname.js";
 
 /**
@@ -174,14 +174,16 @@ export function restoredFish(f: Partial<SavedFish> & {
     out.z = Math.min(1, Math.max(0, f.z));
   if (f.sex === "male" || f.sex === "female") out.sex = f.sex;
   // Ids are integers: a corrupt pregnancy or parent list drops whole.
-  const preg = f.pregnant as Record<string, unknown> | undefined;
-  if (preg && typeof preg.since === "number" && Number.isFinite(preg.since) &&
-      preg.since >= 0 && Number.isInteger(preg.father) &&
-      (preg.father as number) >= 0)
-    out.pregnant = { since: preg.since, father: preg.father as number };
+  const validParent = (id: number) =>
+    Number.isSafeInteger(id) && id >= 0 && id < Number.MAX_SAFE_INTEGER - FISH_CAP &&
+    id !== out.id;
+  const preg = f.pregnant;
+  if (out.sex === "female" && preg && Number.isSafeInteger(preg.since) &&
+      preg.since >= 0 && validParent(preg.father))
+    out.pregnant = { since: preg.since, father: preg.father };
   if (Array.isArray(f.parents) && f.parents.length === 2 &&
-      f.parents.every((p) => Number.isInteger(p) && (p as number) >= 0))
-    out.parents = [f.parents[0] as number, f.parents[1] as number];
+      f.parents[0] !== f.parents[1] && f.parents.every(validParent))
+    out.parents = [f.parents[0], f.parents[1]];
   const life = sanitizeLife(f.life);
   if (life) {
     out.life = life;

@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FEEDBACK_MAX_S, gainForVolume, loadSoundConfig, panFor,
-         SLEEP_AFTER_MS, SOUND_DEFAULTS, sanitizeSoundConfig,
-         TankAudio } from "./audio.js";
+import { bufferBytes, FEEDBACK_MAX_S, gainForVolume, loadSoundConfig,
+         panFor, planSoundEvict, SLEEP_AFTER_MS, SOUND_CACHE_BYTES,
+         SOUND_DEFAULTS, SOURCE_CACHE_BYTES, sanitizeSoundConfig,
+         TankAudio }
+  from "./audio.js";
 import type { AzpackManifest } from "../core/data/azpack.js";
 
 // A minimal stand-in for WebAudio: records connections, gain values,
@@ -56,6 +58,7 @@ class FakeOsc extends FakeSource {
 class FakeContext {
   static last: FakeContext | null = null;
   state = "running";
+  onstatechange: (() => void) | null = null;
   currentTime = 10;
   destination = new FakeNode();
   gains: FakeGain[] = [];
@@ -322,6 +325,52 @@ describe("TankAudio.load", () => {
     await audio.load(readWav, manifestOf(LOOP));
     expect(FakeContext.last!.loops()).toBe(1); // begins, not silent
   });
+
+  it("an evicted pack sound re-decodes through its pack reader on demand",
+     async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    // Each fill decodes to > budget/2 at 8 kHz mono float32.
+    const big = Math.ceil(SOUND_CACHE_BYTES / (8000 * 4) / 2) + 1;
+    wavs.set("s/drop.wav", wav(1));
+    for (const m of ["m0", "m1", "m2", "m3", "m4", "m5"])
+      wavs.set(`s/${m}.wav`, wav(big));
+    const audio = new TankAudio();
+    // drop sits oldest in the manifest, so the budget pressure the
+    // big fills bring evicts it while they survive.
+    await audio.load(readWav,
+      manifestOf("drop", "m0", "m1", "m2", "m3", "m4", "m5"));
+    expect(audio.decodedNames("buffers")).toEqual(["m5"]);
+    const ac = FakeContext.last!;
+    const decodes = vi.spyOn(ac, "decodeAudioData");
+    // The first feed after the eviction can only kick the rebuild;
+    // the next one plays the refilled sound.
+    audio.feed();
+    expect(ac.sources).toHaveLength(0); // a rebuild kicked, not a play
+    await flush();
+    expect(decodes).toHaveBeenCalledTimes(1);
+    expect(audio.decodedNames("buffers")).toContain("drop");
+    audio.feed();
+    expect(ac.sources).toHaveLength(1);
+    expect(decodes).toHaveBeenCalledTimes(1);
+  });
+
+  it("an evicted exact-name sound refills through its pack reader too",
+     async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const big = Math.ceil(SOUND_CACHE_BYTES / (8000 * 4) / 2) + 1;
+    wavs.set("s/switch.wav", wav(1));
+    for (const m of ["m0", "m1", "m2", "m3", "m4", "m5"])
+      wavs.set(`s/${m}.wav`, wav(big));
+    const audio = new TankAudio();
+    await audio.load(readWav,
+      manifestOf("switch", "m0", "m1", "m2", "m3", "m4", "m5"));
+    const ac = FakeContext.last!;
+    audio.lampSwitch(); // evicted: the first call only kicks the rebuild
+    expect(ac.sources).toHaveLength(0);
+    await flush();
+    audio.lampSwitch();
+    expect(ac.sources).toHaveLength(1);
+  });
 });
 
 describe("TankAudio options", () => {
@@ -352,14 +401,33 @@ describe("TankAudio options", () => {
     expect(ac.sources[1]!.loop).toBe(true);
   });
 
+  it("ambient off fades the loop out instead of cutting it", async () => {
+    const { audio, ac } = await tank({ [LOOP]: 30 });
+    audio.startAmbient();
+    const loop = ac.sources[0]!;
+    audio.setOptions({ ambient: false });
+    // A hard stop() mid-waveform clicks: the loop's own gain glides to
+    // zero and the stop is scheduled past the glide's tail, not cut on
+    // the spot.
+    expect(loop.stops).toHaveLength(1);
+    expect(loop.stops[0]).toBeGreaterThan(ac.currentTime);
+    const g = loop.out[0] as FakeGain;
+    expect(g.gain.targets.at(-1)?.[0]).toBe(0);
+  });
+
   it("ambient off aborts a loop waiting on a locked context", async () => {
     const { audio, ac } = await tank({ [LOOP]: 30 });
     ac.state = "suspended";
+    let finishResume!: () => void;
+    ac.resume = () => new Promise<void>((resolve) => {
+      finishResume = () => { ac.state = "running"; resolve(); };
+    });
     audio.startAmbient(); // queues a resume() retry
     audio.setOptions({ ambient: false });
-    ac.state = "running";
-    await Promise.resolve();
-    await Promise.resolve();
+    finishResume();
+    // Drain the resume and its continuation without coupling the test
+    // to the number of promise turns in TankAudio.
+    await flush();
     expect(ac.sources).toHaveLength(0);
   });
 });
@@ -374,6 +442,22 @@ describe("TankAudio install feedback", () => {
     expect(second!.starts).toBe(1);
     expect(second!.stops).toHaveLength(0); // short clips play out
     expect(sinkOf(second!)).toBe(master);
+  });
+
+  it("a superseded cue fades out instead of cutting", async () => {
+    // A long record already carries its own 4 s fade and stop; a newer
+    // cue must replace both with a short fade, not cut mid-waveform.
+    const { audio, ac } = await tank({ a: 205, b: 2 });
+    audio.playImported("a");
+    audio.playImported("b");
+    const first = ac.sources[0]!;
+    expect(first.stops.length).toBeGreaterThanOrEqual(1);
+    const stop = first.stops.at(-1);
+    expect(stop).toBeGreaterThan(ac.currentTime);
+    expect(stop).toBeLessThan(ac.currentTime + FEEDBACK_MAX_S);
+    const g = first.out[0] as FakeGain;
+    expect(g.gain.targets.at(-1)?.[0]).toBe(0);
+    expect(g.gain.targets.at(-1)?.[1]).toBe(ac.currentTime);
   });
 
   it("an ended clip is not stopped again", async () => {
@@ -537,6 +621,31 @@ describe("TankAudio behind a locked context", () => {
     audio.unlock();
     await flush();
     expect(ac.loops()).toBe(1); // no stacking, no burst
+  });
+
+  it("keeps a deferred tap's stereo pan when the lock lifts", async () => {
+    // The first knock after a browser unlock answers the gesture that
+    // is still held: it waits out the lock and replays — with its pan.
+    const { audio, ac } = await tank({ center: 1 });
+    ac.state = "suspended";
+    stubActivation(true);
+    audio.tap(10, 100, 320, 200); // hard against the left glass
+    await flush();
+    const src = ac.sources[0]!;
+    expect(src.out[0]).toBeInstanceOf(FakePanner);
+    expect((src.out[0] as FakePanner).pan.value).toBeCloseTo(-0.75);
+  });
+
+  it("keeps a deferred bubble's pitch jitter when the lock lifts", async () => {
+    const { audio, ac } = await tank({ bubble: 1 });
+    ac.state = "suspended";
+    stubActivation(true);
+    vi.spyOn(Math, "random").mockReturnValue(0.25); // rate 0.94 + 0.03
+    audio.bubble(0.5);
+    await flush();
+    const src = ac.sources[0]!;
+    expect(src.playbackRate.value).toBeCloseTo(0.97);
+    expect(src.out[0]).toBeInstanceOf(FakePanner);
   });
 });
 
@@ -1769,5 +1878,231 @@ describe("sanitizeSoundConfig", () => {
     const c = sanitizeSoundConfig(SOUND_DEFAULTS);
     expect(c).toEqual(SOUND_DEFAULTS);
     expect(c).not.toBe(SOUND_DEFAULTS);
+  });
+});
+
+describe("TankAudio device recovery", () => {
+  // The device dropped the context (Bluetooth disconnect, dock, wake):
+  // it lands suspended while the tank is visible and audible.
+  const deviceDrop = (ac: FakeContext): void => {
+    ac.state = "suspended";
+    ac.onstatechange?.();
+  };
+
+  it("resumes a context the device left suspended while the tank should sound",
+     async () => {
+    const { audio, ac } = await tank({ [LOOP]: 30, bubble: 1 });
+    audio.startAmbient();
+    expect(ac.loops()).toBe(1);
+
+    deviceDrop(ac);
+    await flush();
+    expect(ac.state).toBe("running");
+    expect(ac.loops()).toBe(1); // the same loop, not a second
+  });
+
+  it("leaves a deliberate suspend alone (hidden or muted)", async () => {
+    const { audio, ac } = await tank({ [LOOP]: 30, bubble: 1 });
+    audio.setHidden(true);
+    await flush();
+    deviceDrop(ac); // a statechange firing on the intentional suspend
+    await flush();
+    expect(ac.state).toBe("suspended");
+
+    audio.setHidden(false);
+    await flush();
+    expect(ac.state).toBe("running");
+    audio.setMuted(true);
+    // The silent sleep lands SLEEP_AFTER_MS after the mute, not at once.
+    await new Promise((r) => setTimeout(r, SLEEP_AFTER_MS + 40));
+    expect(ac.state).toBe("suspended");
+    deviceDrop(ac);
+    await flush();
+    expect(ac.state).toBe("suspended");
+  });
+
+  it("stays quiet when the resume is rejected (no gesture)", async () => {
+    const { audio, ac } = await tank({ [LOOP]: 30, bubble: 1 });
+    audio.startAmbient();
+    ac.resume = () => Promise.reject(
+      new DOMException("no gesture", "NotAllowedError"));
+    deviceDrop(ac);
+    await flush();
+    expect(ac.state).toBe("suspended");
+    expect(ac.loops()).toBe(1); // started before the drop, not restarted
+  });
+});
+
+describe("sound cache budget (L-05 / P-04)", () => {
+  // A FakeBuffer's duration is its wav byte count at 8 kHz mono, so
+  // decoded PCM costs 8000 * 4 = 32000 bytes per wav byte.
+  const PCM_PER_WAV_BYTE = 8000 * 4;
+  const big = Math.ceil(SOUND_CACHE_BYTES / PCM_PER_WAV_BYTE / 2) + 1;
+
+  it("prices a decoded buffer in bytes: frames x channels x 4", () => {
+    expect(bufferBytes({ duration: 2, sampleRate: 8000,
+                         numberOfChannels: 1 })).toBe(64000);
+    expect(bufferBytes({ duration: 2, sampleRate: 44100,
+                         numberOfChannels: 2 })).toBe(705600);
+  });
+
+  it("planSoundEvict drops the oldest unprotected entries until the budget holds", () => {
+    const entries = [
+      { bank: "imported", name: "a", bytes: 10, protected: false },
+      { bank: "imported", name: "b", bytes: 10, protected: false },
+      { bank: "buffers", name: "c", bytes: 10, protected: false },
+      { bank: "buffers", name: "d", bytes: 10, protected: false },
+    ] as const;
+    // 40 bytes total, budget 25: a and b go (oldest first), c and d stay.
+    expect(planSoundEvict(entries, 25).map((e) => e.name))
+      .toEqual(["a", "b"]);
+    // Budget already met: nothing drops.
+    expect(planSoundEvict(entries, 40)).toEqual([]);
+  });
+
+  it("planSoundEvict never drops a protected entry, even over budget", () => {
+    const entries = [
+      { bank: "buffers", name: "loop", bytes: 100, protected: true },
+      { bank: "imported", name: "x", bytes: 10, protected: false },
+    ] as const;
+    expect(planSoundEvict(entries, 50).map((e) => e.name)).toEqual(["x"]);
+    // Even a protected entry alone over budget stays: a playing sound
+    // must never be pulled from under its source.
+    expect(planSoundEvict([entries[0]!], 10)).toEqual([]);
+  });
+
+  it("evicts the oldest unused sounds once the banks pass the budget, " +
+     "and replays an evicted sound on demand", async () => {
+    const audio = new TankAudio();
+    // s0/s1 decode to > budget/2 each — two together exceed it — and
+    // s2 is small, so exactly the oldest entry evicts.
+    await audio.addWavs([{ name: "s0", wav: wav(big) },
+                          { name: "s1", wav: wav(big) },
+                          { name: "s2", wav: wav(1) }]);
+    expect(audio.decodedNames("imported")).toEqual(["s1", "s2"]);
+    const ac = FakeContext.last!;
+    const decodes = vi.spyOn(ac, "decodeAudioData");
+    const before = ac.sources.length;
+    audio.playImported("s0"); // evicted — no bank buffer to play...
+    expect(ac.sources.length).toBe(before); // ...it decodes instead
+    await flush();
+    expect(decodes).toHaveBeenCalledTimes(1); // its original bytes re-decoded
+    expect(ac.sources.length).toBe(before + 1); // the rebuilt copy plays
+    audio.playImported("s2"); // never evicted — straight from the bank
+    expect(ac.sources.length).toBe(before + 2);
+    expect(decodes).toHaveBeenCalledTimes(1);
+  });
+
+  it("a sound that is playing (the ambient loop) is never evicted", async () => {
+    const audio = new TankAudio();
+    await audio.addWavs([{ name: LOOP, wav: wav(big) }]);
+    audio.startAmbient();
+    const ac = FakeContext.last!;
+    expect(ac.loops()).toBe(1);
+    // Push the banks past the budget with newer imports.
+    await audio.addWavs(["n0", "n1"].map((name) => ({ name, wav: wav(big) })));
+    // The loop's buffer survived: it still answers by name, and the
+    // loop itself was never stopped.
+    const before = ac.sources.length;
+    // The loop's own sound was never dropped from its bank: it plays
+    // without a re-decode, while the newer unprotected imports were
+    // the ones evicted — n0 must re-decode its original bytes.
+    const decodes = vi.spyOn(ac, "decodeAudioData");
+    audio.playImported(LOOP);
+    expect(ac.sources.length).toBe(before + 1);
+    expect(decodes).not.toHaveBeenCalled();
+    expect(ac.loops()).toBe(1);
+    audio.playImported("n0");
+    await flush();
+    expect(decodes).toHaveBeenCalledTimes(1);
+    expect(ac.sources.length).toBe(before + 2);
+    expect(ac.loops()).toBe(1);
+  });
+
+  it("using a sound (feed) marks it recent, so it survives eviction", async () => {
+    const audio = new TankAudio();
+    // Under budget together: nothing evicts yet.
+    await audio.addWavs([{ name: "drop", wav: wav(1) },
+                          { name: "n0", wav: wav(big) }]);
+    audio.feed(); // touches "drop": now newest in the bank
+    const ac = FakeContext.last!;
+    const played = ac.sources.length;
+    expect(played).toBe(1);
+    // One more big import pushes past the budget: without the touch,
+    // "drop" would be the oldest and evict first; with it, "n0" goes.
+    await audio.addWavs([{ name: "n1", wav: wav(big) }]);
+    audio.feed();
+    expect(ac.sources.length).toBe(played + 1); // "drop" still there
+  });
+
+  it("a clip larger than the whole budget still plays right after install",
+     async () => {
+    const audio = new TankAudio();
+    // Decodes past SOUND_CACHE_BYTES on its own: the banks can never
+    // hold it, yet an install must not mute its first play.
+    const oversize = Math.ceil(SOUND_CACHE_BYTES / PCM_PER_WAV_BYTE) + 1;
+    await audio.addWavs([{ name: "song", wav: wav(oversize) }]);
+    expect(audio.decodedNames("imported")).toEqual([]); // cache stays bounded
+    audio.playImported("song");
+    await flush();
+    const ac = FakeContext.last!;
+    expect(ac.sources.length).toBe(1); // rebuilt from the dropped bytes
+    expect(audio.decodedNames("imported")).toEqual(["song"]); // kept this round
+  });
+
+  it("removeWavs ends a sound's replay life with its bank entry", async () => {
+    const audio = new TankAudio();
+    await audio.addWavs(["s0", "s1", "s2"].map((name) => ({
+      name, wav: wav(big),
+    })));
+    const ac = FakeContext.last!;
+    const decodes = vi.spyOn(ac, "decodeAudioData");
+    const before = ac.sources.length;
+    audio.removeWavs(["s0"]); // uninstall: entry and original bytes go
+    audio.playImported("s0");
+    await flush();
+    expect(ac.sources.length).toBe(before);
+    expect(decodes).not.toHaveBeenCalled();
+  });
+
+  it("does not resurrect a removed cue while its decode is pending", async () => {
+    const audio = new TankAudio();
+    await audio.addWavs([{ name: "song", wav: wav(big * 2) }]);
+    audio.playImported("song");
+    audio.removeWavs(["song"]);
+    await flush();
+    expect(audio.decodedNames("imported")).toEqual([]);
+    expect(FakeContext.last!.sources).toHaveLength(0);
+  });
+
+  it("can replay a saved sound past the original byte budget", async () => {
+    const read = vi.fn(async (_name: string) => wav(2));
+    const audio = new TankAudio(read);
+    await audio.addWavs([{ name: "song", wav: wav(SOURCE_CACHE_BYTES + 1) }]);
+    audio.playImported("song");
+    await flush();
+    expect(read).toHaveBeenCalledWith("song");
+    expect(FakeContext.last!.sources).toHaveLength(1);
+  });
+
+  it("the original-bytes cache has its own budget and drops the oldest first",
+     async () => {
+    // Each source alone fits, both together do not: the older set's
+    // bytes prune when the newer arrive, ending its replay life.
+    const half = Math.ceil(SOURCE_CACHE_BYTES / 2) + 1;
+    const audio = new TankAudio();
+    await audio.addWavs([{ name: "old", wav: wav(half) },
+                          { name: "new", wav: wav(half) }]);
+    const ac = FakeContext.last!;
+    const decodes = vi.spyOn(ac, "decodeAudioData");
+    const before = ac.sources.length;
+    audio.playImported("old"); // pruned — nothing left to re-decode
+    await flush();
+    expect(ac.sources.length).toBe(before);
+    expect(decodes).not.toHaveBeenCalled();
+    audio.playImported("new"); // newest bytes survive — rebuilt and played
+    await flush();
+    expect(ac.sources.length).toBe(before + 1);
+    expect(decodes).toHaveBeenCalledTimes(1);
   });
 });

@@ -36,11 +36,12 @@ what they do, and the numbers are reimplemented game rules.
   second is `s` simulated seconds, so **at the default speed the tank
   runs in real time**: a stomach empties in 18 hours and a fish lives
   for years.
-- Every routine is a separate object with its own timestamp. The live
-  loop visits one object at a time and passes it the whole minutes it
-  has accumulated; a routine that finds nothing whole to apply returns
-  "wait" and keeps accumulating. `Aquarium` reproduces this with a clock
-  per routine.
+- The original gives every routine a separate object with its own
+  timestamp. The live loop visits one object at a time and passes it the
+  whole minutes it has accumulated; a routine that finds nothing whole
+  to apply returns "wait" and keeps accumulating. Finsical keeps clocks
+  for the filter, food, waste, doses and fish routines; the heater,
+  plants and breathing are advanced directly with each visit.
 - On launch the time since the last save is replayed in six-hour steps
   (`Simulate_All` with the catch-up flag): minimum intervals are waived,
   fish don't chase food and medicines don't act on fish.
@@ -67,20 +68,20 @@ oxygen to saturation.
 | Plants | per (width × height ÷ 1000): O2 ±0.1, CO2 ∓0.01 per day by light; nitrate −0.025 per day in light |
 | Uneaten food | dissolves a unit per 10 minutes into protein, carbohydrate, fat, vitamin, Ca and Mg |
 | Eaten food | comes back as ammonia, 0.05 mg a unit, a unit per 6 minutes |
-| Water change | 1–90%; each total keeps (1 − f) and gains f of tap water; temperature mixes; food, waste and undissolved medicine are scaled by (1 − f) |
+| Water change | 1–90%; each total keeps (1 − f) and gains f of tap water; temperature mixes; food, waste and undissolved medicine are scaled by (1 − f), then food and waste are rounded to whole units and medicine is truncated to whole ml (doses below 1 ml are removed) |
 
 ## Fish
 
 | Rule | Original |
 | --- | --- |
-| Stomach | 0.2 × weight units (weight ≈ the sprite's mean side in px); empties in 18 h; a meal gives `30 × eaten ÷ stomach` health points' worth |
-| Starvation | once empty, `minutes ÷ 720 × 100` damage (about two weeks to die) |
-| Damage | health −= trunc(damage ÷ 20 × (1.2 − vitality ÷ 99)); healing × (1 + vitality ÷ 99), halved while sick |
-| Water | per species (FsTI): ideal and survivable band for temperature, pH, gH, CO2, nitrate, ammonia, chlorine, minerals. All ideal: heal `minutes ÷ 600 × 10`. Otherwise each reading outside ideal deals `minutes ÷ 2160 × pct`, where pct is 0 at the ideal edge and 100 at the survivable edge |
-| Shock | a jump beyond the species' rate of change: `(Δ ÷ roc) × 250` damage; for temperature a 40% chance of White Spot instead |
-| Breathing | O2 −(T × 0.0076 + 0.00496) ÷ 60 × weight × 0.096 ÷ litres per minute; CO2 in step; no oxygen: 60 damage a minute (dead within the hour) |
-| Age | vitality rises by up to 30 until 80% of the life span, then falls by 40; past the span, old-age damage kills within about ten days |
-| Low health | below the species' sickness threshold a fish swims 1% slower per missing point |
+| Stomach | 0.2 × weight units, truncated with a minimum of 2 (weight is the geometric mean of the drawn body width and height in px); empties in 18 h; a meal gives `30 × eaten ÷ stomach` to the healing routine |
+| Starvation | once empty, accumulated `minutes ÷ 720 × 100` damage is applied when it exceeds 5, before the common vitality adjustment; the actual time to death depends on vitality |
+| Damage | health −= trunc(damage ÷ 20 × (1.2 − vitality ÷ 99)); healing uses amount ÷ 20 × (1 + vitality ÷ 99), halved while sick, then truncates |
+| Water | per species (FsTI): ideal and survivable band for temperature, pH, gH, CO2, nitrate, ammonia, chlorine, minerals. All ideal: heal `minutes ÷ 600 × 10` before the common healing adjustment. Otherwise each reading outside ideal with at least 1 damage unit deals `minutes ÷ 2160 × pct`, capped at 100 before the common damage adjustment, where pct is 0 at the ideal edge and 100 at the survivable edge |
+| Shock | a jump beyond max(1, the species' rate of change): `(Δ ÷ roc) × 250` damage; for temperature, a susceptible fish that is not already sick has a 40% chance of White Spot instead |
+| Breathing | O2 −(T × 0.0076 + 0.00496) ÷ 60 × weight × 0.096 ÷ litres per minute; CO2 in step; no oxygen: 60 damage-scale units a minute before the common vitality adjustment |
+| Age | vitality rises by up to 30 until 80% of the life span, then falls by 40; past the span, old-age damage accumulates as `trunc(accumulated minutes ÷ 600 × 100)` before the common vitality adjustment |
+| Low health | below the species' sickness threshold ordinary swimming is 1% slower per missing point; panic ignores the slowdown |
 | Death | the body rises belly-up, floats a while, sinks and stays until removed, decaying into ammonia |
 
 Tapping the glass never hurts a fish: the original's stress hit
@@ -102,14 +103,15 @@ against the Windows engine's constants.
 | Depth | fish, plants and accessories share one list sorted by depth (`Sort_Anim_Obj_By_Depth`); tank layouts store x, top and depth for each plant (PlPI) and accessory (AccI), bottoms on the floor |
 
 Finsical runs 30 ticks a second and ports these as a 192-tick leg
-budget, a one-second ramp, local legs, a 30% hover of 0.6 to 6.3 s on
-arrival and a 12-tick roll. Where it differs: every species shares
-one swim table (FsTI's speeds, zone weights and swim % are not read
-yet); a scared fish still darts a little faster than cruise and spooks
-its close neighbours; and it makes for cover behind decor, which the
-original's scatter code does not do (its guide only says decor gives
-shy fish "a place to hide"). Standalone plant and accessory packs carry
-no depth, so Finsical seeds one by the art's height.
+budget, a one-second ramp, local legs (five body widths across and 34 px
+up or down), a 30% hover of 0.6 to 6.3 s on arrival and a 12-tick roll.
+Where it differs: every species shares one swim table (FsTI's speeds,
+zone weights and swim % are not read yet); its tap radius is 48 px; a
+scared fish still darts a little faster than cruise and spooks its close
+neighbours; and it makes for cover behind decor, which the original's
+scatter code does not do (its guide only says decor gives shy fish "a
+place to hide"). Standalone plant and accessory packs carry no depth, so
+Finsical seeds one by the art's height.
 
 ## Disease and medicine
 
@@ -118,10 +120,11 @@ no depth, so Finsical seeds one by the art's height.
   species' `SuS#` list (the five common ones for every stock species).
   There is no background infection chance.
 - A disease starts at its severity and grows `growth` points every 12960
-  minutes (nine days); each time it grows it may infect the weakest
-  healthy fish (`contagion` in 500). Once six hours have built up it
-  deals `minutes × amount ÷ 1440` damage. Nothing cures it but
-  medicine.
+  minutes (nine days), up to severity 100; each time it grows it may
+  infect the weakest healthy fish susceptible to it (`contagion` in
+  500). Once six hours have built up in live play (catch-up chunks bypass
+  that wait) it deals `minutes × amount ÷ 1440` damage before the common
+  vitality adjustment. Nothing cures it but medicine.
 
 | Disease | Growth | Severity | Contagion |
 | --- | --- | --- | --- |
@@ -130,30 +133,46 @@ no depth, so Finsical seeds one by the art's height.
 | Bellworm | 10 | 3 | 15 |
 | Chilodonella | 13 | 2 | 7 |
 | Water Mold | 8 | 5 | 18 |
-| Red Rust, Red Rust B, ARDS | Meka species only | | |
+| Red Rust | 35 | 18 | 0 |
+| Red Rust B | 32 | 5 | 42 |
+| ARDS | 1 | 1 | 50 |
+
+The original's Meka restriction is not a hard-coded Finsical check: each
+species' `SuS#` list determines which of these diseases it can catch.
 
 - A dose dissolves at 1.2 ml a minute (medicines) or 0.2 ml (water
-  treatments). A medicine acts once a release is strong enough for the
-  tank (strength × ml ÷ litres ≥ 1): it lowers a matching disease by
-  that strength 89% of the time; past 5 it poisons every fish ("Drug
-  poisoning"). Its water effects apply per dissolved ml.
+  treatments), in whole-ml releases. A medicine acts once the released
+  concentration `c = min(strength, 10) × released ml ÷ litres` is at
+  least 1. At `c > 5`, `c` is first rescaled to `(c − 5) × 20`; that
+  value drives drug damage. A sick fish with a matching disease has an
+  89% chance of losing `trunc(c)` sickness; fish without a matching
+  sickness take the drug damage. Its water effects apply per dissolved ml.
 
 | Medicine | Kind | Cures | Per ml |
 | --- | --- | --- | --- |
-| Water Conditioner | treatment | — | Ca −0.5, Mg −0.08 (softens) |
+| Water Conditioner | treatment | — | nitrate +0.08, ammonia +0.05, Ca −0.5, Mg −0.08 (softens) |
 | Chlorine Remover | treatment | — | chlorine −70, ammonia +2.5, O2 −5 |
 | Green Remedy | medicine, strength 6 | White Spot, Tailrot, Bellworm, Chilodonella, Water Mold | O2 −0.05 |
 | Methylene Blue | medicine, strength 5 | White Spot, Tailrot, Water Mold | O2 −4.5 |
-| Hardness Minus, pH Up, pH Down | treatment | — | Ca/Mg and CO2 |
-| Rust Remedy | medicine, strength 5 | Red Rust, Red Rust B | — |
+| Hardness Minus | treatment | — | Ca −1, Mg −1 |
+| pH Up | treatment | — | CO2 −0.4, Ca +1, Mg +1 |
+| pH Down | treatment | — | CO2 +0.4, Ca −1, Mg −1 |
+| Rust Remedy | medicine, strength 5 | Red Rust, Red Rust B | CO2 +0.02, chlorine +0.08, Mg +0.15 |
 
 ## Where Finsical differs
 
 - **Water damage builds up per reading.** In the original, a reading
   still in its ideal band restarted the shared clock, so one bad reading
   never accumulated enough time to hurt unless it was far past
-  survivable. Finsical restarts the clock only when damage lands, the
-  rate the formula describes.
+  survivable. Finsical restarts the shared clock when a health step lands
+  (damage or healing), rather than whenever a reading is ideal, giving
+  the rate the formula describes.
+- **Hard water stays hard.** The mineral reading and water-change shock
+  use the truncated total calcium and magnesium in milligrams without
+  wrapping to a negative value above 32,767 mg.
+- **Carbon dioxide keeps its existing rate.** Finsical adds
+  `(T × 0.0076 + 0.0496) × weight × 0.096 ÷ 20` per hour. Oxygen
+  consumption scales with tank volume.
 - **Sickness grows at its stated rate.** The original re-applied the
   growth for the whole six-hour clock on every visit until a health
   point fell, so past six hours a disease grew, and rolled contagion,
@@ -161,8 +180,9 @@ no depth, so Finsical seeds one by the art's height.
   the half hour. Finsical grows it by `growth` per nine days.
 - **Old age builds up.** The original applied old age in 11-minute
   steps that each truncated to no damage, so outside catch-up an old
-  fish never died of it. Finsical accumulates it, killing within about
-  ten days of the life span as the formula describes.
+  fish never died of it. Finsical accumulates old-age damage as
+  `trunc(accumulated minutes ÷ 600 × 100)` before the common vitality
+  adjustment, rather than truncating each 11-minute step separately.
 - **A dose banks at most an hour.** A dose too weak for the tank waits,
   as in the original, but a top-up no longer releases the whole backlog
   at once as an overdose.
@@ -177,13 +197,22 @@ no depth, so Finsical seeds one by the art's height.
 - **New tanks start with aged water** (no chlorine), so a first tank
   doesn't poison its fish; water changes bring fresh chlorine as in the
   original.
-- **Breeding is paced, not modelled.** The original's Start_Coupling
-  gives each female one try a tank day once she is breedAge days old:
-  15 in 100 to couple, then 50% to conceive, so a healthy pair has
-  young about every 13 tank days, after a gestation or egg time.
-  Finsical rolls the same odds once a tank day for each species with a
-  healthy pair of breeding age, and the fry arrives at once: fish have
-  no sex, and there are no couplings, eggs or pregnancies yet.
+- **Breeding** follows Start_Coupling. Each healthy female of breeding
+  age with an eligible male of her species gets a 15% chance to couple
+  and then a 50% chance to conceive per tank day. Catch-up rolls once
+  per female. Existing fish get a stable sex from their ID. A fry
+  arrives after one tank day (a placeholder until we read each species'
+  eggOutTime) and waits if the tank is full. Get Info shows sex,
+  pregnancy and parents.
+- **Auto Feed follows the aquarium clock.** The persisted Auto Feed setting
+  schedules a pinch every 45 aquarium minutes at any speed. The clock in
+  `core/aquarium` also runs during catch-up. A pause, an empty tank,
+  satiated fish or four uneaten pellets prevent a drop (`web/main.ts`).
 - **Not yet reimplemented:** the rest of breeding (courtship, eggs,
-  pregnancy, genetics), fighting, the auto feeder, sickness pictures
-  and the Mekasia story mail.
+  genetics), fighting, sickness pictures
+  and the Mekasia story mail. Also the original's second inherited
+  trait (resilience/resistance): Finsical rolls it, saves it and wears
+  it down with sickness like `Start_New_Fish_Sick`/`Cure_Sick_Fish`
+  do, but no rule reads it yet, so it is currently unused (C25-16).
+  Sick fish do have Finsical's own pallor, sneeze and event notices;
+  those are not the original picture set.

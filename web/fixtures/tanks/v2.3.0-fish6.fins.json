@@ -1,0 +1,240 @@
+{
+ "v": 2,
+ "tickCount": 123,
+ "waterQuality": 1,
+ "fish": [
+  {
+   "id": 1,
+   "species": "neon",
+   "x": 64.11746241256517,
+   "y": 48.874952193899276,
+   "facing": 1,
+   "heading": -0.6108652381980164,
+   "speed": 0.15,
+   "cruise": 1,
+   "vy": -0.08603646545265704,
+   "bandY": 57,
+   "z": 0.4079999999999999,
+   "hunger": 0.5,
+   "scale": 1,
+   "name": "Fish1",
+   "life": {
+    "health": 69,
+    "vitalityBase": 83,
+    "vitality": 87,
+    "resilience": 88,
+    "age": 136241.28785178065,
+    "ate": 2,
+    "stomach": 4,
+    "sick": null,
+    "dead": null,
+    "clock": {
+     "hunger": 0,
+     "age": 0,
+     "health": 0,
+     "sick": 0
+    }
+   }
+  },
+  {
+   "id": 2,
+   "species": "neon",
+   "x": 66.87009947649673,
+   "y": 62.833472289199435,
+   "facing": -1,
+   "heading": -2.5307274153917776,
+   "speed": 0.1807324285785687,
+   "cruise": 1,
+   "vy": -0.10366386231716544,
+   "bandY": 64,
+   "z": 0.5,
+   "hunger": 0.5,
+   "scale": 1,
+   "name": "Fish2",
+   "life": {
+    "health": 96,
+    "vitalityBase": 62,
+    "vitality": 66,
+    "resilience": 31,
+    "age": 138286.8442480266,
+    "ate": 2,
+    "stomach": 4,
+    "sick": null,
+    "dead": null,
+    "clock": {
+     "hunger": 0,
+     "age": 0,
+     "health": 0,
+     "sick": 0
+    }
+   }
+  },
+  {
+   "id": 3,
+   "species": "neon",
+   "x": 82.11370618803477,
+   "y": 71,
+   "facing": 1,
+   "heading": 0,
+   "speed": 0.0984770902183612,
+   "cruise": 1,
+   "vy": 0,
+   "bandY": 71,
+   "z": 0.5,
+   "hunger": 0.5,
+   "scale": 1,
+   "name": "Fish3",
+   "life": {
+    "health": 85,
+    "vitalityBase": 15,
+    "vitality": 19,
+    "resilience": 2,
+    "age": 138029.107042104,
+    "ate": 2,
+    "stomach": 4,
+    "sick": null,
+    "dead": null,
+    "clock": {
+     "hunger": 0,
+     "age": 0,
+     "health": 0,
+     "sick": 0
+    }
+   }
+  },
+  {
+   "id": 4,
+   "species": "neon",
+   "x": 89.29349495374977,
+   "y": 78.85555218092752,
+   "facing": -1,
+   "heading": 2.538606535330949,
+   "speed": 0.13444444444444445,
+   "cruise": 1,
+   "vy": 0.07624404972041855,
+   "bandY": 151.83357147034258,
+   "z": 0.4079999999999999,
+   "hunger": 0.5,
+   "scale": 1,
+   "name": "Fish4",
+   "life": {
+    "health": 77,
+    "vitalityBase": 43,
+    "vitality": 46,
+    "resilience": 16,
+    "age": 104425.63811212778,
+    "ate": 2,
+    "stomach": 4,
+    "sick": null,
+    "dead": null,
+    "clock": {
+     "hunger": 0,
+     "age": 0,
+     "health": 0,
+     "sick": 0
+    }
+   }
+  },
+  {
+   "id": 5,
+   "species": "neon",
+   "x": 104.11370618803477,
+   "y": 85,
+   "facing": 1,
+   "heading": 0,
+   "speed": 0.0984770902183612,
+   "cruise": 1,
+   "vy": 0,
+   "bandY": 85,
+   "z": 0.5,
+   "hunger": 0.5,
+   "scale": 1,
+   "name": "Fish5",
+   "life": {
+    "health": 74,
+    "vitalityBase": 31,
+    "vitality": 34,
+    "resilience": 13,
+    "age": 104289.53013986349,
+    "ate": 2,
+    "stomach": 4,
+    "sick": null,
+    "dead": null,
+    "clock": {
+     "hunger": 0,
+     "age": 0,
+     "health": 0,
+     "sick": 0
+    }
+   }
+  },
+  {
+   "id": 6,
+   "species": "neon",
+   "x": 115.11370618803477,
+   "y": 92,
+   "facing": 1,
+   "heading": 0,
+   "speed": 0.0984770902183612,
+   "cruise": 1,
+   "vy": 0,
+   "bandY": 92,
+   "z": 0.5,
+   "hunger": 0.5,
+   "scale": 1,
+   "name": "Fish6",
+   "life": {
+    "health": 67,
+    "vitalityBase": 83,
+    "vitality": 87,
+    "resilience": 5,
+    "age": 121936.32740199566,
+    "ate": 2,
+    "stomach": 4,
+    "sick": null,
+    "dead": null,
+    "clock": {
+     "hunger": 0,
+     "age": 0,
+     "health": 0,
+     "sick": 0
+    }
+   }
+  }
+ ],
+ "addons": [],
+ "scenery": {},
+ "aquarium": {
+  "water": {
+   "litres": 100,
+   "temp": 26.5,
+   "pH": 7,
+   "gH": 4,
+   "o2": 786,
+   "co2": 1500,
+   "nitrate": 0,
+   "ammonia": 0,
+   "chlorine": 0,
+   "calcium": 4200,
+   "magnesium": 1000,
+   "protein": 0,
+   "carbohydrate": 0,
+   "fat": 0,
+   "vitamin": 0
+  },
+  "target": 26.5,
+  "dirt": 0,
+  "food": 0,
+  "waste": 0,
+  "doses": [],
+  "speed": 1,
+  "minutes": 0,
+  "clocks": {
+   "filter": 0,
+   "food": 0,
+   "waste": 0
+  }
+ },
+ "savedAt": 1798563046923,
+ "care": {}
+}

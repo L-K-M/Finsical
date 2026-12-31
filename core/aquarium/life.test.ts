@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { Cause, newLife, rescaleStomach, sanitizeLife, stepAge,
-         shock, stomachSize, susceptibleTo } from "./life.js";
+import { Cause, cure, eat, lowerHealth, newLife, raiseHealth, randInt,
+         rescaleStomach, sanitizeLife, startSickness, stepAge, shock,
+         stomachSize, susceptibleTo, vitalityAt, waterReadings,
+         worstOutsideIdeal } from "./life.js";
+import { DISEASES, WHITE_SPOT } from "./disease.js";
+import { tapWater } from "./water.js";
 import { makeRng } from "../rng.js";
 import { DEFAULT_CARE } from "../data/species.js";
 import type { SpeciesCare } from "../data/species.js";
@@ -22,6 +26,17 @@ describe("sanitizeLife", () => {
       .toBeNull();
   });
 
+  it("rejects a life record with no age", () => {
+    expect(sanitizeLife({ health: 50 })).toBeUndefined();
+  });
+
+  it("keeps the last valid disease id in a saved record", () => {
+    const last = DISEASES.length - 1;
+    const life = sanitizeLife({ health: 50, age: 1,
+                                sick: { disease: last, amount: 2 } });
+    expect(life?.sick?.disease).toBe(last);
+  });
+
   it("keeps a corrupt dead record dead instead of reviving it", () => {
     const dead = (cause: unknown) =>
       sanitizeLife({ health: 0, age: 1, dead: { cause } });
@@ -30,6 +45,27 @@ describe("sanitizeLife", () => {
     expect(dead(12)!.dead).toEqual({ cause: 12, at: 0 });
     expect(sanitizeLife({ health: 50, age: 1 })!.dead).toBeNull();
     expect(sanitizeLife({ health: 50, age: 1, dead: null })!.dead).toBeNull();
+  });
+});
+
+describe("dead fish", () => {
+  it("does not start a new sickness", () => {
+    const rand = makeRng(7);
+    const life = newLife(rand, DEFAULT_CARE, 0);
+    life.dead = { cause: Cause.oldAge, at: 0 };
+    const ctx = { rand, care: DEFAULT_CARE, weight: 25,
+                  events: { died: () => {}, sick: () => {}, recovered: () => {} } };
+    startSickness(life, 0, ctx);
+    expect(life.sick).toBeNull();
+  });
+
+  it("does not eat food", () => {
+    const life = newLife(makeRng(8), DEFAULT_CARE, 0);
+    life.dead = { cause: Cause.oldAge, at: 0 };
+    life.stomach = 5;
+    life.ate = 0;
+    expect(eat(life, 3)).toBe(3);
+    expect(life.ate).toBe(0);
   });
 });
 
@@ -125,5 +161,128 @@ describe("shock", () => {
     expect(step).toBe("applied");       // the shock lands either way
     expect(life.sick).toBeNull();       // as damage, not as sickness
     expect(life.health).toBeLessThan(100);
+  });
+});
+
+describe("sickness and vitality", () => {
+  const ctxFor = (rand: () => number, care: SpeciesCare) => ({
+    rand, care, weight: 20,
+    events: { died: () => {}, sick: () => {}, recovered: () => {} },
+  });
+
+  it("applies the initial illness penalty until the next age step", () => {
+    const rand = makeRng(8);
+    const care = DEFAULT_CARE;
+    const life = newLife(rand, care, 1000);
+    const ctx = ctxFor(rand, care);
+    // Put vitality on the age curve, where the age step leaves it.
+    life.vitalityBase = 50;
+    life.vitality = vitalityAt(50, life.age, care);
+    const healthy = life.vitality;
+    startSickness(life, WHITE_SPOT, ctx);
+    const knocked = life.vitality;
+    expect(life.sick).not.toBeNull();
+    expect(knocked).toBeLessThan(healthy);
+    stepAge(life, 11, false, ctx);
+    expect(life.sick).not.toBeNull();
+    expect(life.vitality).toBe(vitalityAt(life.vitalityBase, life.age, care));
+    cure(life, ctx);
+    expect(life.sick).toBeNull();
+  });
+});
+
+describe("worstOutsideIdeal", () => {
+  it("is null when every reading is inside the ideal band", () => {
+    const r = waterReadings(tapWater(100, 26.5, true));
+    expect(worstOutsideIdeal(DEFAULT_CARE, r)).toBeNull();
+  });
+
+  it("picks the reading furthest past the ideal edge, as a % of the way to survivable", () => {
+    const w = tapWater(100, 26.5, true);
+    w.temp = 18; // ideal 22..28, live 19..32: (22-18)*100/(22-19) = 133.3
+    let o = worstOutsideIdeal(DEFAULT_CARE, waterReadings(w))!;
+    expect(o).toMatchObject({ key: "temp", value: 18, low: true });
+    expect(o.pct).toBeCloseTo(400 / 3, 1);
+    // Warmer than ideal on the high side: (30-28)*100/(32-28) = 50.
+    w.temp = 30;
+    o = worstOutsideIdeal(DEFAULT_CARE, waterReadings(w))!;
+    expect(o).toMatchObject({ key: "temp", value: 30, low: false });
+    expect(o.pct).toBeCloseTo(50, 1);
+    // CO2 past its ideal max outranks a slightly warm temp:
+    // (68-65)*100/(70-65) = 60 > 50.
+    w.temp = 30;
+    w.co2 = 68 * 100;
+    o = worstOutsideIdeal(DEFAULT_CARE, waterReadings(w))!;
+    expect(o.key).toBe("CO2");
+    expect(o.pct).toBeCloseTo(60, 1);
+  });
+});
+describe("water readings (C25-14)", () => {
+  it("reads the mineral total without the original's 16-bit wrap", () => {
+    const w = tapWater(100, 26.5);
+    w.calcium = 30000; w.magnesium = 30000;   // 600 mg/L — hard, survivable
+    // The original truncates the total to 16 bits, which flips anything
+    // past 32768 mg negative; the reading must stay the plain total.
+    expect(waterReadings(w).mineral).toBe(600);
+    w.calcium = 327.68 * 100; w.magnesium = 0; // exactly the wrap point
+    expect(waterReadings(w).mineral).toBeCloseTo(327.68, 5);
+  });
+});
+describe("owner rule regressions", () => {
+  const ctxFor = (rand: () => number) => ({
+    rand, care: DEFAULT_CARE, weight: 25,
+    events: { died: () => {}, sick: () => {}, recovered: () => {} },
+  });
+
+  it("includes the upper bound in a random integer", () => {
+    expect(randInt(() => 0.999999, 1, 5)).toBe(5);
+  });
+
+  it("uses the original vitality divisor for damage", () => {
+    const rand = makeRng(1);
+    const life = newLife(rand, DEFAULT_CARE, 0);
+    life.health = 100;
+    life.vitality = 20;
+    lowerHealth(life, 20, Cause.oxygen, ctxFor(rand));
+    expect(life.health).toBe(100);
+  });
+
+  it("keeps the sick healing multiplier", () => {
+    const life = newLife(makeRng(2), DEFAULT_CARE, 0);
+    life.health = 50;
+    life.vitality = 99;
+    life.sick = { disease: 0, amount: 1 };
+    raiseHealth(life, 20);
+    expect(life.health).toBe(51);
+  });
+
+  it("starts old age only beyond the life span", () => {
+    const rand = makeRng(3);
+    const life = newLife(rand, DEFAULT_CARE, 0);
+    life.age = DEFAULT_CARE.lifeSpan - 600;
+    life.health = 100;
+    life.vitality = life.vitalityBase = 0;
+    life.clock.old = 0;
+    stepAge(life, 600, false, ctxFor(rand));
+    expect(life.health).toBe(100);
+  });
+});
+describe("resilience (C25-16: documented unused, behavior pinned)", () => {
+  it("sickness wears it down by the severity % and cure restores part of it", () => {
+    const rand = makeRng(8);
+    const care = DEFAULT_CARE;
+    const life = newLife(rand, care, 1000);
+    life.resilience = 80;
+    const ctx = { rand, care, weight: 20,
+                  events: { died: () => {}, sick: () => {}, recovered: () => {} } };
+    // White Spot severity 18: 80 - trunc(80*18/100) = 66.
+    startSickness(life, WHITE_SPOT, ctx);
+    expect(life.resilience).toBe(66);
+    // No rule reads resilience; cure restores trunc(66*18/100) = 11.
+    cure(life, ctx);
+    expect(life.resilience).toBe(77);
+    // The save round-trip keeps it (the field stays, unused).
+    const back = sanitizeLife(life);
+    expect(back?.resilience).toBe(77);
   });
 });

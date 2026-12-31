@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bodySize, hasDrawableFrame, pickDrawableSheet, pickSwimSheet }
+import { bodySize, hasDrawableFrame, paintedHalfExtents, pickDrawableSheet, pickSwimSheet }
   from "./swimsheet.js";
 import { SpriteSheet } from "./azpack.js";
 
@@ -131,5 +131,72 @@ describe("pickDrawableSheet", () => {
     paint(0, 0, 1, 1);
     expect(pickSwimSheet([blank, sh])).toBe(blank);
     expect(pickDrawableSheet([blank, sh])).toBe(sh);
+  });
+});
+
+/** A groups x frames grid of cellW x cellH cells (or the given per-frame
+ * dims); `paint` marks opaque pixels at frame-local (x, y). */
+function grid(groups: number, frames: number, cellW: number, cellH: number,
+              dims?: [number, number, number, number][]) {
+  const d = dims ?? Array.from({ length: groups * frames }, (_, i) =>
+    [(i / frames) | 0, i % frames, cellW, cellH] as [number, number, number, number]);
+  const idx = new Uint8Array(frames * cellW * groups * cellH);
+  const pal = [[0, 0, 0], [255, 255, 255]] as [number, number, number][];
+  const sh = new SpriteSheet(
+    { image: "t.png", groups, framesPerGroup: frames, cellW, cellH, dims: d },
+    { w: frames * cellW, h: groups * cellH, palette: pal, idx });
+  const paint = (g: number, f: number, x: number, y: number) => {
+    idx[(g * cellH + y) * frames * cellW + f * cellW + x] = 1;
+  };
+  return { sh, paint };
+}
+
+describe("paintedHalfExtents", () => {
+  it("measures the painted box, not the padded cell", () => {
+    // A 2-group sheet draws group 0 only (fishPose: ng < 4). Group 0's
+    // frames paint x 5..9, y 4..25 (the tail swings to y 25 in frame 1);
+    // group 1's far corners must not count.
+    const { sh, paint } = grid(2, 2, 20, 30);
+    paint(0, 0, 5, 4); paint(0, 0, 9, 20);
+    paint(0, 1, 7, 25);
+    paint(1, 0, 0, 0); paint(1, 0, 19, 29);
+    // Drawn (rotateCW): x = 29-y, y = x, centre (15, 10). Frame 0 spans
+    // drawn x 9..26 -> halfW max(6, 11) = 11; frame 1's tail pixel at
+    // y 25 -> drawn x 4 -> 11 from the centre. Height: x 5..9 -> 5.
+    expect(paintedHalfExtents(sh)).toEqual({ halfW: 11, halfH: 5 });
+  });
+
+  it("unions the whole pose ring of a roll-capable sheet", () => {
+    // 4 groups = a ring: a turn steps through every group, so the
+    // opposite profile (group 2) counts even though rest draws group 0.
+    const { sh, paint } = grid(4, 1, 20, 30);
+    paint(0, 0, 8, 12); paint(0, 0, 12, 18);   // group 0: drawn x 11..18
+    paint(2, 0, 8, 2); paint(2, 0, 12, 27);    // group 2: drawn x 2..28
+    expect(paintedHalfExtents(sh).halfW).toBe(13);
+  });
+
+  it("measures to the farthest painted edge, so off-centre art cannot clip", () => {
+    // A body hugging the cell's end: drawn x 0..4 against centre 15.
+    // The extents must reach the farthest edge (15), not half the
+    // body's length (2), or the nose would cross the glass.
+    const { sh, paint } = grid(2, 1, 20, 30);
+    paint(0, 0, 10, 26); paint(0, 0, 14, 29);
+    expect(paintedHalfExtents(sh).halfW).toBe(15);
+  });
+
+  it("falls back to the cell halves when nothing is painted", () => {
+    expect(paintedHalfExtents(grid(2, 2, 20, 30).sh))
+      .toEqual({ halfW: 15, halfH: 10 });
+  });
+
+  it("skips a truncated pack's missing cells and measures frame-local", () => {
+    // Only group 0 frame 0 exists, a 10x15 frame inside the 20x30 cell;
+    // it draws centred on its own centre (7.5, 5), not the cell's.
+    const dims: [number, number, number, number][] = [[0, 0, 10, 15]];
+    const { sh, paint } = grid(2, 2, 20, 30, dims);
+    paint(0, 0, 2, 3); paint(0, 0, 4, 12);
+    // Drawn x = 14-y: 2..12 against centre 7.5 -> max(5.5, 4.5) = 5.5.
+    // Drawn y = x: 2..5 against centre 5 -> max(3, 0) = 3.
+    expect(paintedHalfExtents(sh)).toEqual({ halfW: 5.5, halfH: 3 });
   });
 });

@@ -63,8 +63,10 @@ def decode_pixels(s: bytes, w: int, h: int) -> bytes:
     return bytes(out)
 
 
-def iter_frames(b: bytes) -> Iterator[tuple[int, int, Frame]]:
-    """Yield (group, frame_index, Frame) for each record in a payload."""
+def iter_frame_records(b: bytes) -> Iterator[tuple[int, int, int, int, int, bytes]]:
+    """Yield (group, frame_index, w, h, sections, stream) for each record,
+    validating against the payload's size but decoding no pixels — so a
+    caller can check the aggregate atlas budget before any RLE work."""
     if len(b) < 8:
         return
     ng, nf = struct.unpack_from("<HH", b, 0)
@@ -82,13 +84,18 @@ def iter_frames(b: bytes) -> Iterator[tuple[int, int, Frame]]:
             if not (0 < w < 4096 and 0 < h < 4096 and p + 10 + ln <= len(b)
                     and w * h <= 64 * ln + 0x400):
                 return
-            stream = b[p + 10:p + 10 + ln]
-            yield g, f, Frame(w, h, a, decode_pixels(stream, w, h))
+            yield g, f, w, h, a, b[p + 10:p + 10 + ln]
             p += 10 + ln
             if f == nf - 1:
                 p += 0 if g == ng - 1 else 6
             else:
                 p += 4
+
+
+def iter_frames(b: bytes) -> Iterator[tuple[int, int, Frame]]:
+    """Yield (group, frame_index, Frame) for each record in a payload."""
+    for g, f, w, h, a, stream in iter_frame_records(b):
+        yield g, f, Frame(w, h, a, decode_pixels(stream, w, h))
 
 
 def is_sprite_stream(b: bytes) -> bool:

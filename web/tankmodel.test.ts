@@ -18,6 +18,16 @@ describe("entryStem", () => {
   });
 });
 
+describe("entryKey", () => {
+  it("keeps URL and entry boundaries unambiguous", () => {
+    // Entry names are untrusted: a newline in one must not make two
+    // URL/entry pairs collapse onto the same binding key.
+    const a = entryKey("https://example.test/a", "b\nc");
+    const b = entryKey("https://example.test/ab", "\nc");
+    expect(a).not.toBe(b);
+  });
+});
+
 describe("partName", () => {
   it("keeps the listing name for a single-pack add-on", () => {
     expect(partName("banggai", "banggai.fsh", 1)).toBe("banggai");
@@ -113,6 +123,7 @@ describe("savedFish", () => {
   // interface the save actually has to cover.
   const fish = (over: Partial<Fish> = {}): Fish => {
     const sim = new Sim({ width: 320, height: 200 }, 1);
+    sim.aquarium.minutes = 1440;
     return sim.addFish({ x: 40, y: 90, facing: -1, species: "angel",
                          cruise: 1.2, ...over });
   };
@@ -195,8 +206,9 @@ describe("restoredFish", () => {
 
   it("round-trips every field savedFish writes", () => {
     const life = newLife(() => 0.5, DEFAULT_CARE, 40);
-    const f = new Sim({ width: 320, height: 200 }, 1)
-      .addFish({ x: 40, y: 90, facing: -1, species: "angel", pack: "u",
+    const sim = new Sim({ width: 320, height: 200 }, 1);
+    sim.aquarium.minutes = 2880;
+    const f = sim.addFish({ x: 40, y: 90, facing: -1, species: "angel", pack: "u",
                  entry: "angels/blackangel.fsh", sheetIdx: 3,
                  name: "Robert", z: 0.3, scale: 0.9, life,
                  sex: "female", pregnant: { since: 2880, father: 7 },
@@ -208,6 +220,23 @@ describe("restoredFish", () => {
                      "pregnant", "parents"] as const)
       expect(out[k], k).toEqual(f[k]);
     expect(out.life?.health).toBe(f.life?.health);
+  });
+
+  it("assigns stable sexes to old saves and preserves them on reload", () => {
+    const restore = (fields: Partial<Rec>, seed: number) =>
+      new Sim({ width: 320, height: 200 }, seed).addFish(at(fields));
+    const old = restore({ id: 5 }, 1);
+    expect(old.sex).toBeDefined();
+    expect(restore({ id: 5 }, 2).sex).toBe(old.sex);
+    expect(restore(savedFish(old), 3).sex).toBe(old.sex);
+  });
+
+  it("rejects impossible family links", () => {
+    const out = at({ id: 3, sex: "male", pregnant: { since: 1, father: 7 },
+                     parents: [3, 7] });
+    expect(out.pregnant).toBeUndefined();
+    expect(out.parents).toBeUndefined();
+    expect(at({ parents: [7, 7] }).parents).toBeUndefined();
   });
 
   it("drops a corrupt pregnancy or parent list whole", () => {
@@ -244,6 +273,28 @@ describe("restoredFish", () => {
     // user can see, and a nametag with the whitespace trimmed off it
     // is better than no nametag.
     expect(out.name).toBe("Robert");
+  });
+
+  it("only warns again after a restored fish recovers and relapses", () => {
+    const size = { width: 320, height: 200 };
+    const original = new Sim(size, 3);
+    const f = original.addFish({ x: 40, y: 90 });
+    original.advanceLife(1);
+    f.life!.sick = { disease: 0, amount: 20 };
+    original.advanceLife(1);
+    expect(original.events.filter((e) => e.type === "sick")).toHaveLength(1);
+
+    const sim = new Sim(size, 4);
+    const restored = sim.addFish(restoredFish(structuredClone(savedFish(f)) as Rec));
+    sim.advanceLife(1);
+    expect(restored.life!.sick).toMatchObject({ disease: 0, amount: 20 });
+    expect(sim.events.filter((e) => e.type === "sick")).toHaveLength(0);
+
+    restored.life!.sick = null;
+    sim.advanceLife(1);
+    restored.life!.sick = { disease: 0, amount: 20 };
+    sim.advanceLife(1);
+    expect(sim.events.filter((e) => e.type === "sick")).toHaveLength(1);
   });
 
   it("finds a dead fish on the bottom", () => {

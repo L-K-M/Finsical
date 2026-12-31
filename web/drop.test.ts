@@ -5,8 +5,9 @@ import { buildPict, rect } from "../core/data/pict.fixture.js";
 import { buildRsrc, wrapAppledouble, wrapBinhex, wrapMacbinary }
   from "../core/data/resfork.fixture.js";
 const NO_FORK = new Uint8Array(0);
-import { decodeDroppedPack, dropSection, isRefusedPicture, sortClientDrop }
-  from "./drop.js";
+import { azpackDropMessage, decodeDroppedPack, dropSection,
+         dropTooBigMessage, isRefusedPicture, MAX_DROP_BYTES,
+         sortClientDrop } from "./drop.js";
 import type { DroppedPack } from "./drop.js";
 import { buildBmp8, buildChunkPack, cat, PAL, u16le, u32le }
   from "../core/data/fsh.fixture.js";
@@ -352,5 +353,78 @@ describe("sortClientDrop", () => {
     ]);
     expect(got.pictures.map((x) => [...x.pack.images.values()]
       .map((i) => [i.w, i.h]))).toEqual([[[640, 480]]]);
+  });
+});
+
+describe("azpackDropMessage", () => {
+  const fishPack = { tag: "Banggai", hasSprites: true, hasImages: false,
+                     hasSounds: false, full: null };
+
+  it("says Added when a fish spawned", () => {
+    expect(azpackDropMessage({ ...fishPack, idx: 0, spawned: true }))
+      .toBe("Added Banggai.");
+  });
+
+  it("says the tank is full when a valid sheet could not spawn", () => {
+    expect(azpackDropMessage({ ...fishPack, idx: 2, spawned: false,
+      full: "The tank is full: 24 fish is plenty. Release one from " +
+            "Tank Overview first." }))
+      .toBe("The tank is full: 24 fish is plenty. Release one from " +
+            "Tank Overview first.");
+  });
+
+  it("falls back to a generic full message without a refusal", () => {
+    expect(azpackDropMessage({ ...fishPack, idx: 0, spawned: false }))
+      .toBe("The tank is full.");
+  });
+
+  it("does not say Added when nothing went in", () => {
+    // The old inline condition reported "Added <tag>" here: idx < 0
+    // made `idx >= 0 && !spawn` false, falling through to the Added
+    // branch even though no fish went in.
+    expect(azpackDropMessage({ ...fishPack, idx: -1, spawned: false }))
+      .toBe("Couldn't add Banggai. The pack has no usable art.");
+  });
+
+  it("says what went in when a fish pack's sheets can't be drawn", () => {
+    const broken = { ...fishPack, idx: -1, spawned: false, tag: "Reef" };
+    expect(azpackDropMessage({ ...broken, hasImages: true }))
+      .toBe("Added Reef's scenery. The pack has no usable fish art.");
+    expect(azpackDropMessage({ ...broken, hasSounds: true }))
+      .toBe("Added Reef's sounds. The pack has no usable fish art.");
+  });
+
+  it("says Added for a folder that never held a fish", () => {
+    // tools/azpack.py makes these from Mac pictures and sound files.
+    const folder = { ...fishPack, idx: -1, spawned: false, tag: "Reef",
+                     hasSprites: false };
+    expect(azpackDropMessage({ ...folder, hasImages: true }))
+      .toBe("Added Reef.");
+    expect(azpackDropMessage({ ...folder, hasSounds: true }))
+      .toBe("Added Reef.");
+    expect(azpackDropMessage(folder))
+      .toBe("Couldn't add Reef. The pack has no usable art.");
+  });
+});
+
+describe("dropTooBigMessage", () => {
+  it("accepts a drop within the limit, exactly at it included", () => {
+    expect(dropTooBigMessage(0)).toBeNull();
+    expect(dropTooBigMessage(1)).toBeNull();
+    expect(dropTooBigMessage(MAX_DROP_BYTES)).toBeNull();
+  });
+
+  it("refuses over the limit and names both sizes", () => {
+    const msg = dropTooBigMessage(MAX_DROP_BYTES + 10 * 1024 * 1024);
+    expect(msg).not.toBeNull();
+    expect(msg).toContain("42.0 MB"); // how much was dropped
+    expect(msg).toContain("32.0 MB"); // the limit
+  });
+
+  it("has one limit for every platform and formats a custom one too", () => {
+    expect(MAX_DROP_BYTES).toBe(32 * 1024 * 1024);
+    const msg = dropTooBigMessage(MAX_DROP_BYTES + 1, 1024);
+    expect(msg).toContain("32.0 MB"); // actual size
+    expect(msg).toContain("1.0 KB");  // the limit given
   });
 });

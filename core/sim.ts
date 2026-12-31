@@ -434,7 +434,7 @@ export const WAKE_LIGHT = 0.6;
 const AQUARIUM_STREAM_SALT = 0x5eed;
 const PLANT_UNIT_AREA = 1000;
 /** Breeding on tank time, as the original's Start_Coupling paces it:
- * once a tank day each species with a pair of breeding age rolls
+ * once a tank day each eligible female with a mate rolls
  * BREED_ODDS in 100 to couple, and a coupling takes 50% of the time,
  * so a thriving pair has young about every 13 tank days. Breeding age
  * is the species' FsTI breedAge; the pair must be healthy (the
@@ -574,12 +574,15 @@ export class Sim {
     // Plant chemistry works in units of 1000 px² (Sim_Plant); the view
     // hands over raw px², so scale it here rather than at every caller.
     a.plantSize = this.plantArea / PLANT_UNIT_AREA;
-    const day = Math.floor(a.minutes / MINUTES_PER_DAY);
+    const before = a.minutes;
+    const day = Math.floor(before / MINUTES_PER_DAY);
     a.advance(realSeconds, this.residents());
     this.syncLife();
-    // A tank day turned over (once, however many passed while the tank
-    // was closed: a catch-up rolls each species' odds at most once).
-    if (Math.floor(a.minutes / MINUTES_PER_DAY) > day) this.maybeBirth();
+    if (a.minutes === before) return;
+    // A catch-up may have ended mid-day. Deliver on elapsed tank time,
+    // then roll once per female even if several days passed while away.
+    this.deliverFry();
+    if (Math.floor(a.minutes / MINUTES_PER_DAY) > day) this.couple();
   }
 
   /** The fish as the aquarium model sees them. */
@@ -690,8 +693,14 @@ export class Sim {
       f.heading = wrapAngle(Math.PI - f.heading);
     // A spread of {id: undefined} would poison the counter with NaN.
     if (!Number.isFinite(f.id)) f.id = this.nextId;
-    // Loaded fish carry their saved id — never reissue it.
+    // A father may have left before the tank was saved. Reserve his id
+    // too, or a new fish (even his own fry) could take his place.
     this.nextId = Math.max(this.nextId, f.id + 1);
+    if (f.pregnant) this.nextId = Math.max(this.nextId, f.pregnant.father + 1);
+    if (f.parents) this.nextId = Math.max(this.nextId, f.parents[0] + 1,
+                                        f.parents[1] + 1);
+    if (f.pregnant && f.pregnant.since > this.aquarium.minutes)
+      f.pregnant = { ...f.pregnant, since: this.aquarium.minutes };
     // Sex comes from the id, not the rand stream: a restored fish from
     // a save that predates sex gets the same one it would have rolled,
     // and seeded runs elsewhere don't shift.
@@ -714,6 +723,9 @@ export class Sim {
     else
       // Bad saves shouldn't render invisible or dwarf the tank.
       f.scale = Math.min(Math.max(f.scale, SPAWN_SCALE_MIN), MAX_SCALE);
+    // Restoring an existing illness is not a new onset. syncLife clears
+    // this flag on recovery so a relapse can still sound the warning.
+    if (f.life?.sick) this.sickSeen.add(f);
     this.fish.push(f);
     return f;
   }
@@ -1618,19 +1630,12 @@ export class Sim {
              y1: Math.max(y0, h - Math.max(BOTTOM_PAD, ky)) };
   }
 
-  /** A new tank day (Start_Coupling, End_Coupling): deliver the
-   * pregnancies that came due, then give each healthy female of breeding
-   * age one try with a healthy male of her species — BREED_ODDS in 100
-   * to couple, then CONCEIVE_ODDS in 100 to conceive. A conception does
-   * not add a fish: the fry arrives GESTATION_MINUTES later. */
-  private maybeBirth(): void {
+  private deliverFry(): void {
     const now = this.aquarium.minutes;
-    // Deliveries first: a catch-up day after the tank was closed still
-    // brings due fry, and they go out before new couplings roll.
     for (const f of this.fish) {
       if (!f.pregnant || f.state === "dead" || f.life?.dead) continue;
       if (now - f.pregnant.since < GESTATION_MINUTES) continue;
-      if (this.fish.length >= FISH_CAP) continue; // full: try again tomorrow
+      if (this.fish.length >= FISH_CAP) return; // wait for room
       const { father } = f.pregnant;
       delete f.pregnant;
       const fry = this.addFish({
@@ -1651,6 +1656,9 @@ export class Sim {
       fry.life = this.newLifeFor(fry, this.careOf(fry), 0);
       this.events.push({ type: "birth", fish: fry });
     }
+  }
+
+  private couple(): void {
     // Couplings: each female rolls once per tank day, and only a male of
     // her species in the tank can father it — same-sex company never
     // breeds. A full tank conceives nothing.
@@ -1658,7 +1666,7 @@ export class Sim {
     const bySpecies = new Map<string, { females: Fish[]; males: Fish[] }>();
     for (const f of this.fish) {
       const l = f.life;
-      if (!f.species || f.state === "dead" || !l || l.sick != null ||
+      if (!f.species || f.state === "dead" || !l || l.dead || l.sick != null ||
           l.health < BREED_HEALTH || f.pregnant ||
           l.age < this.careOf(f).breedAge * MINUTES_PER_DAY) continue;
       let g = bySpecies.get(f.species);
@@ -1668,11 +1676,10 @@ export class Sim {
     for (const { females, males } of bySpecies.values()) {
       if (!males.length) continue;
       for (const female of females) {
-        if (this.fish.length >= FISH_CAP) return;
         if (randInt(this.rand, 1, 100) > BREED_ODDS ||
             randInt(this.rand, 1, 100) > CONCEIVE_ODDS) continue;
         const male = males[randInt(this.rand, 0, males.length - 1)]!;
-        female.pregnant = { since: now, father: male.id };
+        female.pregnant = { since: this.aquarium.minutes, father: male.id };
       }
     }
   }
