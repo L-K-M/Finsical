@@ -1,17 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { MAX_UNEATEN, SURFACE } from "../core/sim.js";
-import { CLOCK_NIGHT_LIGHT, DEMO_NIGHT_LIGHT, lightAt, nightFloor }
-  from "../core/light.js";
+import { CLOCK_NIGHT_LIGHT, DEMO_NIGHT_LIGHT, lightAt, moonIllumination,
+         nightFloor, twilightTint } from "../core/light.js";
 import type { Lighting } from "../core/light.js";
 import { makeRng } from "../core/rng.js";
 import {
   bubbleOffset, bubblePops, bubbleSize, CAUSTIC_TILE_H, CAUSTIC_TILE_W, drawAir,
-  causticShimmer, causticTile, causticValue, feedPinch, feedRoom, murkParams,
-  MURK_BOTTOM, MURK_TOP, paintSmudges, pelletDrift, PINCH_CENTER_SPREAD,
-  PINCH_MAX, PINCH_SPREAD, REFRACT_ROWS,
+  causticShimmer, causticTile, causticValue, drawNight, feederPinch, feedPinch,
+  feedRoom, murkParams, MURK_BOTTOM, MURK_TOP, MOONBEAM_ALPHA, paintSmudges,
+  pelletDrift, PINCH_CENTER_SPREAD, PINCH_MAX, PINCH_SPREAD, REFRACT_ROWS,
   refractShift, SMUDGE_ALPHA, SMUDGE_SPREAD, smudgePrint, sunFactor,
-  surfaceAlpha, torchRadius, torchShows,
+  surfaceAlpha, drawSurface, torchRadius, torchShows,
 } from "./water.js";
+import type { NightInput } from "./water.js";
 import { SURFACE_MAX, SURFACE_W } from "./surface.js";
 
 describe("bubbles", () => {
@@ -164,6 +165,13 @@ describe("caustics", () => {
 });
 
 describe("murkParams", () => {
+  it("warns of accumulating organics before fish are distressed", () => {
+    expect(murkParams(0.95, 0.25).strength).toBe(0);
+    expect(murkParams(0.856, 0.72).strength).toBeCloseTo(0.5);
+    expect(murkParams(0.76, 1.2).strength).toBe(1);
+    expect(murkParams(0.1, 0.25)).toEqual(murkParams(0.1));
+  });
+
   it("is invisible in clean water", () => {
     for (const q of [1, 0.9, 0.7]) {
       const m = murkParams(q);
@@ -416,5 +424,199 @@ describe("glass smudges", () => {
     // Resets globalAlpha to 1 when it finishes — the file's draw
     // helpers share that convention; it does not restore a prior value.
     expect(ctx.globalAlpha).toBe(1);
+  });
+});
+
+describe("drawSurface line runs", () => {
+  /** Mock ctx recording each fillRect with its alpha and composite. */
+  function recorder() {
+    const rects: { x: number; y: number; w: number; h: number;
+                   a: number; op: string }[] = [];
+    const ctx = {
+      fillStyle: "", globalAlpha: 1, globalCompositeOperation: "",
+      fillRect: (x: number, y: number, w: number, h: number) => {
+        rects.push({ x, y, w, h, a: ctx.globalAlpha,
+                     op: ctx.globalCompositeOperation });
+      },
+    } as unknown as CanvasRenderingContext2D;
+    return { ctx, rects };
+  }
+  /** The line's own rects: source-over, one row tall (the underside
+   * band draws screen-blended below the line). */
+  const lineRects = (rects: ReturnType<typeof recorder>["rects"]) =>
+    rects.filter((r) => r.op === "source-over" && r.h === 1);
+
+  it("paints a flat line as a single run", () => {
+    const { ctx, rects } = recorder();
+    const line = new Int16Array(SURFACE_W).fill(SURFACE);
+    drawSurface(ctx, line, 1, null, false);
+    const runs = lineRects(rects);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.x).toBe(0);
+    expect(runs[0]!.y).toBe(SURFACE);
+    expect(runs[0]!.w).toBe(SURFACE_W);
+    expect(runs[0]!.a).toBeCloseTo(0.3 + 0.25 * 1, 12);
+  });
+
+  it("keeps every column's row and alpha exactly as the formula gives", () => {
+    const { ctx, rects } = recorder();
+    const line = new Int16Array(SURFACE_W).fill(SURFACE);
+    line.fill(SURFACE - 2, 100, 110); // a crest
+    line.fill(SURFACE + 1, 200, 205); // a trough
+    const sun = 0.8, t = 12345;
+    drawSurface(ctx, line, sun, t, false);
+    const gx = SURFACE_W / 2 + (Math.sin(t * 0.011) * 0.6 +
+      Math.sin(t * 0.027 + 1) * 0.4) * SURFACE_W * 0.42;
+    const coverage = new Map<number, number>();
+    for (const r of lineRects(rects))
+      for (let x = r.x; x < r.x + r.w; x++) {
+        // A run may only span columns that share its row.
+        expect(r.y).toBe(line[x]!);
+        coverage.set(x, r.a);
+      }
+    expect(coverage.size).toBe(SURFACE_W);
+    for (let x = 0; x < SURFACE_W; x++) {
+      const slope = Math.abs(line[Math.min(SURFACE_W - 1, x + 1)]! -
+                             line[Math.max(0, x - 1)]!);
+      const expected = Math.min(1, surfaceAlpha(x, gx, sun, false) +
+                                    slope * 0.18 * sun);
+      expect(coverage.get(x)).toBeCloseTo(expected, 12);
+    }
+  });
+
+  it("uses a handful of rects on calm water with the glint travelling", () => {
+    const { ctx, rects } = recorder();
+    const line = new Int16Array(SURFACE_W).fill(SURFACE);
+    drawSurface(ctx, line, 1, 999, false);
+    const runs = lineRects(rects);
+    expect(runs.length).toBeGreaterThan(0);
+    expect(runs.length).toBeLessThan(20); // not one per column
+    // The runs still cover the whole line, left to right, no gaps.
+    let x = 0;
+    for (const r of runs) {
+      expect(r.x).toBe(x);
+      x += r.w;
+    }
+    expect(x).toBe(SURFACE_W);
+  });
+});
+describe("drawNight", () => {
+  /** A mock context that counts gradient builds, transforms and fills. */
+  function nightCtx() {
+    let built = 0, transforms = 0;
+    const fills: unknown[] = [];
+    const ctx = {
+      fillStyle: "" as unknown,
+      globalCompositeOperation: "",
+      save: () => {}, restore: () => {},
+      transform: () => { transforms++; },
+      createLinearGradient: () => {
+        built++;
+        return { addColorStop: () => {} };
+      },
+      fillRect: () => { fills.push(ctx.fillStyle); },
+    } as unknown as CanvasRenderingContext2D;
+    return { ctx, built: () => built, transforms: () => transforms, fills };
+  }
+
+  const DEMO: Lighting = { mode: "demo", on: 8, off: 22, lamp: true };
+  const TIMER: Lighting = { mode: "timer", on: 8, off: 22, lamp: true };
+  /** core/light.ts counts lunations from this new moon (its comment). */
+  const NEW_MOON_MS = Date.UTC(2000, 0, 6, 18, 14);
+  let fullMs = NEW_MOON_MS;
+  while (moonIllumination(fullMs) < 0.99) fullMs += 3_600_000;
+
+  /** A demo-cycle dusk ramp: twilightTint is non-null at these cycles. */
+  const dusk = (cycle: number): NightInput => ({
+    light: 0.5, lighting: DEMO, minutes: 12 * 60, cycle, moonMs: fullMs,
+  });
+  /** A timer night outside the ramps, so only the moonbeam can draw. */
+  const timerNight = (moonMs: number): NightInput => ({
+    light: CLOCK_NIGHT_LIGHT, lighting: TIMER, minutes: 23 * 60,
+    cycle: 0, moonMs,
+  });
+
+  it("multiplies the night veil and lifts the shadows at the demo floor", () => {
+    const { ctx, fills } = nightCtx();
+    drawNight(ctx, { light: DEMO_NIGHT_LIGHT, lighting: DEMO, minutes: 0,
+      cycle: 0.08, moonMs: NEW_MOON_MS });
+    expect(fills).toEqual(["rgb(70,90,150)", "rgb(26,34,60)"]);
+  });
+
+  it("builds no gradient and fills nothing in full daylight", () => {
+    const { ctx, built, fills } = nightCtx();
+    drawNight(ctx, { light: 1, lighting: DEMO, minutes: 12 * 60,
+      cycle: 0.08, moonMs: fullMs });
+    expect(built()).toBe(0);
+    expect(fills).toEqual([]);
+  });
+
+  it("reuses the tint gradient until its stops actually change", () => {
+    // The two cycles must really move the alpha's third decimal,
+    // or the cache would have nothing to rebuild for.
+    const a = twilightTint(DEMO, 0, 0.35)!, b = twilightTint(DEMO, 0, 0.36)!;
+    expect(Math.min(1, 2 * a.a).toFixed(3))
+      .not.toBe(Math.min(1, 2 * b.a).toFixed(3));
+    const { ctx, built } = nightCtx();
+    drawNight(ctx, dusk(0.35));
+    expect(built()).toBe(1);
+    drawNight(ctx, dusk(0.35));
+    expect(built()).toBe(1); // same stops: no new object
+    drawNight(ctx, dusk(0.36));
+    expect(built()).toBe(2); // the alpha moved: a new gradient
+    drawNight(ctx, dusk(0.36));
+    expect(built()).toBe(2);
+  });
+
+  it("rebuilds for a different context instead of reusing a foreign gradient", () => {
+    const a = nightCtx(), b = nightCtx();
+    drawNight(a.ctx, dusk(0.35));
+    drawNight(a.ctx, dusk(0.35));
+    expect(a.built()).toBe(1); // a's own cache holds
+    drawNight(b.ctx, dusk(0.35));
+    expect(b.built()).toBe(1); // b builds its own, not a's
+    drawNight(a.ctx, dusk(0.35));
+    expect(a.built()).toBe(1); // a's slot is untouched by b
+  });
+
+  it("caches the moonbeam on its alpha and draws no beam at new moon", () => {
+    const { ctx, built, transforms } = nightCtx();
+    drawNight(ctx, timerNight(fullMs));
+    expect(built()).toBe(1);
+    expect(transforms()).toBe(1);
+    drawNight(ctx, timerNight(fullMs));
+    expect(built()).toBe(1); // the moon barely moved: same alpha string
+    expect(transforms()).toBe(2); // the beam still draws, from the cache
+    const later = fullMs + 3 * 24 * 3_600_000;
+    // Sanity: three days on, the beam's alpha string really changes.
+    expect((MOONBEAM_ALPHA * moonIllumination(later)).toFixed(3))
+      .not.toBe((MOONBEAM_ALPHA * moonIllumination(fullMs)).toFixed(3));
+    drawNight(ctx, timerNight(later));
+    expect(built()).toBe(2); // the alpha moved: a new gradient
+    expect(transforms()).toBe(3);
+    drawNight(ctx, timerNight(NEW_MOON_MS));
+    expect(built()).toBe(2); // no beam at new moon: nothing rebuilt
+    expect(transforms()).toBe(3); // and nothing drawn
+  });
+});
+
+describe("feederPinch (look before it feeds)", () => {
+  it("drops nothing while food still lies on the gravel", () => {
+    const rand = makeRng(11);
+    for (const uneaten of [1, 2, 6])
+      expect(feederPinch(rand, 5, uneaten)).toEqual([]);
+  });
+
+  it("drops nothing when nobody is hungry", () => {
+    expect(feederPinch(makeRng(12), 0, 0)).toEqual([]);
+  });
+
+  it("sizes the portion to the number of fish that eat", () => {
+    expect(feederPinch(makeRng(13), 1, 0).length).toBe(1);
+    expect(feederPinch(makeRng(13), 3, 0).length).toBe(3);
+    // a full tank is capped, not flooded
+    expect(feederPinch(makeRng(13), 24, 0).length).toBe(PINCH_MAX);
+    // the pellets are an ordinary pinch (first lands at once)
+    expect(feederPinch(makeRng(14), 4, 0)[0]!.delay).toBe(0);
   });
 });

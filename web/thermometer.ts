@@ -6,7 +6,14 @@
  * little warmer, so a glance tells how warm the tank is without
  * opening Tank Stats. The shading rule is pure, so vitest pins it; the
  * strip is drawn once per look and cached.
+ *
+ * A quiet bracket on the strip's right edge marks the ideal temperature
+ * band all living fish share — the intersection of their species'
+ * ideal ranges. Nothing is drawn when no fish are alive or their ranges
+ * do not overlap.
  */
+
+import type { SpeciesCare } from "../core/data/species.js";
 
 /** The printed temperatures, °C, warmest at the top: the heater's
  * 16-36 °C range trimmed one 2° step at each end, in the steps a real
@@ -49,6 +56,22 @@ export function thermoTip(water: number, heater: number): string {
     ? `${w}, heater set to ${heater.toFixed(1)} °C` : w;
 }
 
+/** The ideal temperature band all living fish share: the intersection
+ * of their species' ideal ranges. Null when no fish are alive or their
+ * ranges do not overlap — in either case the strip draws no bracket. */
+export function sharedTempBand(
+    fish: readonly { life: { dead: unknown }; care: SpeciesCare }[]
+): { min: number; max: number } | null {
+  const living = fish.filter((f) => !f.life.dead);
+  if (living.length === 0) return null;
+  let min = -Infinity, max = Infinity;
+  for (const f of living) {
+    min = Math.max(min, f.care.tolerance.temp.idealMin);
+    max = Math.min(max, f.care.tolerance.temp.idealMax);
+  }
+  return min <= max ? { min, max } : null;
+}
+
 // ---- the strip ----------------------------------------------------------
 
 /** 3x5 digits, as the cells print them. */
@@ -82,10 +105,15 @@ export const THERMO_H = THERMO_CELLS.length * (CELL_H + 1) - 1 + 2 * EDGE;
 
 const strips = new Map<string, HTMLCanvasElement>();
 
-/** The strip as it looks with the water at `temp`, cached by look. */
-export function thermoCanvas(temp: number): HTMLCanvasElement {
+/** The strip as it looks with the water at `temp` and the shared ideal
+ * band `band` (null draws no bracket), cached by look. The bracket is
+ * a quiet 1 px line on the right edge spanning the cells whose printed
+ * temperature falls inside the band — a dim warm grey that reads as
+ * part of the strip's printing, not as another lit cell. */
+export function thermoCanvas(temp: number,
+    band: { min: number; max: number } | null = null): HTMLCanvasElement {
   const shades = stripShades(temp);
-  const key = shades.join(",");
+  const key = shades.join(",") + "|" + (band ? `${band.min}-${band.max}` : "");
   let cv = strips.get(key);
   if (cv) return cv;
   cv = document.createElement("canvas");
@@ -107,6 +135,21 @@ export function thermoCanvas(temp: number): HTMLCanvasElement {
       });
     });
   });
+  if (band) {
+    // A 1 px bracket on the right edge, spanning the cells inside the
+    // band. Cells are 2° steps; a cell is inside when its printed
+    // temperature falls within [band.min, band.max].
+    const inBand = THERMO_CELLS.map((v) => v >= band.min && v <= band.max);
+    const first = inBand.indexOf(true);
+    const last = inBand.lastIndexOf(true);
+    if (first >= 0) {
+      const x = THERMO_W - 1;
+      const y0 = EDGE + first * (CELL_H + 1);
+      const y1 = EDGE + last * (CELL_H + 1) + CELL_H - 1;
+      c.fillStyle = "#6b5d4f"; // dim warm grey, quieter than any cell ink
+      c.fillRect(x, y0, 1, y1 - y0 + 1);
+    }
+  }
   strips.set(key, cv);
   return cv;
 }

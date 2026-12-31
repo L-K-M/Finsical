@@ -182,18 +182,34 @@ const unwrapBinhex = (d: Uint8Array): Uint8Array =>
 /** Peels before giving up: no file travels in more wrappings. */
 export const MAX_WRAPPINGS = 4;
 
+// Peeling is pure in the input's bytes, but a BinHex layer decodes in
+// full every time it is peeled, and the drop path asks about the same
+// file several times (hasMacPictures, then macPictures, then
+// isRefusedPicture) with the same array. So the peels are memoized per
+// input identity: a WeakMap entry dies with the input array, and no
+// caller mutates the bytes it hands in (they are freshly read files).
+const unwrappedCache = new WeakMap<Uint8Array, Uint8Array>();
+const dataForkCache = new WeakMap<Uint8Array, Uint8Array | null>();
+const forkCache = new WeakMap<Uint8Array, Fork | null>();
+
 /** Peel transfer encodings down to the resource fork; loops until
  * stable (a .bin can hold an AppleDouble file). A wrapping with no
  * resource fork may carry another in its data fork, as a MacBinary
- * file sent on as BinHex does: that one is peeled too. */
+ * file sent on as BinHex does: that one is peeled too. Memoized per
+ * input array: a second call with the same bytes returns the same
+ * object instead of decoding the BinHex layer again. */
 export function unwrapContainer(d: Uint8Array): Uint8Array {
+  const hit = unwrappedCache.get(d);
+  if (hit !== undefined) return hit;
+  let out = d;
   for (let i = 0; i < MAX_WRAPPINGS; i++) {
-    let out = unwrapBinhex(unwrapMacbinary(unwrapAppledouble(d)));
-    if (out === d) out = wrappedDataFork(d) ?? d;
-    if (out === d) return out;
-    d = out;
+    let next = unwrapBinhex(unwrapMacbinary(unwrapAppledouble(out)));
+    if (next === out) next = wrappedDataFork(out) ?? out;
+    if (next === out) break;
+    out = next;
   }
-  return d;
+  unwrappedCache.set(d, out);
+  return out;
 }
 
 /** `d`'s data fork when that is a wrapping in turn, else null. */
@@ -207,8 +223,11 @@ function wrappedDataFork(d: Uint8Array): Uint8Array | null {
  * null when `d` is none of these or its data fork is empty. A PICT
  * file wrapped for the trip keeps its picture there. */
 export function dataFork(d: Uint8Array): Uint8Array | null {
-  return (appleForks(d) ?? macbinaryForks(d) ?? binhexForks(d))?.data ??
+  if (dataForkCache.has(d)) return dataForkCache.get(d)!;
+  const r = (appleForks(d) ?? macbinaryForks(d) ?? binhexForks(d))?.data ??
     null;
+  dataForkCache.set(d, r);
+  return r;
 }
 
 // ---- resource map ----------------------------------------------------
@@ -237,8 +256,16 @@ const macDec = (() => {
 })();
 
 /** The resource map of a (possibly wrapped) resource fork, or null
- * when `d` has none that can be read. Never throws. */
+ * when `d` has none that can be read. Never throws. Memoized per input
+ * array, so the sort-then-decode double ask peels once. */
 export function openFork(d: Uint8Array): Fork | null {
+  if (forkCache.has(d)) return forkCache.get(d)!;
+  const fork = openForkUncached(d);
+  forkCache.set(d, fork);
+  return fork;
+}
+
+function openForkUncached(d: Uint8Array): Fork | null {
   const r = unwrapContainer(d);
   const v = new DataView(r.buffer, r.byteOffset, r.byteLength);
   if (r.length < 16) return null;

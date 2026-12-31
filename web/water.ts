@@ -7,7 +7,9 @@
  * Sprites, tiles and gradients are built once on first use; the per-frame
  * draw calls allocate nothing beyond a few path points.
  */
-import { DEMO_NIGHT_LIGHT } from "../core/light.js";
+import { DEMO_NIGHT_LIGHT, moonIllumination, timerNightAt,
+         twilightTint } from "../core/light.js";
+import type { Lighting } from "../core/light.js";
 import { BOTTOM_PAD, BUBBLE_RISE, FOOD_ROT_TICKS, MAX_UNEATEN, SURFACE }
   from "../core/sim.js";
 import { SURFACE_MAX } from "./surface.js";
@@ -204,6 +206,16 @@ export interface PinchPellet {
   dx: number;
   /** Milliseconds after the feed that this pellet enters the water. */
   delay: number;
+}
+
+/** The auto-feeder's look before it feeds: nothing while food still
+ * lies on the gravel (it would only rot and foul the water), nothing
+ * when nobody is hungry, and otherwise a portion sized to the number
+ * of fish that will eat. Returns the pinch to drop — possibly empty. */
+export function feederPinch(rand: () => number, hungry: number,
+                            uneaten: number): PinchPellet[] {
+  if (uneaten > 0 || hungry <= 0) return [];
+  return feedPinch(rand, hungry);
 }
 
 /** A pinch of food scattered around the drop point: one pellet per
@@ -747,13 +759,29 @@ export function drawSurface(ctx: CanvasRenderingContext2D,
   ctx.globalCompositeOperation = "source-over";
 
   ctx.fillStyle = highlight ? "#ffffff" : "#e8f6ff";
-  for (let x = 0; x < W; x++) {
-    const y = line[x]!;
+  // One fillRect per run of columns that share their row and their
+  // alpha, instead of one per column: the drawn line is whole pixels,
+  // so calm water is flat and most columns share both, and a run
+  // paints exactly the pixels its columns painted (integer rect, one
+  // alpha). The glint and the wave crests still get their own columns.
+  const alphaAt = (x: number): number => {
     const slope = Math.abs(line[Math.min(W - 1, x + 1)]! -
                            line[Math.max(0, x - 1)]!);
-    ctx.globalAlpha = Math.min(1, surfaceAlpha(x, gx, sun, highlight) +
-                                  slope * 0.18 * sun);
-    ctx.fillRect(x, y, 1, 1);
+    return Math.min(1, surfaceAlpha(x, gx, sun, highlight) +
+                        slope * 0.18 * sun);
+  };
+  let runX = 0;
+  let runY = line[0]!;
+  let runA = alphaAt(0);
+  for (let x = 1; x <= W; x++) {
+    // -1 sentinels flush the last run: rows sit at SURFACE +/- 3 and
+    // alphas are positive, so neither can equal -1.
+    const y = x < W ? line[x]! : -1;
+    const a = x < W ? alphaAt(x) : -1;
+    if (y === runY && a === runA) continue;
+    ctx.globalAlpha = runA;
+    ctx.fillRect(runX, runY, x - runX, 1);
+    runX = x; runY = y; runA = a;
   }
   ctx.globalAlpha = 1;
 }
@@ -795,9 +823,12 @@ export interface MurkParams {
   particles: number;
 }
 
-/** Murk for a water quality (1 = clean, 0 = foul): invisible down to
- * q 0.7, then easing in until the tank is thick with it by q 0.1. */
-export function murkParams(q: number): MurkParams {
+// Show waste early without moving the thresholds for gasping or feeding.
+const CLOUDY_ORGANICS = 1.2; // mg/L
+
+/** Use the stronger of the early waste warning and existing distress cues. */
+export function murkParams(quality: number, organics = 0): MurkParams {
+  const q = Math.min(quality, 1 - organics / CLOUDY_ORGANICS);
   const strength = smoothstep(0.7, 0.1, q);
   const debris = q < 0.5 ? smoothstep(0.5, 0.1, q) : -1;
   return {
@@ -815,8 +846,8 @@ let murkFill: CanvasGradient | null = null;
  * The wash starts at the surface line (the air above stays clear) and
  * reaches full thickness at the gravel line, then covers the gravel. */
 export function drawMurk(ctx: CanvasRenderingContext2D, quality: number,
-                         tick: number): void {
-  const m = murkParams(quality);
+                         tick: number, organics: number): void {
+  const m = murkParams(quality, organics);
   if (m.strength <= 0.01) return;
   if (!murkFill) {
     // Built at unit strength; globalAlpha scales it to m.bottom.
@@ -961,4 +992,125 @@ export function drawLaser(ctx: CanvasRenderingContext2D, x: number,
   ctx.fillRect(x - 1, y - 1, 3, 3);
   ctx.fillStyle = "#ffe6e6";
   ctx.fillRect(x, y, 1, 1);
+}
+
+// ---- night ----------------------------------------------------------------
+
+/** Night's blue, multiplied over the scene at the darkest demo night:
+ * the water keeps its blues while warm colors fade. A dim blue screen
+ * then lifts the shadows, so fish read as moonlit gray rather than
+ * sinking into black. */
+const NIGHT_TINT = { r: 70, g: 90, b: 150 };
+const NIGHT_LIFT = { r: 26, g: 34, b: 60 };
+/** Moonbeam strength under a full moon. */
+export const MOONBEAM_ALPHA = 0.08;
+
+/** What drawNight reads from the page: the sim's light, the lighting
+ * settings, the wall clock as minutes past midnight, the demo cycle,
+ * the moon's time, and the tank's size (the module's W x H by default). */
+export interface NightInput {
+  light: number;
+  lighting: Lighting;
+  minutes: number;
+  cycle: number;
+  moonMs: number;
+  width?: number;
+  height?: number;
+}
+
+/** A cached gradient and the key of the stops it was built from. The
+ * key holds the exact stop strings, so a reused gradient is
+ * pixel-identical to a rebuilt one; drawAir keys its shade gradient the
+ * same way. Slots live in a WeakMap keyed by context because a gradient
+ * belongs to the context that created it — a second canvas (or another
+ * test's mock) builds its own rather than reusing a foreign gradient,
+ * and a dead context's slot is collected with it. */
+interface GradientSlot {
+  key: string;
+  gradient: CanvasGradient | null;
+}
+
+type GradientSlots = WeakMap<CanvasRenderingContext2D, GradientSlot>;
+
+function slotGradient(slots: GradientSlots, ctx: CanvasRenderingContext2D,
+                      key: string,
+                      build: () => CanvasGradient): CanvasGradient {
+  let slot = slots.get(ctx);
+  if (!slot) {
+    slot = { key: "", gradient: null };
+    slots.set(ctx, slot);
+  }
+  if (slot.gradient !== null && slot.key === key) return slot.gradient;
+  const gradient = build();
+  slot.key = key;
+  slot.gradient = gradient;
+  return gradient;
+}
+
+const tintSlots: GradientSlots = new WeakMap();
+const beamSlots: GradientSlots = new WeakMap();
+
+/** The night veil, the twilight tint and the timer moonbeam, drawn over
+ * the scene. The tint and beam gradients are cached on their exact stop
+ * strings: a timer night used to rebuild them on every rendered frame —
+ * ~30 a second for hours — while the moon moved imperceptibly. */
+export function drawNight(ctx: CanvasRenderingContext2D,
+                          n: NightInput): void {
+  const w = n.width ?? W, h = n.height ?? H;
+  const k = Math.min(1, (1 - n.light) / (1 - DEMO_NIGHT_LIGHT));
+  ctx.save();
+  if (k > 0.01) {
+    const mix = (c: number): number => Math.round(255 - (255 - c) * k);
+    ctx.globalCompositeOperation = "multiply";
+    ctx.fillStyle =
+      `rgb(${mix(NIGHT_TINT.r)},${mix(NIGHT_TINT.g)},${mix(NIGHT_TINT.b)})`;
+    ctx.fillRect(0, 0, w, h);
+    ctx.globalCompositeOperation = "screen";
+    ctx.fillStyle = `rgb(${Math.round(NIGHT_LIFT.r * k)},` +
+      `${Math.round(NIGHT_LIFT.g * k)},${Math.round(NIGHT_LIFT.b * k)})`;
+    ctx.fillRect(0, 0, w, h);
+  }
+  const tint = twilightTint(n.lighting, n.minutes, n.cycle);
+  if (tint) {
+    // Warmest at the surface, where the low sun comes in. Soft-light
+    // leaves black black and warms midtones — source-over lifted the
+    // whole tank toward brown mud instead.
+    const rgb = `${tint.r},${tint.g},${tint.b}`;
+    const top = Math.min(1, 2 * tint.a).toFixed(3);
+    const bottom = (0.6 * tint.a).toFixed(3);
+    const g = slotGradient(tintSlots, ctx,
+      `${w}x${h}|${rgb}|${top}|${bottom}`, () => {
+        const g = ctx.createLinearGradient(0, 0, 0, h);
+        g.addColorStop(0, `rgba(${rgb},${top})`);
+        g.addColorStop(1, `rgba(${rgb},${bottom})`);
+        return g;
+      });
+    ctx.globalCompositeOperation = "soft-light";
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  }
+  // Timer nights get a faint slanted moonbeam that waxes and wanes
+  // with the real moon, so an evening tank has something to glow.
+  // The beam follows the timer schedule even while the lamp is off:
+  // the lamp darkens the tank, not the sky.
+  const night = timerNightAt(n.minutes, n.lighting);
+  const beam = MOONBEAM_ALPHA * night * moonIllumination(n.moonMs);
+  if (beam > 0.002) {
+    const x0 = w * 0.62, slant = 70, half = 20;
+    const alpha = beam.toFixed(3);
+    const g = slotGradient(beamSlots, ctx, `${w}|${alpha}`, () => {
+      const g = ctx.createLinearGradient(x0 - half, 0, x0 + half, 0);
+      g.addColorStop(0, "rgba(200,220,255,0)");
+      g.addColorStop(0.5, `rgba(200,220,255,${alpha})`);
+      g.addColorStop(1, "rgba(200,220,255,0)");
+      return g;
+    });
+    ctx.globalCompositeOperation = "lighter";
+    ctx.fillStyle = g;
+    // Skewed so the beam leans down and to the left; the gradient
+    // skews with it and stays centered across the beam.
+    ctx.transform(1, 0, -slant / h, 1, 0, 0);
+    ctx.fillRect(x0 - half, 0, half * 2, h);
+  }
+  ctx.restore();
 }

@@ -2,7 +2,9 @@ import { answerBook } from "./answers.js";
 import { openBus, TANK_QUIET_MS } from "./bus.js";
 import { qualifySoundNames } from "../core/data/snd.js";
 import { showAlert } from "./alert.js";
-import { BACKDROP_MIN, sortClientDrop } from "./drop.js";
+import { swallowContextMenu } from "./contextmenu.js";
+import { BACKDROP_MIN, prepareDrop, sortClientDrop } from "./drop.js";
+import { capSoundDrop, DROP_SOUNDS_MAX } from "./dropcap.js";
 import { mountImportPanel } from "./import.js";
 import { previewOf } from "./render.js";
 import { LOCAL_PREFIX, packPut, sndsMerge } from "./store.js";
@@ -58,34 +60,42 @@ const panel = mountImportPanel({
   onImages: () => {},
   preview: previewOf,
 }, { host: win.querySelector<HTMLElement>(".osm-content")!, remote: bus,
-     connected: tankConnected });
+     connected: tankConnected,
+     // Picked files take the same path as a drop (takeInFiles below).
+     pickFiles: (files) => {
+       void takeInFiles(files)
+         .catch((err) => console.warn("pick failed:", err));
+     } });
 panel.open();
 
 const showNote = (text: string, icon: "note" | "caution" = "caution") =>
   showAlert({ icon, text,
               buttons: [{ title: "OK", default: true, cancel: true }] });
 
-// Files dropped on the window: sounds and pictures. Their bytes persist
+// Files dropped on the window or picked with its "Choose files…"
+// button — one path, so a picked file gets the same limits and
+// messages as a dropped one: sounds and pictures. Their bytes persist
 // to the shared IndexedDB store, then the tank page is asked to take
 // them in, since it owns the sim and the audio context: sounds through
 // the store's sound records, a picture under its own local: key, as a
-// drop on the tank keeps one.
-window.addEventListener("dragover", (e) => e.preventDefault());
-window.addEventListener("drop", (e) => {
-  e.preventDefault();
-  void (async () => {
+// drop on the tank keeps one. Pack files stay out; the tank's own
+// drop takes them (drop.ts).
+async function takeInFiles(dropped: Iterable<File>): Promise<void> {
+    // Snapshot the drag data while it is still available.
+    const entries = Array.from(dropped, (file): [string, File] => [file.name, file]);
+    const { files: prepared, imageNotes, imageAlerts, refusal } = await prepareDrop(entries);
+    if (refusal) { showNote(refusal, "caution"); return; }
+    imageNotes.push(...imageAlerts);
     const files: { name: string; data: Uint8Array }[] = [];
-    for (const file of Array.from(e.dataTransfer?.files ?? [])) {
-      if (file.size > 32 * 1024 * 1024) { // same cap as the tank
-        console.warn("drop skip (too large):", file.name);
-        continue;
-      }
+    for (const [name, file] of prepared) {
       try {
-        files.push({ name: file.name,
-                     data: new Uint8Array(await file.arrayBuffer()) });
-      } catch (err) { console.warn("drop skip:", file.name, err); }
+        files.push({ name, data: new Uint8Array(await file.arrayBuffer()) });
+      } catch (err) { console.warn("drop skip:", name, err); }
     }
-    const { sounds: recs, pictures, refused } = sortClientDrop(files);
+    const { sounds: allRecs, pictures, refused } = sortClientDrop(files);
+    // Same cap the tank's own drop uses (web/dropcap.ts): a folder of
+    // hundreds of audio files must not decode them all.
+    const { kept: recs, skipped: sndSkipped } = capSoundDrop(allRecs);
     if (recs.length) {
       qualifySoundNames(recs);
       try {
@@ -139,10 +149,23 @@ window.addEventListener("drop", (e) => {
       notes.push(`Couldn't save ${unsaved > 1 ? "those pictures"
         : "the dropped picture"}. If storage is full, remove some add-ons ` +
         "to make room.");
+    if (sndSkipped)
+      notes.push(`${sndSkipped} sound${sndSkipped > 1 ? "s were" : " was"} ` +
+        `skipped — ${DROP_SOUNDS_MAX} per drop is plenty.`);
+    // What dropped disc images held but Finsical couldn't take: files
+    // it can't read yet, files a limit left out, and image formats
+    // (compressed .dmg, HFS+) with their own sentence.
+    if (imageNotes.length) notes.push(imageNotes.join(" "));
     if (notes.length)
       showNote(notes.join(" "), failed.length || unheard.length || refused ||
-        unsaved ? "caution" : "note");
-  })().catch((err) => console.warn("drop failed:", err));
+        unsaved || sndSkipped ? "caution" : "note");
+}
+
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => {
+  e.preventDefault();
+  void takeInFiles(e.dataTransfer?.files ?? [])
+    .catch((err) => console.warn("drop failed:", err));
 });
 
 // The tank page may still be loading when the window opens — retry the
@@ -168,5 +191,6 @@ document.addEventListener("visibilitychange", () => {
 });
 // Right-click inside a borderless WebKit window surfaces WebKit's
 // generic menu (Reload etc.) — nothing in it applies to a desk
-// accessory, so swallow it like the tank page does.
-window.addEventListener("contextmenu", (e) => e.preventDefault());
+// accessory, so swallow it like the tank page does. Editable fields
+// keep their native Cut/Copy/Paste menu (web/contextmenu.ts).
+window.addEventListener("contextmenu", swallowContextMenu);

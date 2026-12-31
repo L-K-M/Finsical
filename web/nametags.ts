@@ -161,7 +161,9 @@ export interface NameTags {
  * bounds and surface must be in the coordinates `.nametag` is
  * positioned in. */
 export function mountNameTags(host: HTMLElement): NameTags {
-  const tags = new Map<number, { el: HTMLElement; w: number; h: number }>();
+  const tags = new Map<number, { el: HTMLElement; w: number; h: number;
+    /** Last values written, so an unchanged frame writes nothing. */
+    vis?: string; left?: string; top?: string }>();
   // Last frame's layout, which declutterTags keeps steady, and until
   // when each tag that had to give way stays hidden (performance.now).
   let choices = new Map<number, TagChoice>();
@@ -209,11 +211,28 @@ export function mountNameTags(host: HTMLElement): NameTags {
       for (const f of fish) {
         const t = tags.get(f.id)!;
         const c = choices.get(f.id) ?? null;
-        // visibility, not display: a hidden tag keeps its measured size.
-        t.el.style.visibility = c ? "" : "hidden";
+        // Write only what changed: an unconditional write dirties style
+        // even when the value is identical (measured on the Get Info
+        // card: one unguarded boolean cost 60 style recalcs a second),
+        // and a tank with Names on would otherwise write three
+        // properties per tag per painted frame. visibility, not
+        // display: a hidden tag keeps its measured size.
+        const vis = c ? "" : "hidden";
+        if (t.vis !== vis) {
+          t.el.style.visibility = vis;
+          t.vis = vis;
+        }
         if (!c) continue;
-        t.el.style.left = `${c.spot.left}px`;
-        t.el.style.top = `${c.spot.top}px`;
+        const left = `${c.spot.left}px`;
+        if (t.left !== left) {
+          t.el.style.left = left;
+          t.left = left;
+        }
+        const top = `${c.spot.top}px`;
+        if (t.top !== top) {
+          t.el.style.top = top;
+          t.top = top;
+        }
       }
     },
     clear,

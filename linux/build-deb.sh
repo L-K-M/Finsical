@@ -33,8 +33,9 @@ readonly ICON_SOURCE="$REPOSITORY_ROOT/media-sources/icon-finsical.png"
 readonly ICON_SIZES=(16 22 24 32 48 64 128 256 512)
 # What `npm run build` puts in dist/, as macos/Makefile ships it.
 readonly WEB_FILES=(index.html overview.html addons.html prefs.html stats.html
+                    crashed.html
                     bundle.js overview.js addons.js prefs.js stats.js
-                    app.css osmium.css icon.svg)
+                    pack-decoder.worker.js app.css osmium.css icon.svg)
 # GTK 4.12 and WebKitGTK's 6.0 API (2.40): app.py MIN_GTK, MIN_WEBKIT.
 readonly DEPENDS="python3 (>= 3.10), python3-gi (>= 3.42), python3-gi-cairo, gir1.2-gtk-4.0 (>= 4.12), gir1.2-webkit-6.0 (>= 2.40)"
 # GStreamer's AIFF and AAC decoders, for importing .aiff and .m4a sounds.
@@ -109,6 +110,16 @@ RELEASE_TIME="$(date -u -R -d "@$SOURCE_DATE_EPOCH")"
 readonly RELEASE_DAY RELEASE_TIME
 
 npm run build
+
+# dist/'s top-level files must be exactly WEB_FILES (assets/ and the
+# optional pack/ are copied whole below): a page or chunk the list
+# misses would ship a package that 404s at run time, so fail here.
+built_files="$(find dist -mindepth 1 -maxdepth 1 -type f -printf '%f\n' | sort)"
+listed_files="$(printf '%s\n' "${WEB_FILES[@]}" | sort)"
+if [[ "$built_files" != "$listed_files" ]]; then
+  diff <(printf '%s\n' "$built_files") <(printf '%s\n' "$listed_files") >&2 || true
+  die "dist/ top-level files differ from WEB_FILES; every built file must be listed there"
+fi
 
 umask 022
 WORK="$(mktemp -d)"

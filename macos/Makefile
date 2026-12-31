@@ -36,11 +36,12 @@ $(APP): bundle $(SOURCES) Info.plist Finsical.icns \
 	   $(APP).staging/Contents/Resources/
 	cp ../core/data/mace.ts $(APP).staging/Contents/Resources/core/data/
 	cp ../web/index.html ../web/overview.html ../web/addons.html \
-	   ../web/prefs.html ../web/stats.html ../web/app.css \
+	   ../web/prefs.html ../web/stats.html ../web/crashed.html \
+	   ../web/app.css \
 	   ../web/icon.svg \
 	   $(OSMIUM)/osmium.css \
 	   ../dist/bundle.js ../dist/overview.js ../dist/addons.js \
-	   ../dist/prefs.js ../dist/stats.js \
+	   ../dist/prefs.js ../dist/stats.js ../dist/pack-decoder.worker.js \
 	   $(APP).staging/Contents/Resources/web/
 	@if [ -d ../web/pack ]; then cp -r ../web/pack $(APP).staging/Contents/Resources/web/; fi
 	# assets is required — the Plus machine's shell lives there; fail

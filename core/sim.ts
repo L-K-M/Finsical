@@ -203,22 +203,8 @@ export const PELLET_UNITS = 3;
 /** Weight of a fish whose sprite size isn't known yet. */
 const DEFAULT_WEIGHT = 20;
 /** Dissolved organics (mg/L) at which the water reads fully fouled:
- * uneaten food clouds it until the filter traps it. Measured reachable
- * range (90-day runs): a kept tank sits at 0–0.05 mg/L, a week of
- * auto-feeding fouls a small tank past 29 mg/L, and the 24-fish feeder
- * tank reaches 3.6 mg/L within 90 days — so 1.2 puts "full murk" early
- * inside the overfeeding range and the cloud warns weeks before the
- * refusal limit below. */
-const MURK_ORGANICS = 1.2;
-/** Dissolved organics (mg/L) at which fish stop seeking food. Today this
- * is what `waterQuality <= QUALITY_SEEK` meant at MURK_ORGANICS 5
- * (quality 0.3 ⇔ 3.5 mg/L): the lethal half of fouling stays where it was,
- * so a rescaled murk render can only warn, not starve. */
-export const REFUSE_ORGANICS = 3.5;
-/** Whether the water is fouled enough that fish refuse food. */
-export function foodRefused(a: Aquarium): boolean {
-  return a.organics() >= REFUSE_ORGANICS;
-}
+ * uneaten food clouds it until the filter traps it. */
+const MURK_ORGANICS = 5;
 /** Corpse drift, px/tick: rising belly-up, then sinking. */
 const CORPSE_RISE = 0.25;
 const CORPSE_SINK = 0.5;
@@ -709,6 +695,9 @@ export class Sim {
     else
       // Bad saves shouldn't render invisible or dwarf the tank.
       f.scale = Math.min(Math.max(f.scale, SPAWN_SCALE_MIN), MAX_SCALE);
+    // Restoring an existing illness is not a new onset. syncLife clears
+    // this flag on recovery so a relapse can still sound the warning.
+    if (f.life?.sick) this.sickSeen.add(f);
     this.fish.push(f);
     return f;
   }
@@ -1659,7 +1648,7 @@ export class Sim {
 
   /** The pellet this fish goes for this tick, if any. */
   private foodFor(f: Fish): Food | null {
-    if (f.hunger <= HUNGER_SNACK || foodRefused(this.aquarium))
+    if (f.hunger <= HUNGER_SNACK || this.waterQuality <= QUALITY_SEEK)
       return null;
     // A hungry fish goes looking, and weighs the roll; a peckish one
     // only snaps up whatever drifts within reach.

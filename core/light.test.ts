@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { CLOCK_NIGHT_LIGHT, clockLabel, DEMO_NIGHT_LIGHT, demoLight,
          hourLabel,
          LIGHTING_DEFAULTS,
-         lightAt, moonIllumination, moonPhase, nightFloor, sanitizeLighting,
-         twilightTint } from "./light.js";
+         lightAt, moonIllumination, moonPhase, msToNextSecond, nightFloor,
+         sanitizeLighting, timerNightAt, twilightTint } from "./light.js";
 import type { Lighting } from "./light.js";
 
 const timer: Lighting = { mode: "timer", on: 8, off: 22, lamp: true };
@@ -62,6 +62,22 @@ describe("lamp", () => {
     expect(twilightTint({ ...timer, lamp: false }, at(8, 15), 0)).toBeNull();
     expect(sanitizeLighting({ lamp: false }).lamp).toBe(false);
     expect(sanitizeLighting({ lamp: "off" }).lamp).toBe(true);
+  });
+});
+
+describe("timerNightAt", () => {
+  it("follows the timer schedule rather than the lamp switch", () => {
+    const off: Lighting = { ...timer, lamp: false };
+    expect(timerNightAt(at(12), off)).toBe(0);
+    expect(timerNightAt(at(3), off)).toBe(1);
+    expect(timerNightAt(at(8, 15), off)).toBeCloseTo(0.5);
+    expect(timerNightAt(at(12), timer)).toBe(0);
+    expect(timerNightAt(at(3), timer)).toBe(1);
+  });
+
+  it("has no timer night outside timer mode", () => {
+    for (const mode of ["demo", "always"] as const)
+      expect(timerNightAt(at(3), { ...timer, mode, lamp: false })).toBe(0);
   });
 });
 
@@ -146,5 +162,22 @@ describe("sanitizeLighting", () => {
     expect(clockLabel(NaN, 0, "de-DE")).toBe("0:00");
     expect(clockLabel(25, 0, "de-DE")).toBe("23:00");
     expect(clockLabel(-3, 0, "de-DE")).toBe("0:00");
+  });
+});
+
+describe("msToNextSecond", () => {
+  it("lands on the next wall-clock second boundary", () => {
+    expect(msToNextSecond(0)).toBe(1000);      // exact boundary: a full second
+    expect(msToNextSecond(1)).toBe(999);
+    expect(msToNextSecond(999)).toBe(1);
+    expect(msToNextSecond(1000)).toBe(1000);
+    expect(msToNextSecond(1234)).toBe(766);
+    // Always within (0, 1000], so a repaint can never spin or stall.
+    for (let t = -5000; t < 200000; t += 137) {
+      const d = msToNextSecond(t);
+      expect(d).toBeGreaterThan(0);
+      expect(d).toBeLessThanOrEqual(1000);
+      expect((t + d) % 1000 || 0).toBe(0); // -0 for negative t
+    }
   });
 });

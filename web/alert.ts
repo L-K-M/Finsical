@@ -3,10 +3,12 @@
 // outline, raised bevel, inset bevel, var(--osm-dialog) face) drawn by
 // app.css, a 32 x 32 note or caution icon registered as an Osmium
 // sprite, Charcoal 12 text, Osmium push buttons with the default ring,
-// an optional Osmium progress bar, and Return/Escape through
-// bindDialogKeys. A transparent scrim over the whole page swallows
+// an optional Osmium progress bar, and Return/Escape through one
+// page-owned keydown listener (dispatchKeys below) — bindDialogKeys
+// added a window listener per button set that was never removed.
+// A transparent scrim over the whole page swallows
 // presses while the alert is up, the way a modal alert holds the Mac.
-import { bindDialogKeys, pushButton, registerSprites } from "osmium-ui";
+import { pushButton, registerSprites } from "osmium-ui";
 import { ALERT_ICONS, ALERT_PALETTE } from "./icons.js";
 
 export type AlertIcon = "note" | "caution";
@@ -33,6 +35,11 @@ export interface AlertSpec {
    * selected; omitted, none. Return in it presses the default button
    * and Escape the cancel one. Read what was typed from `value`. */
   field?: AlertField;
+  /** Where the alert places itself: a rect, or null for the whole
+   * viewport. Omitted, the host's wired bounds apply (the tank page
+   * puts alerts on the machine's screen). For alerts too long for
+   * that desktop, such as the sit report in a small window. */
+  bounds?: AlertBox | null;
 }
 
 export interface AlertField {
@@ -59,10 +66,15 @@ export interface Alert {
 const MAX_W = 340;
 /** Room kept between the alert and the page edges. */
 const EDGE = 8;
+/** Narrowest alert that still reads as a dialog. Beside the 32 px
+ * icon and its gap the text gets about 20 characters a line; under
+ * that a message breaks mid-word and runs down a tall strip, and in a
+ * short window its buttons drop below the bottom edge. */
+export const MIN_ALERT_W = 200;
 
 /** The rectangle an alert is placed inside: the whole viewport, or —
- * where the host provides one — the tank's "desktop", the screen rect
- * inside the machine case. */
+ * where the host provides one that is roomy enough (alertBoxIn) — the
+ * tank's "desktop", the screen rect inside the machine case. */
 export interface AlertBox {
   left: number; top: number; width: number; height: number;
 }
@@ -71,6 +83,16 @@ export interface AlertBox {
  * to fit small windows (the Mac Plus tank window is 330 wide). */
 export function alertWidth(vw: number): number {
   return Math.max(0, Math.min(MAX_W, Math.floor(vw) - 2 * EDGE));
+}
+
+/** The box an alert places itself in: the spec's own bounds when it
+ * carries any (null meaning the whole viewport), else the host's
+ * wired bounds, else the viewport. */
+export function alertBoxFor(spec: AlertBox | null | undefined,
+                            hosted: AlertBox | null,
+                            vw: number, vh: number): AlertBox {
+  const b = spec === undefined ? hosted : spec;
+  return b ?? { left: 0, top: 0, width: vw, height: vh };
 }
 
 /** Where an alert w x h goes inside box `b`: centered across, and a
@@ -87,6 +109,18 @@ export function alertOriginIn(b: AlertBox, w: number, h: number):
   };
 }
 
+/** The box alerts go in when the host offers a desktop `screen` (the
+ * machine case's screen rect): that box while a MIN_ALERT_W alert fits
+ * in it with EDGE to spare, else null, the whole viewport. On a screen
+ * the dialog sits where a Mac's alerts sat, but a tank shrunk to a desk
+ * corner has a screen a hundred-odd pixels across, and a dialog that
+ * stays inside it is a column of broken words whose buttons fall out of
+ * the window. Over the case, it still fits the window. */
+export function alertBoxIn(screen: AlertBox | null): AlertBox | null {
+  if (!screen || screen.width <= 0 || screen.height <= 0) return null;
+  return alertWidth(screen.width) >= MIN_ALERT_W ? screen : null;
+}
+
 /** The rectangle alerts place themselves inside, wired by the host
  * page: the tank page gives its machine case's screen, so an alert
  * sits on the "desktop" the tank lives in instead of overhanging the
@@ -98,18 +132,63 @@ export function setAlertBounds(fn: (() => AlertBox | null) | null): void {
 }
 
 let registered = false;
-/** The open alerts, oldest first. `bindDialogKeys` adds one window
- * keydown listener per button set and the first to match eats the key
- * (`preventDefault`), so a stacked pair would answer whichever was
- * raised first. Only the frontmost alert may claim Return and Escape —
- * the one the Dialog Manager would act on. The stack doubles as the
- * open count, so the two can't drift. */
+/** The open alerts, oldest first. Only the frontmost alert may claim
+ * Return and Escape — the one the Dialog Manager would act on. The
+ * stack doubles as the open count, so the two can't drift. */
 const stack: Alert[] = [];
 const frontmost = (): Alert | undefined => stack[stack.length - 1];
 /** Each alert's current typing target, or its window without a field.
  * Uncovering a dialog restores its caret without selecting its value
  * again; the getter also follows an update that adds/removes the field. */
 const windows = new WeakMap<Alert, () => HTMLElement>();
+/** Each alert's current default and cancel buttons. One page-owned
+ * keydown listener (below) dispatches Return/Escape to the frontmost
+ * alert's buttons — bindDialogKeys added a window listener per button
+ * set that was never removed, so every alert left one behind for the
+ * whole session. */
+const dialogKeys = new WeakMap<Alert, {
+  ok: HTMLButtonElement | null;
+  cancel: HTMLButtonElement | null;
+}>();
+
+// One listener for the page, not one per alert. Mirrors
+// bindDialogKeys' guard: keys aimed at inputs, buttons or menus are
+// left alone (the alert window's own keydown handler covers those),
+// hidden or disconnected buttons do nothing, and only the frontmost
+// alert answers.
+function dispatchKeys(e: KeyboardEvent): void {
+  if (e.defaultPrevented || e.repeat) return;
+  const alert = frontmost();
+  if (!alert) return;
+  const keys = dialogKeys.get(alert);
+  if (!keys) return;
+  const t = e.target;
+  if (t instanceof Element &&
+      t.closest("input:not([type=checkbox]):not([type=range]), " +
+                "textarea, [contenteditable], button, .osm-menu"))
+    return;
+  const isOk = e.key === "Enter";
+  const isCancel = e.key === "Escape" || (e.metaKey && e.key === ".");
+  const b = isOk ? keys.ok : isCancel ? keys.cancel : null;
+  if (!b || b.disabled || !b.isConnected ||
+      b.getClientRects().length === 0) return;
+  e.preventDefault();
+  b.classList.add("osm-pressed");
+  setTimeout(() => {
+    b.classList.remove("osm-pressed");
+    if (!b.disabled) b.click();
+  }, 133); // FLASH_MS in osmium-ui
+}
+
+// Registered when the first alert opens, not at import: this module
+// is also imported in Node (welcome.test.ts), where there is no
+// window. Once only, however many alerts open over the session.
+let keysBound = false;
+function ensureKeysBound(): void {
+  if (keysBound) return;
+  keysBound = true;
+  window.addEventListener("keydown", dispatchKeys);
+}
 
 /** True while any alert is up: the tank ignores taps meanwhile. */
 export function alertOpen(): boolean {
@@ -145,6 +224,7 @@ export function showAlert(spec: AlertSpec): Alert {
     registerSprites(ALERT_ICONS, ALERT_PALETTE);
     registered = true;
   }
+  ensureKeysBound();
   const scrim = div("alertscrim");
   const win = div("alertwin osm-system");
   win.setAttribute("role", "alertdialog");
@@ -174,7 +254,14 @@ export function showAlert(spec: AlertSpec): Alert {
   field.autocomplete = "off";
   field.hidden = true;
   const row = div("alertbuttons");
-  win.append(icon, text, field, bar, row);
+  // The icon, text, field and progress bar scroll together inside
+  // .alertbody when the alert is taller than the window; the frame
+  // and the buttons stay put, so the default button is always in
+  // sight. (I-6: previously .alertwin itself scrolled, taking the
+  // bevel and the buttons with it.)
+  const body = div("alertbody");
+  body.append(icon, text, field, bar);
+  win.append(body, row);
   scrim.append(win);
 
   // Nothing under a modal alert may act: presses outside it are
@@ -225,6 +312,9 @@ export function showAlert(spec: AlertSpec): Alert {
   // since been replaced (a second Return inside the first one's button
   // flash) does nothing instead of running the old step again.
   let generation = 0;
+  /** The current spec's own placement bounds; undefined while the spec
+   * carries none, so the host's wired bounds apply. */
+  let specBounds: AlertBox | null | undefined;
   const opener = document.activeElement as HTMLElement | null;
   const setProgress = (value: number | undefined): void => {
     bar.hidden = value === undefined;
@@ -234,20 +324,27 @@ export function showAlert(spec: AlertSpec): Alert {
   const place = () => {
     // Inside the host's desktop when it provides one (the machine's
     // screen rect), else the whole viewport: the modal's scrim still
-    // covers the page either way.
-    const b = alertBounds?.() ??
-      { left: 0, top: 0, width: window.innerWidth,
-        height: window.innerHeight };
+    // covers the page either way. A spec's own bounds win over both.
+    const b = alertBoxFor(specBounds, alertBounds?.() ?? null,
+      window.innerWidth, window.innerHeight);
     win.style.width = `${alertWidth(b.width)}px`;
     const o = alertOriginIn(b, win.offsetWidth, win.offsetHeight);
     win.style.left = `${o.left}px`;
     win.style.top = `${o.top}px`;
+    // The stylesheet's max-height (100vh - 16px) assumes the alert
+    // starts at the viewport's top edge. On the machine screen it
+    // starts lower (o.top), so the frame — and the buttons pinned at
+    // its bottom, outside the scrolling body — would extend below the
+    // viewport and be unreachable. Cap the height by what is actually
+    // left below the alert's top, minus EDGE for the bottom margin.
+    win.style.maxHeight = `calc(100vh - ${o.top + EDGE}px)`;
   };
   // Text rewraps once the bitmap fonts arrive, and on window resizes.
   const ro = new ResizeObserver(place);
 
   const alert: Alert = {
     update(s: AlertSpec) {
+      specBounds = s.bounds;
       icon.style.backgroundImage = `var(--osm-sprite-alert-${s.icon})`;
       text.textContent = s.text;
       setProgress(s.progress);
@@ -282,17 +379,11 @@ export function showAlert(spec: AlertSpec): Alert {
       // A focused button that was just replaced drops focus to the
       // page; hand it back to the alert.
       if (hadFocus && !win.contains(document.activeElement)) win.focus();
-      // One binding per set of buttons: bindDialogKeys has no unbind,
-      // but it skips buttons no longer in the page, so replaced sets
-      // go quiet. Progress steps carry no buttons and bind nothing, so
-      // a download's ticks don't pile up window listeners.
-      if (ok || cancel) {
-        bindDialogKeys(ok, cancel, {
-          ok: () => ok?.click(),
-          cancel: () => cancel?.click(),
-          active: () => open && frontmost() === alert,
-        });
-      }
+      // Store the current buttons for the page-owned keydown listener
+      // (dispatchKeys above). Replaced sets go quiet because the old
+      // buttons are no longer connected; progress steps carry no
+      // buttons and store nothing.
+      dialogKeys.set(alert, { ok, cancel });
       if (open) place();
     },
     progress(t: string, value: number) {
