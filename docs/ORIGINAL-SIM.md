@@ -198,19 +198,19 @@ species' `SuS#` list determines which of these diseases it can catch.
 - **New tanks start with aged water** (no chlorine), so a first tank
   doesn't poison its fish; water changes bring fresh chlorine as in the
   original.
-- **Breeding is paced, not modelled.** The original's Start_Coupling
-  gives each female one try a tank day once she is breedAge days old:
-  15 in 100 to couple, then 50% to conceive, so a healthy pair has
-  young about every 13 tank days, after a gestation or egg time.
-  Finsical rolls the same odds once a tank day for each species with a
-  healthy pair of breeding age, and the fry arrives at once: fish have
-  no sex, and there are no couplings, eggs or pregnancies yet.
+- **Breeding** follows Start_Coupling. Each healthy female of breeding
+  age with an eligible male of her species gets a 15% chance to couple
+  and then a 50% chance to conceive per tank day. Catch-up rolls once
+  per female. Existing fish get a stable sex from their ID. A fry
+  arrives after one tank day (a placeholder until we read each species'
+  eggOutTime) and waits if the tank is full. Get Info shows sex,
+  pregnancy and parents.
 - **Auto Feed follows the aquarium clock.** The persisted Auto Feed setting
   schedules a pinch every 45 aquarium minutes at any speed. The clock in
   `core/aquarium` also runs during catch-up. A pause, an empty tank,
   satiated fish or four uneaten pellets prevent a drop (`web/main.ts`).
 - **Not yet reimplemented:** the rest of breeding (courtship, eggs,
-  pregnancy, genetics), fighting, sickness pictures
+  genetics), fighting, sickness pictures
   and the Mekasia story mail. Also the original's second inherited
   trait (resilience/resistance): Finsical rolls it, saves it and wears
   it down with sickness like `Start_New_Fish_Sick`/`Cure_Sick_Fish`

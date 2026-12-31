@@ -1,4 +1,4 @@
-import { BOTTOM_PAD, DAY_TICKS, FOOD_ENTRY_Y, Sim,
+import { BOTTOM_PAD, DAY_TICKS, FOOD_ENTRY_Y, GESTATION_MINUTES, Sim,
          SURFACE, WAKE_LIGHT } from "../core/sim.js";
 import { lightAt, nightFloor, sanitizeLighting } from "../core/light.js";
 import { fishPose, pitch, restPose } from "../core/pose.js";
@@ -1843,7 +1843,8 @@ window.addEventListener("blur", () => endArrangeDrag(true));
 // Bare I opens it from the keyboard too, walking the tank fish by fish.
 let infoCard: {
   root: HTMLElement; name: HTMLElement; kind: HTMLElement;
-  health: HTMLElement; hunger: HTMLElement; mood: HTMLElement; fish: Fish;
+  health: HTMLElement; hunger: HTMLElement; mood: HTMLElement;
+  family: HTMLElement; fish: Fish;
   /** The rename field, while the name is being edited. */
   edit: HTMLInputElement | null;
   /** The card's cached box — measured only when its text changes. */
@@ -1981,14 +1982,16 @@ function openInfo(f: Fish): void {
   const health = document.createElement("div");
   const hunger = document.createElement("div");
   const mood = document.createElement("div");
-  body.append(kind, health, hunger, mood);
+  const family = document.createElement("div");
+  family.className = "finfamily";
+  body.append(kind, health, hunger, mood, family);
   root.append(title, body);
   // A press on the card is on the card — never feed or tap through it.
   root.addEventListener("pointerdown", (e) => e.stopPropagation());
   // On body, not #screen: #screen's stacking context paints under
   // #machine, so a card inside it slid under the glass reflections.
   document.body.appendChild(root);
-  infoCard = { root, name, kind, health, hunger, mood, fish: f,
+  infoCard = { root, name, kind, health, hunger, mood, family, fish: f,
               edit: null, box: new CardBox() };
   // The card gates the dot like the other overlays — the arrow comes
   // back until the card closes, not just on the next pointer move.
@@ -2071,6 +2074,30 @@ function layoutInfo(): void {
   }
   if (card.mood.hidden !== !mood) {
     card.mood.hidden = !mood;
+    changed = true;
+  }
+  let family = "";
+  if (!f.life?.dead) {
+    family = f.sex === "female" ? "Female" : "Male";
+    if (f.pregnant) {
+      const due = sim.aquarium.minutes - f.pregnant.since >= GESTATION_MINUTES;
+      family += due && sim.fish.length >= FISH_CAP
+        ? " · Pregnant, waiting for room" : " · Pregnant";
+    }
+    if (f.parents) {
+      const names = f.parents.map((id) => {
+        const parent = sim.fish.find((x) => x.id === id);
+        return parent ? fishLabel(parent) : `#${id}`;
+      });
+      family += `\nParents: ${names[0]} & ${names[1]}`;
+    }
+  }
+  if (card.family.textContent !== family) {
+    card.family.textContent = family;
+    changed = true;
+  }
+  if (card.family.hidden !== !family) {
+    card.family.hidden = !family;
     changed = true;
   }
   if (changed) card.box.invalidate();

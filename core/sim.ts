@@ -83,6 +83,15 @@ export interface Fish {
   /** 0 = full, 1 = starving: how empty the stomach is. The life model
    * (core/aquarium) keeps it in step with `life`. */
   hunger: number;
+  /** Sex, derived from the id when the fish is created — not a rand
+   * draw, so seeded replays and a save/reload keep the same sex. The
+   * original breeds male/female pairs only. */
+  sex?: "male" | "female";
+  /** A conceived pregnancy: when it started (aquarium minutes) and the
+   * father's id. The fry arrives once GESTATION_MINUTES have passed. */
+  pregnant?: { since: number; father: number };
+  /** The parents' ids as [mother, father], on a fry born in the tank. */
+  parents?: [number, number];
   /** Health, age, sickness: the original's physiology. Created with the
    * fish when not given. */
   life?: FishLife;
@@ -425,7 +434,7 @@ export const WAKE_LIGHT = 0.6;
 const AQUARIUM_STREAM_SALT = 0x5eed;
 const PLANT_UNIT_AREA = 1000;
 /** Breeding on tank time, as the original's Start_Coupling paces it:
- * once a tank day each species with a pair of breeding age rolls
+ * once a tank day each eligible female with a mate rolls
  * BREED_ODDS in 100 to couple, and a coupling takes 50% of the time,
  * so a thriving pair has young about every 13 tank days. Breeding age
  * is the species' FsTI breedAge; the pair must be healthy (the
@@ -436,6 +445,11 @@ const BREED_ODDS = 15;
 const CONCEIVE_ODDS = 50;
 const BREED_HEALTH = 75;
 const FRY_SCALE = SPAWN_SCALE_MIN;
+/** How long a conception takes to deliver, in aquarium minutes. The
+ * original reads this per species from the FsTI eggOutTime field, which
+ * Finsical does not parse yet; one tank day is the documented
+ * placeholder (neon's 1440 min) until it does. */
+export const GESTATION_MINUTES = MINUTES_PER_DAY;
 
 /** Each fish beds down this many ticks into the dark (2 to 22 s) and
  * lies in this many into the light (under 11 s), by its id: the tank
@@ -560,12 +574,15 @@ export class Sim {
     // Plant chemistry works in units of 1000 px² (Sim_Plant); the view
     // hands over raw px², so scale it here rather than at every caller.
     a.plantSize = this.plantArea / PLANT_UNIT_AREA;
-    const day = Math.floor(a.minutes / MINUTES_PER_DAY);
+    const before = a.minutes;
+    const day = Math.floor(before / MINUTES_PER_DAY);
     a.advance(realSeconds, this.residents());
     this.syncLife();
-    // A tank day turned over (once, however many passed while the tank
-    // was closed: a catch-up rolls each species' odds at most once).
-    if (Math.floor(a.minutes / MINUTES_PER_DAY) > day) this.maybeBirth();
+    if (a.minutes === before) return;
+    // A catch-up may have ended mid-day. Deliver on elapsed tank time,
+    // then roll once per female even if several days passed while away.
+    this.deliverFry();
+    if (Math.floor(a.minutes / MINUTES_PER_DAY) > day) this.couple();
   }
 
   /** The fish as the aquarium model sees them. */
@@ -676,8 +693,19 @@ export class Sim {
       f.heading = wrapAngle(Math.PI - f.heading);
     // A spread of {id: undefined} would poison the counter with NaN.
     if (!Number.isFinite(f.id)) f.id = this.nextId;
-    // Loaded fish carry their saved id — never reissue it.
+    // A father may have left before the tank was saved. Reserve his id
+    // too, or a new fish (even his own fry) could take his place.
     this.nextId = Math.max(this.nextId, f.id + 1);
+    if (f.pregnant) this.nextId = Math.max(this.nextId, f.pregnant.father + 1);
+    if (f.parents) this.nextId = Math.max(this.nextId, f.parents[0] + 1,
+                                        f.parents[1] + 1);
+    if (f.pregnant && f.pregnant.since > this.aquarium.minutes)
+      f.pregnant = { ...f.pregnant, since: this.aquarium.minutes };
+    // Sex comes from the id, not the rand stream: a restored fish from
+    // a save that predates sex gets the same one it would have rolled,
+    // and seeded runs elsewhere don't shift.
+    if (f.sex !== "male" && f.sex !== "female")
+      f.sex = mix32(f.id + 1) & 1 ? "female" : "male";
     // Each target field defaults on its own: a caller giving only tx
     // must not leave ty at the 0 default (the surface).
     if (!Number.isFinite(fish.tx)) f.tx = f.x;
@@ -1602,40 +1630,57 @@ export class Sim {
              y1: Math.max(y0, h - Math.max(BOTTOM_PAD, ky)) };
   }
 
-  /** A new tank day: each species with a healthy pair of breeding age
-   * may have a fry (Start_Coupling, End_Coupling). */
-  private maybeBirth(): void {
-    const seen = new Set<string>();
-    const parents = new Map<string, Fish>();
+  private deliverFry(): void {
+    const now = this.aquarium.minutes;
     for (const f of this.fish) {
-      const l = f.life;
-      if (!f.species || f.state === "dead" || !l || l.sick != null ||
-          l.health < BREED_HEALTH ||
-          l.age < this.careOf(f).breedAge * MINUTES_PER_DAY) continue;
-      if (seen.has(f.species)) parents.set(f.species, f);
-      seen.add(f.species);
-    }
-    for (const [species, parent] of parents) {
-      if (this.fish.length >= FISH_CAP) return;
-      if (randInt(this.rand, 1, 100) > BREED_ODDS ||
-          randInt(this.rand, 1, 100) > CONCEIVE_ODDS) continue;
+      if (!f.pregnant || f.state === "dead" || f.life?.dead) continue;
+      if (now - f.pregnant.since < GESTATION_MINUTES) continue;
+      if (this.fish.length >= FISH_CAP) return; // wait for room
+      const { father } = f.pregnant;
+      delete f.pregnant;
       const fry = this.addFish({
-        species, x: parent.x,
-        y: Math.min(parent.y + 10, this.tank.height - BOTTOM_PAD - 4),
-        facing: parent.facing, heading: parent.heading,
-        cruise: parent.cruise, hunger: 0.3, scale: FRY_SCALE,
-        z: parent.z,
-        ...(parent.sheetIdx !== undefined ? { sheetIdx: parent.sheetIdx } : {}),
-        ...(parent.pack !== undefined ? { pack: parent.pack } : {}),
+        species: f.species, x: f.x,
+        y: Math.min(f.y + 10, this.tank.height - BOTTOM_PAD - 4),
+        facing: f.facing, heading: f.heading,
+        cruise: f.cruise, hunger: 0.3, scale: FRY_SCALE,
+        z: f.z, parents: [f.id, father],
+        ...(f.sheetIdx !== undefined ? { sheetIdx: f.sheetIdx } : {}),
+        ...(f.pack !== undefined ? { pack: f.pack } : {}),
         // Without the entry a restored fry rebinds through the pack's
         // last-registered slot and adopts that species' art (main.ts
         // remapSheetIdx backfills it, so the mistake is permanent).
-        ...(parent.entry !== undefined ? { entry: parent.entry } : {}),
+        ...(f.entry !== undefined ? { entry: f.entry } : {}),
       });
       // Born today: a fry starts its life at age 0, not as the young
       // adult a newly bought fish arrives as.
       fry.life = this.newLifeFor(fry, this.careOf(fry), 0);
       this.events.push({ type: "birth", fish: fry });
+    }
+  }
+
+  private couple(): void {
+    // Couplings: each female rolls once per tank day, and only a male of
+    // her species in the tank can father it — same-sex company never
+    // breeds. A full tank conceives nothing.
+    if (this.fish.length >= FISH_CAP) return;
+    const bySpecies = new Map<string, { females: Fish[]; males: Fish[] }>();
+    for (const f of this.fish) {
+      const l = f.life;
+      if (!f.species || f.state === "dead" || !l || l.dead || l.sick != null ||
+          l.health < BREED_HEALTH || f.pregnant ||
+          l.age < this.careOf(f).breedAge * MINUTES_PER_DAY) continue;
+      let g = bySpecies.get(f.species);
+      if (!g) bySpecies.set(f.species, g = { females: [], males: [] });
+      (f.sex === "female" ? g.females : g.males).push(f);
+    }
+    for (const { females, males } of bySpecies.values()) {
+      if (!males.length) continue;
+      for (const female of females) {
+        if (randInt(this.rand, 1, 100) > BREED_ODDS ||
+            randInt(this.rand, 1, 100) > CONCEIVE_ODDS) continue;
+        const male = males[randInt(this.rand, 0, males.length - 1)]!;
+        female.pregnant = { since: this.aquarium.minutes, father: male.id };
+      }
     }
   }
 

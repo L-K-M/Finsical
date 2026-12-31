@@ -123,6 +123,7 @@ describe("savedFish", () => {
   // interface the save actually has to cover.
   const fish = (over: Partial<Fish> = {}): Fish => {
     const sim = new Sim({ width: 320, height: 200 }, 1);
+    sim.aquarium.minutes = 1440;
     return sim.addFish({ x: 40, y: 90, facing: -1, species: "angel",
                          cruise: 1.2, ...over });
   };
@@ -170,8 +171,19 @@ describe("savedFish", () => {
       id: f.id, species: "angel", x: f.x, y: f.y, facing: f.facing,
       heading: f.heading, speed: f.speed, cruise: f.cruise, vy: f.vy,
       bandY: f.bandY, z: f.z, hunger: f.hunger, scale: f.scale,
-      sheetIdx: 4, name: "Robert", life,
+      sheetIdx: 4, name: "Robert", sex: f.sex, life,
     });
+  });
+
+  it("carries sex, pregnancy and parents when the fish has them", () => {
+    const f = fish({ sex: "female",
+                     pregnant: { since: 1440, father: 3 } });
+    const rec = savedFish(f);
+    expect(rec.sex).toBe("female");
+    expect(rec.pregnant).toEqual({ since: 1440, father: 3 });
+    expect("parents" in rec).toBe(false); // omitted, not zeroed
+    const mom = fish({ parents: [4, 3] });
+    expect(savedFish(mom).parents).toEqual([4, 3]);
   });
 });
 
@@ -194,16 +206,46 @@ describe("restoredFish", () => {
 
   it("round-trips every field savedFish writes", () => {
     const life = newLife(() => 0.5, DEFAULT_CARE, 40);
-    const f = new Sim({ width: 320, height: 200 }, 1)
-      .addFish({ x: 40, y: 90, facing: -1, species: "angel", pack: "u",
+    const sim = new Sim({ width: 320, height: 200 }, 1);
+    sim.aquarium.minutes = 2880;
+    const f = sim.addFish({ x: 40, y: 90, facing: -1, species: "angel", pack: "u",
                  entry: "angels/blackangel.fsh", sheetIdx: 3,
-                 name: "Robert", z: 0.3, scale: 0.9, life });
+                 name: "Robert", z: 0.3, scale: 0.9, life,
+                 sex: "female", pregnant: { since: 2880, father: 7 },
+                 parents: [7, 2] });
     const out = restoredFish(savedFish(f) as Rec);
     for (const k of ["id", "species", "x", "y", "facing", "heading", "speed",
                      "cruise", "vy", "bandY", "z", "hunger", "scale",
-                     "sheetIdx", "pack", "entry", "name"] as const)
+                     "sheetIdx", "pack", "entry", "name", "sex",
+                     "pregnant", "parents"] as const)
       expect(out[k], k).toEqual(f[k]);
     expect(out.life?.health).toBe(f.life?.health);
+  });
+
+  it("assigns stable sexes to old saves and preserves them on reload", () => {
+    const restore = (fields: Partial<Rec>, seed: number) =>
+      new Sim({ width: 320, height: 200 }, seed).addFish(at(fields));
+    const old = restore({ id: 5 }, 1);
+    expect(old.sex).toBeDefined();
+    expect(restore({ id: 5 }, 2).sex).toBe(old.sex);
+    expect(restore(savedFish(old), 3).sex).toBe(old.sex);
+  });
+
+  it("rejects impossible family links", () => {
+    const out = at({ id: 3, sex: "male", pregnant: { since: 1, father: 7 },
+                     parents: [3, 7] });
+    expect(out.pregnant).toBeUndefined();
+    expect(out.parents).toBeUndefined();
+    expect(at({ parents: [7, 7] }).parents).toBeUndefined();
+  });
+
+  it("drops a corrupt pregnancy or parent list whole", () => {
+    const out = at({ sex: "fish" as never,
+                     pregnant: { since: -5, father: 1.5 } as never,
+                     parents: [3, "x"] as never });
+    expect("sex" in out).toBe(false);
+    expect("pregnant" in out).toBe(false);
+    expect("parents" in out).toBe(false);
   });
 
   it("clamps a corrupt field instead of letting it into the sim", () => {
