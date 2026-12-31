@@ -169,6 +169,8 @@ describe("murkParams", () => {
     expect(murkParams(0.95, 0.25).strength).toBe(0);
     expect(murkParams(0.856, 0.72).strength).toBeCloseTo(0.5);
     expect(murkParams(0.76, 1.2).strength).toBe(1);
+    expect(murkParams(0.76, 1.2).particles).toBe(0);
+    expect(murkParams(0.3, 1.2).particles).toBe(murkParams(0.3).particles);
     expect(murkParams(0.1, 0.25)).toEqual(murkParams(0.1));
   });
 

@@ -828,9 +828,9 @@ const CLOUDY_ORGANICS = 1.2; // mg/L
 
 /** Use the stronger of the early waste warning and existing distress cues. */
 export function murkParams(quality: number, organics = 0): MurkParams {
-  const q = Math.min(quality, 1 - organics / CLOUDY_ORGANICS);
-  const strength = smoothstep(0.7, 0.1, q);
-  const debris = q < 0.5 ? smoothstep(0.5, 0.1, q) : -1;
+  const clarity = 1 - organics / CLOUDY_ORGANICS;
+  const strength = smoothstep(0.7, 0.1, Math.min(quality, clarity));
+  const debris = quality < 0.5 ? smoothstep(0.5, 0.1, quality) : -1;
   return {
     strength,
     top: MURK_TOP * strength,
