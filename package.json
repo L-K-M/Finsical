@@ -40,6 +40,6 @@
   },
   "dependencies": {
     "fflate": "^0.8.4",
-    "osmium-ui": "github:L-K-M/osmium-ui#ab05834e3b4641801edd8cc12145f4e423166485"
+    "osmium-ui": "github:L-K-M/osmium-ui#d1028769be6c4ade2edfb996861d9cbd538213f0"
   }
 }
