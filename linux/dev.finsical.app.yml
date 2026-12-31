@@ -13,11 +13,7 @@ finish-args:
   # above, on every desktop and where you left it (x11.py). On Wayland
   # it is a native Wayland window.
   - --socket=fallback-x11
-  # The session bus, for the menu bar over D-Bus (dbusmenu.py) that KDE's
-  # Global Menu widget reads, announced to the window manager per window.
-  # The app serves on its own unique name and needs no outbound talk-name;
-  # without the socket Gio.bus_get_sync fails and there is no global menu.
-  - --socket=session-bus
+  # The global menu uses the app's own name on the filtered session bus.
   # WebKit's GPU rendering.
   - --device=dri
   - --socket=pulseaudio

@@ -157,7 +157,6 @@ const PV_AIR_TOP = "#15191c", PV_AIR_BOT = "#39424a";
 /** The top frame's two rows and the waterline row, drawAir's and
  * drawSurface's own colors. */
 const PV_FRAME = "#050607", PV_FRAME_LIP = "#1c2024", PV_LINE = "#e8f6ff";
-const PV_WATERLINE = "#e8f6ff";
 /** The waterline's row in logical tank px — core/sim.ts's SURFACE, and
  * the frame's row count — web/water.ts's RIM_ROWS. Restated here: the
  * preview is built in Preferences, where the sim is not bundled. */
@@ -187,6 +186,8 @@ export function previewMarkup(m: Machine): string {
   }
   parts.push(
     // ids are document-global across inline SVGs — suffix per machine
+    // and define each gradient once: a duplicate id is invalid SVG,
+    // and url() references resolve to the first match only.
     `<defs><linearGradient id="pvwater-${m.id}" x1="0" y1="0" x2="0" y2="1">` +
       `<stop offset="0" stop-color="${PV_WATER_TOP}"/>` +
       `<stop offset="1" stop-color="${PV_WATER_BOT}"/>` +
@@ -196,18 +197,11 @@ export function previewMarkup(m: Machine): string {
       `<stop offset="1" stop-color="${PV_AIR_BOT}"/>` +
       `</linearGradient></defs>`,
     // The water gradient spans the full screen rect, as the live
-    // tankGradient does; the air strip paints over its top rows.
+    // tankGradient does; the air band and waterline paint over its
+    // top rows after the swimmers, as drawAir and drawSurface paint
+    // them over the live tank.
     `<rect x="${m.sx}" y="${m.sy}" width="${m.sw}" height="${m.sh}"` +
       ` fill="url(#pvwater-${m.id})"/>`,
-    // Air strip — the top PV_SURFACE logical px, as drawAir paints
-    // them: dark at the top frame, lightening toward the waterline.
-    `<rect x="${m.sx}" y="${m.sy}" width="${m.sw}"` +
-      ` height="${PV_SURFACE * k}" fill="url(#pvair-${m.id})"/>`,
-    // The waterline itself — a pale line at the air/water boundary,
-    // like drawSurface's resting line.
-    `<rect x="${m.sx}" y="${m.sy + PV_SURFACE * k}" width="${m.sw}"` +
-      ` height="${Math.max(1, k * 0.75)}" fill="${PV_WATERLINE}"` +
-      ` opacity="0.7"/>`,
     // Gravel strip — the tank's bottom 12 logical px, anchored to the
     // screen bottom (screen rects are ~16:10 but not exactly).
     `<rect x="${m.sx}" y="${m.sy + m.sh - 12 * k}" width="${m.sw}"` +
@@ -224,13 +218,9 @@ export function previewMarkup(m: Machine): string {
     `${guppy}</g>`;
   parts.push(fish(84, 78, 1), fish(238, 108, -1), fish(158, 52, 1, 0.7));
   // The air above the waterline, its top frame and the line itself,
-  // painted over the water like drawAir and drawSurface paint them
-  // over the live tank.
+  // painted once, over the water and the swimmers, like drawAir and
+  // drawSurface paint them over the live tank.
   parts.push(
-    `<defs><linearGradient id="pvair-${m.id}" x1="0" y1="0" x2="0" y2="1">` +
-      `<stop offset="0" stop-color="${PV_AIR_TOP}"/>` +
-      `<stop offset="1" stop-color="${PV_AIR_BOT}"/>` +
-      `</linearGradient></defs>`,
     `<rect x="${m.sx}" y="${ty(PV_RIM)}" width="${m.sw}"` +
       ` height="${(PV_SURFACE - PV_RIM) * k}" fill="url(#pvair-${m.id})"/>`,
     `<rect x="${m.sx}" y="${m.sy}" width="${m.sw}"` +

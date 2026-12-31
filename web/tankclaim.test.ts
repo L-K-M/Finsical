@@ -196,6 +196,16 @@ describe("tank lease", () => {
     expect(readLease(racing.get())?.id).toBe("c");
   });
 
+  it("does not let a browser tab take a live lease with copied session storage", () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", { addEventListener() {} });
+    const { store } = fakeStore();
+    tryClaim(store, "a", Date.now());
+    const c = claimTank(() => {}, store, fakeHeld("a"));
+    expect(c.owned).toBe(false);
+    expect(readLease(store.get())?.id).toBe("a");
+  });
+
   it("the page reloaded after a crash takes its own dead lease back", () => {
     vi.useFakeTimers();
     // A renderer crash ends the page without a pagehide, so its lease
@@ -204,7 +214,7 @@ describe("tank lease", () => {
     setRaw(JSON.stringify({ id: "a", at: Date.now() - 500 }));
     let lost = 0;
     const held = fakeHeld("a");
-    const c = claimTank(() => { lost++; }, store, held);
+    const c = claimTank(() => { lost++; }, store, held, "shell");
     expect(c.owned).toBe(true);
     expect(c.ownerGone()).toBe(false);
     const id = readLease(store.get())?.id;
@@ -221,7 +231,7 @@ describe("tank lease", () => {
     tryClaim(store, "a", Date.now());
     // Another tab: nothing held, or it held a lease that is long gone.
     for (const v of [null, "b"]) {
-      const c = claimTank(() => {}, store, fakeHeld(v));
+      const c = claimTank(() => {}, store, fakeHeld(v), "shell");
       expect(c.owned).toBe(false);
       expect(readLease(store.get())?.id).toBe("a"); // owner untouched
     }
@@ -239,7 +249,7 @@ describe("tank lease", () => {
       clear: store.clear,
     };
     const held = fakeHeld("a");
-    const c = claimTank(() => {}, racing, held);
+    const c = claimTank(() => {}, racing, held, "shell");
     expect(c.owned).toBe(false);
     expect(readLease(store.get())?.id).toBe("c");
     expect(held.get()).toBe("a"); // not ours to remember

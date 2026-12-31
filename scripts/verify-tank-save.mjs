@@ -23,7 +23,7 @@ const browser = findBrowser();
 const probe = `
 window.__probe = {
   parseTank, tankSnapshot, exportTank, tankFile, sim, installedAddons,
-  decors, SAVE_KEY, setPaused,
+  decors, SAVE_KEY, setPaused, revertTank,
   get suppressSave() { return suppressSave; },
 };`;
 const source = await readFile(join(WEB, "main.ts"), "utf8");
@@ -173,6 +173,7 @@ try {
       HTMLAnchorElement.prototype.click = function() { name = this.download; };
       try {
         __probe.exportTank();
+        window.__exported = blob;
         const parsed = JSON.parse(await blob.text());
         return { name, fish: parsed.fish?.length ?? 0,
           addon: parsed.addons?.[0]?.url,
@@ -189,15 +190,63 @@ try {
     assert.equal(result.nitrate, 123);
   });
 
-  await test("tank import writes the parsed tank", async () => {
+  await test("ten revert choices and Cancel are reachable on a short screen", async () => {
+    await call("Emulation.setDeviceMetricsOverride",
+      { width: 360, height: 280, deviceScaleFactor: 1, mobile: false }, sessionId);
+    try {
+      const result = await evalJs(`(() => {
+        const json = JSON.stringify(__probe.tankSnapshot());
+        const rows = Array.from({length: 10}, (_, i) => ({at: Date.now() - i * 1000, json}));
+        localStorage.setItem("finsical:tank:autosaves", JSON.stringify(rows));
+        __probe.revertTank();
+        const row = document.querySelector(".alertbuttons");
+        const buttons = [...row.querySelectorAll("button")];
+        const visible = buttons.every(b => {
+          b.focus();
+          b.scrollIntoView({ block: "nearest", inline: "nearest" });
+          const r = b.getBoundingClientRect();
+          return r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth;
+        });
+        buttons.at(-1).click();
+        return [buttons.length, visible];
+      })()`);
+      assert.deepEqual(result, [11, true]);
+    } finally {
+      await call("Emulation.clearDeviceMetricsOverride", {}, sessionId);
+    }
+  });
+
+  await test("an import that loses its lease during the read cannot replace a save", async () => {
+    const stayed = await evalJs(`(async () => {
+      const key = "finsical:tank-owner";
+      const held = localStorage.getItem(key);
+      const input = __probe.tankFile;
+      const file = new File(["{}"], "new.fins");
+      file.text = async () => {
+        localStorage.setItem(key, JSON.stringify({id: "other", at: Date.now()}));
+        localStorage.setItem(__probe.SAVE_KEY, "other tank");
+        return JSON.stringify(__probe.tankSnapshot());
+      };
+      Object.defineProperty(input, "files", {value: [file], configurable: true});
+      try {
+        input.dispatchEvent(new Event("change"));
+        await Promise.resolve();
+        return localStorage.getItem(__probe.SAVE_KEY) === "other tank" && !__probe.suppressSave;
+      } finally {
+        localStorage.setItem(key, held);
+        localStorage.setItem(__probe.SAVE_KEY, JSON.stringify(__probe.tankSnapshot()));
+      }
+    })()`);
+    assert.ok(stayed);
+  });
+
+  await test("exported tank round trips through the file picker", async () => {
     const result = await evalJs(`(async () => {
       const p = __probe;
-      const addon = { section: 'plants', inner: 'Reed',
-        url: 'https://example.test/reed.plt', copies: 1, places: [60] };
-      const tank = { v: 2, fish: [{ x: 40, y: 90, name: 'Imported' }],
-        addons: [addon] };
+      const tank = JSON.parse(await window.__exported.text());
+      p.sim.aquarium.water.nitrate = 42;
       const dt = new DataTransfer();
-      dt.items.add(new File([JSON.stringify(tank)], 'import.fins',
+      dt.items.add(new File([window.__exported], 'import.fins',
                             { type: 'application/json' }));
       Object.defineProperty(p.tankFile, 'files',
                             { value: dt.files, configurable: true });
@@ -207,16 +256,42 @@ try {
         await new Promise(r => setTimeout(r, 10));
       const saved = JSON.parse(localStorage.getItem(p.SAVE_KEY) ?? 'null');
       return { reloaded: !!window.__reloaded, suppress: p.suppressSave,
-        v: saved?.v, fish: saved?.fish?.[0]?.name,
+        v: saved?.v, fish: JSON.stringify(saved?.fish) === JSON.stringify(tank.fish),
+        nitrate: saved?.aquarium.water.nitrate,
         addon: saved?.addons?.[0]?.url };
     })()`);
     assert.deepEqual(result, { reloaded: true, suppress: true, v: 2,
-      fish: "Imported", addon: "https://example.test/reed.plt" });
+      fish: true, nitrate: 123, addon: "https://example.test/reed.plt" });
+  });
+
+  await test("a repeated empty start keeps earlier recovery copies and newer saves", async () => {
+    const crash = (await readFile(join(WEB, "crashed.html"), "utf8"))
+      .replaceAll('location.href = "index.html"', 'window.restarted = true');
+    const result = await evalJs(`(async () => {
+      const key = __probe.SAVE_KEY;
+      localStorage.setItem(key, "crashed");
+      localStorage.setItem(key + ".unreadable", "newer");
+      localStorage.setItem(key + ".crash-recovery", "first");
+      const frame = document.createElement("iframe");
+      frame.srcdoc = ${JSON.stringify(crash)};
+      await new Promise(resolve => { frame.onload = resolve; document.body.append(frame); });
+      const w = frame.contentWindow;
+      w.webkit = {messageHandlers: {finsical: {postMessage: m => w.exportOp = m.op}}};
+      w.document.getElementById("export").click();
+      w.document.getElementById("empty").click();
+      const actual = [w.exportOp, w.restarted, localStorage.getItem(key),
+        localStorage.getItem(key + ".crash-recovery"),
+        localStorage.getItem(key + ".crash-recovery.1"),
+        localStorage.getItem(key + ".unreadable")];
+      frame.remove();
+      return actual;
+    })()`);
+    assert.deepEqual(result, ["exportSavedTank", true, null, "first", "crashed", "newer"]);
   });
 
   assert.deepEqual(errors, [], "page errors");
   assert.deepEqual(failures, [], failures.join("\n"));
-  assert.equal(passed.length, 4, "Missing checks");
+  assert.equal(passed.length, 7, "Missing checks");
   console.log(`${passed.length} tank save scenarios passed`);
 } finally {
   await chrome?.close();

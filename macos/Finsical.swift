@@ -195,6 +195,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
 
     private func makeWebConfig() -> WKWebViewConfiguration {
         let config = WKWebViewConfiguration()
+        // A launch check must never advance or replace the keeper's tank.
+        if smokeTest { config.websiteDataStore = .nonPersistent() }
         // Menu actions run via evaluateJavaScript and do not grant the
         // page a user activation; without this, AudioContext.resume()
         // from Tank ▸ Feed Fish on a fresh window stays rejected.
@@ -854,21 +856,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
     /// A saved tank as a .fins file via a real save panel. The write is
     /// atomic, so a failed write leaves no partial file.
     private func saveTankFile(_ json: String) {
-        guard !picturePanelOpen else {
+        guard !savePanelOpen else {
             NSLog("Finsical: saveTankFile dropped — a save panel is open")
             return
         }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "finsical-tank.fins"
         panel.canCreateDirectories = true
-        picturePanelOpen = true
+        savePanelOpen = true
         panel.begin { [self] response in
-            picturePanelOpen = false
+            savePanelOpen = false
             guard response == .OK, let url = panel.url else { return }
             do { try Data(json.utf8).write(to: url, options: .atomic) }
             catch {
-                NSLog("Finsical: saved-tank export failed: "
-                      + "\(error.localizedDescription)")
+                NSAlert(error: error).runModal()
             }
         }
     }
@@ -1054,7 +1055,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
             menuItem.state = defaults.bool(forKey: WindowPref.allSpaces)
                 ? .on : .off
         case #selector(feedFish), #selector(changeWater),
-             #selector(takePicture), #selector(togglePause):
+             #selector(takePicture), #selector(togglePause),
+             #selector(exportTank), #selector(importTank), #selector(revertTank):
             return tankReady
         default:
             break
@@ -1152,15 +1154,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
         NSApp.terminate(nil)
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        if webView === self.webView { tankReady = false }
+    }
+
     /// `--smoke-test`: the tank page finished loading; check that its
     /// script ran (the native menu's entry points exist) and the case
     /// art went in, then exit with the verdict.
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         // The tank page ran its script, so window.finsical exists and the
         // Tank menu's bridge-backed items can act (validateMenuItem).
-        if navigation === tankLoad { tankReady = true }
         // A tank page that loaded fine resets the crash-page count.
         if webView === self.webView, webView.url?.lastPathComponent == "index.html" {
+            tankReady = true
             crashPagesShown = 0
         }
         guard smokeTest, navigation === tankLoad else { return }
@@ -1197,6 +1203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate,
     /// is a deterministic crasher and the window stays blank rather
     /// than burning CPU on process spawns.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if webView === self.webView { tankReady = false }
         let now = Date()
         let key = ObjectIdentifier(webView)
         let crashes = (recentWebCrashes[key] ?? [])

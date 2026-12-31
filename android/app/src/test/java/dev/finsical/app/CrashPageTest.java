@@ -31,7 +31,7 @@ public class CrashPageTest {
         assertTrue(html.contains("Try Again"));
         assertTrue(html.contains("Export Saved Tank…"));
         assertTrue(html.contains("Start with an Empty Tank"));
-        assertTrue(html.contains(".unreadable"));
+        assertTrue(html.contains(".crash-recovery"));
         assertTrue(!html.contains("nothing was lost"));
     }
 }

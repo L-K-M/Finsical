@@ -110,6 +110,18 @@ describe("unreadable sidecar", () => {
 });
 
 describe("installSave", () => {
+  it("leaves the existing tank intact if the backup cannot be written", () => {
+    const { store, data } = fakeStore();
+    data.set(SAVE_KEY, "old");
+    const write = store.setItem;
+    store.setItem = (key, value) => {
+      if (key === BACKUP_KEY) throw new Error("full");
+      write(key, value);
+    };
+    expect(installSave(store, "new")).toBe("failed");
+    expect(data.get(SAVE_KEY)).toBe("old");
+  });
+
   it("backs the outgoing save up, then writes the new one", () => {
     const { store, data } = fakeStore();
     data.set(SAVE_KEY, '{"v":2,"old":true}');
@@ -332,7 +344,7 @@ describe("autosave labels", () => {
 
 describe("newer saves", () => {
   it("names the newest save version this build writes", () => {
-    expect(SAVE_VERSION).toBe(2); // parseTank in main.ts accepts 1 and 2
+    expect(SAVE_VERSION).toBe(2); // parseTank in savedtank.ts accepts 1 and 2
   });
 
   it("reads a numeric v above SAVE_VERSION as a newer Finsical's save", () => {

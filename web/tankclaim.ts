@@ -11,8 +11,8 @@
  * decided before the first save runs during module eval. A page that
  * crashes never releases its lease, so the shell's recovery reload
  * would start view-only; the owner also notes its lease id in
- * sessionStorage, and its successor in the same browsing context takes
- * that lease back (takesBack). */
+ * sessionStorage. A native shell can take that lease back immediately.
+ * Browsers wait for expiry because a new tab can copy sessionStorage. */
 
 export const LEASE_KEY = "finsical:tank-owner";
 /** A lease untouched this long is dead — its tab closed or crashed
@@ -129,7 +129,7 @@ export function claimTank(onLost: () => void,
                  catch { /* storage off */ } },
     remove: () => { try { sessionStorage.removeItem(HELD_KEY); }
                     catch { /* storage off */ } },
-  }): TankClaim {
+  }, context: "browser" | "shell" = "browser"): TankClaim {
   const id = `t${Date.now().toString(36)}${Math.random().toString(36)
     .slice(2)}`;
   const spectate = (): TankClaim => ({
@@ -141,7 +141,10 @@ export function claimTank(onLost: () => void,
     // crash recovery: takesBack) or a live owner's. Our own we write
     // over; the read-back below then verifies it like any claim.
     const rival = readLease(storage.get());
-    if (!rival || !takesBack(rival, held.get())) return spectate();
+    // A browser can copy sessionStorage into another live tab. Only a
+    // shell with one tank web view can use the held id as proof of a crash.
+    if (context !== "shell" || !rival || !takesBack(rival, held.get()))
+      return spectate();
     storage.set(JSON.stringify({ id, at: Date.now() }));
   }
   // Null read-back = unwritable store (private mode): nothing to

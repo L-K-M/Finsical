@@ -5,7 +5,8 @@ import { fishPose, pitch, restPose } from "../core/pose.js";
 import { FISH_CAP, HUNGER_SEEK, QUALITY_SEEK, TANK_SIZE }
   from "../core/tuning.js";
 import { planFrame } from "../core/loop.js";
-import type { SavedAquarium } from "../core/aquarium/aquarium.js";
+import { parseTank } from "./savedtank.js";
+import type { SavedTank, SceneryChoice } from "./savedtank.js";
 import { waterReadings, worstOutsideIdeal } from "../core/aquarium/life.js";
 import { DEFAULT_CARE, sanitizeCare, tightestLimits }
   from "../core/data/species.js";
@@ -20,11 +21,8 @@ import { isPack } from "../core/data/fsh.js";
 import { isBmp } from "../core/data/bmp.js";
 import { hasMacPictures } from "../core/data/macpics.js";
 import { isPict } from "../core/data/pict.js";
-import { isHfsImageHead, isKolyTrailer } from "../core/data/hfs.js";
-import { ownBytes } from "../core/data/bytes.js";
-import { azpackDropMessage, BACKDROP_MIN, dropTooBigMessage,
-         hfsCompressedDmgNote, hfsImageNote, hfsLeftOutNote, hfsUnreadableNote,
-         isRefusedPicture, MAX_DROP_BYTES, unpackHfsImage } from "./drop.js";
+import { azpackDropMessage, BACKDROP_MIN, isRefusedPicture, prepareDrop }
+  from "./drop.js";
 import { decodePackOffThread, PackDecodeCancelled } from "./packworker.js";
 import type { PackDecodeJob } from "./packworker.js";
 import { createDropQueue, reportsUnusableFiles } from "./dropqueue.js";
@@ -59,7 +57,7 @@ import type { StarterOffer } from "./welcome.js";
 import { clampDecorCopies, decorCopyRoom, decorRefusal, fetchAddon,
          importAddon, installCancelReason, installProblem,
          mountImportPanel, orphanedSounds, recordAddon,
-         qualifySoundItemName, isListed, isSavedAddon, sceneryFix,
+         qualifySoundItemName, isListed, sceneryFix,
          usablePacks,
          usableProblem, COLLECTIONS, isArchiveUrl }
   from "./import.js";
@@ -118,14 +116,13 @@ import { claimTank, LEASE_TTL_MS } from "./tankclaim.js";
 import { watchElementSize } from "./relayout.js";
 import { autosaveDue, autosaveLabel, autosaveSummary, autosavesInTimeOrder,
          clearUnreadable, installSave, isNewerSave, localStore, pushAutosave,
-         readAutosaves, readRaw, SAVE_KEY, SAVE_VERSION, stashUnreadable,
+         readAutosaves, readRaw, SAVE_KEY, stashUnreadable,
          UNREADABLE_KEY, writeSave, writeSaveGivingUpRing }
   from "./tanksave.js";
 import { docOpen, menuOpen, mountTankMenuBar, openClientWindow }
   from "./menubar.js";
 import { stateLabel } from "./overviewmodel.js";
 import { DIARY_LIMIT, sanitizeDiary } from "./diary.js";
-import type { DiaryEntry } from "./diary.js";
 import { crtClientToTank, crtTankToClient, initCrt, pictureSource,
          sanitizeCrtConfig }
   from "./crt.js";
@@ -242,48 +239,6 @@ function liftStaleSpotlight(): boolean {
 // each fish's saved sheetIdx still points at the right sprite sheet.
 // The storage mechanics (keys, whether a write landed) live in
 // web/tanksave.ts; SAVE_KEY is imported from there.
-interface SavedTank {
-  // v=1 predates fish spawning on install: its addons list can hold fish
-  // packs the roster never gained. v=2 rosters are authoritative.
-  v: 1 | 2;
-  tickCount: number;
-  waterQuality: number;
-  fish: Partial<Fish>[];
-  addons: Importable[];
-  /** The chosen scenery (see sceneryChoice) — add-on urls. */
-  scenery?: SceneryChoice;
-  /** Water, equipment and medicine (core/aquarium); absent in saves
-   * from before the life model, which start with fresh aged water. */
-  aquarium?: SavedAquarium;
-  /** When this was saved (ms since 1970): the time the tank was away,
-   * which the aquarium catches up on the next launch. */
-  savedAt?: number;
-  /** Each installed fish pack's care needs, by pack url, so catch-up
-   * can run before the packs themselves have restored. */
-  care?: Record<string, SpeciesCare>;
-  /** Last live plant area, px². Catch-up runs before asynchronous decor
-   * art has restored; without it the plants miss the whole absence. */
-  plantArea?: number;
-  journal?: DiaryEntry[];
-}
-/** The structural check shared by loadTank and tank-file import:
- * unknown keys ride along — save fields this build doesn't know yet
- * belong to a newer version, not to us. */
-function parseTank(raw: unknown): SavedTank | null {
-  const s = raw as SavedTank;
-  if ((s?.v !== 1 && s?.v !== SAVE_VERSION) ||
-      !Array.isArray(s.fish) || !Array.isArray(s.addons))
-    return null;
-  // Fish entries only need to be objects: the restore path's filter +
-  // restoredFish drop or clamp anything malformed. Add-on records
-  // are fetched by URL, so a malformed one is dropped here; it must
-  // not cost the whole tank.
-  const addons = s.addons.filter(isSavedAddon);
-  if (addons.length < s.addons.length)
-    console.warn("tank save: dropped",
-                 s.addons.length - addons.length, "malformed add-on(s)");
-  return { ...s, addons };
-}
 /** Parse a raw save only when this build can read all of it: a valid
  * tank whose add-ons all passed the shape check. */
 function wholeTank(raw: string | null): SavedTank | null {
@@ -298,6 +253,10 @@ function wholeTank(raw: string | null): SavedTank | null {
  * Finsical (a numeric v above SAVE_VERSION): this build shows a new
  * tank instead and lets nothing write over that save — not pagehide,
  * not Revert, not Import. */
+// Set by a tank import before it reloads: the pagehide /
+// visibilitychange handlers would otherwise save the OLD tank over
+// the freshly imported SAVE_KEY during unload.
+let suppressSave = false;
 let saveIsNewer = false;
 /** True when SAVE_KEY reloads clean but the sidecar still holds a save
  * from a newer Finsical — an older build replaced the live save
@@ -335,6 +294,7 @@ function alertReplacedNewerSave(): void {
  * tank goes to the backup (installSave), the sidecar becomes SAVE_KEY,
  * and only after that write succeeds is the sidecar cleared. */
 function useNewerTank(raw: string): void {
+  if (!claim.owned || sidecarOffer !== raw || suppressSave) return;
   if (installSave(saveStore, raw) === "failed") {
     showAlert({
       icon: "caution",
@@ -365,15 +325,20 @@ function offerNewerTank(raw: string): void {
         alert.close();
         useNewerTank(raw);
       } },
-      { title: "Keep This Tank", default: true, cancel: true,
+      { title: "Keep This Tank",
         action: (alert) => {
           alert.close();
+          if (!claim.owned || sidecarOffer !== raw || suppressSave) return;
           sidecarOffer = null;
           clearUnreadable(saveStore);
         } },
     ],
   });
 }
+const claim = claimTank(() => {
+  suppressSave = true;
+  location.reload();
+}, undefined, undefined, inNativeShell() || inAndroidShell() ? "shell" : "browser");
 const saveStore = localStore();
 function loadTank(): SavedTank | null {
   const raw = readRaw(saveStore, SAVE_KEY);
@@ -386,7 +351,7 @@ function loadTank(): SavedTank | null {
     saveIsNewer = true;
     console.warn("tank save is from a newer Finsical; kept as",
                  UNREADABLE_KEY);
-    stashUnreadable(saveStore, raw);
+    if (claim.owned) stashUnreadable(saveStore, raw);
     return null;
   }
   let s: SavedTank | null = null;
@@ -407,7 +372,7 @@ function loadTank(): SavedTank | null {
         const sidecar = wholeTank(sidecarRaw);
         if (sidecar !== null && sidecar.v > s.v)
           sidecarOffer = sidecarRaw;
-        else
+        else if (claim.owned)
           clearUnreadable(saveStore);
       }
       return s;
@@ -419,7 +384,7 @@ function loadTank(): SavedTank | null {
   // (or some of its add-ons) for good.
   console.warn("tank save not fully readable; kept as",
                SAVE_KEY + ".unreadable");
-  stashUnreadable(saveStore, raw);
+  if (claim.owned) stashUnreadable(saveStore, raw);
   return s;
 }
 const saved = loadTank();
@@ -449,7 +414,6 @@ function skipBoot(): void {
 // showing, so a chosen pack that can't restore on one launch doesn't
 // lose its place to whatever the restore chain showed instead.
 type SceneryKind = "backdrop" | "gravel";
-type SceneryChoice = Partial<Record<SceneryKind, string>>;
 const sceneryChoice: SceneryChoice = {};
 for (const kind of ["backdrop", "gravel"] as const) {
   const url: unknown = (saved?.scenery as SceneryChoice | undefined)?.[kind];
@@ -475,7 +439,8 @@ const simSeed = seedPinned
 // console.log, not debug — Chrome's default filter hides Verbose.
 console.log("tank sim seed:", simSeed);
 const sim = new Sim(TANK, simSeed);
-const audio = new TankAudio();
+const audio = new TankAudio(async (name) =>
+  (await sndsGet())?.find((record) => record.name === name)?.wav);
 // A Mac OS 8 alert brought its own beep (SysBeep); so does ours —
 // the game's caution sound when installed, the classic synthesized
 // beep when it isn't.
@@ -787,10 +752,6 @@ function runLife(): void {
 // Lease stolen mid-session: stop saving before the reload — its
 // pagehide/visibilitychange saves would write this tab's older tank
 // over the new owner's.
-const claim = claimTank(() => {
-  suppressSave = true;
-  location.reload();
-});
 /** Local view controls may change; only the owner persists shared preferences. */
 function savePreference(key: string, value: string): void {
   if (!claim.owned) return;
@@ -859,10 +820,6 @@ function tankSnapshot(): SavedTank {
     journal: [...journal],
   };
 }
-// Set by a tank import before it reloads: the pagehide /
-// visibilitychange handlers would otherwise save the OLD tank over
-// the freshly imported SAVE_KEY during unload.
-let suppressSave = false;
 // A bfcache restore brings back the pre-import page: clearing the
 // flag would let its stale tank overwrite the imported SAVE_KEY on
 // the next visibilitychange, so reload into the imported tank —
@@ -946,14 +903,20 @@ const NO_COPY_TEXT =
  * room for the copy, ask first — Empty Tank, Remove, Revert and fish
  * removal go on without the copy only when the owner says so. */
 function withCopyThen(step: () => void): void {
+  const canReplace = () => claim.owned && !suppressSave && !saveIsNewer &&
+                           sidecarOffer === null;
+  if (!canReplace()) {
+    if (saveIsNewer) alertNewerSave();
+    return;
+  }
   if (autosave(JSON.stringify(tankSnapshot()), true)) { step(); return; }
   showAlert({
     icon: "caution",
     text: NO_COPY_TEXT,
     buttons: [
-      { title: "Go ahead", default: true,
-        action: (alert) => { alert.close(); step(); } },
-      { title: "Cancel", cancel: true },
+      { title: "Go ahead",
+        action: (alert) => { alert.close(); if (canReplace()) step(); } },
+      { title: "Cancel", default: true, cancel: true },
     ],
   });
 }
@@ -1027,6 +990,8 @@ tankFile.addEventListener("change", () => {
     return;
   }
   void f.text().then((text) => {
+    // Reading the file can outlive the window's lease.
+    if (!claim.owned || suppressSave || saveIsNewer || sidecarOffer !== null) return;
     const parsed = parseTank(JSON.parse(text));
     if (!parsed) {
       showAlert({ icon: "caution",
@@ -1112,14 +1077,11 @@ function revertTank(): void {
     });
     return;
   }
-  // The alert sits on the machine's screen, which at the smallest
-  // window is too narrow for a long row per button — date-only rows
-  // there.
-  const r = alertScreenEl?.getBoundingClientRect();
-  const alertVw = r && r.width > 0 ? r.width : window.innerWidth;
-  const short = alertWidth(alertVw) < 300;
+  // Ten dated actions need the full viewport on a small machine.
+  const short = alertWidth(window.innerWidth) < 340;
   showAlert({
     icon: "note",
+    bounds: null,
     text: "Revert the tank to an autosave? Everything since then is " +
           "thrown away.",
     buttons: [
@@ -1576,7 +1538,7 @@ const fishTipLabel = (f: Fish): string => {
     return `${fishLabel(f)} — ${conditionLabel(cond)}`;
   // A weak fish (low health, not yet sick) warns on hover too — the
   // same isWeak check the Overview's status column uses.
-  if (isWeak(cond)) return `${fishLabel(f)} — Weak`;
+  if (isWeak(cond)) return `${fishLabel(f)} — ${conditionLabel(cond)}`;
   return fishLabel(f) +
     (f.state === "drift" ? "" : ` — ${stateLabel(f.state)}`);
 };
@@ -3420,7 +3382,7 @@ async function installDropped(url: unknown, section: unknown,
     const deletions = bytesDeleted.get(url) ?? 0;
     try {
       const usable = usablePacks(await importAddon(url), section);
-      if (epoch !== tankEpoch) return; // emptied while decoding
+      if (!claim.owned || epoch !== tankEpoch) return;
       // A Remove while decoding deleted the bytes just read, and wins.
       if ((bytesDeleted.get(url) ?? 0) !== deletions) return;
       if (!usable.length) throw new Error(usableProblem(section));
@@ -3441,7 +3403,7 @@ async function installDropped(url: unknown, section: unknown,
     const waiting = droppedInFlight.get(url)! - 1;
     if (waiting) droppedInFlight.set(url, waiting);
     else droppedInFlight.delete(url);
-    if (!added && !waiting && !installedAddons.some((a) => a.url === url))
+    if (claim.owned && !added && !waiting && !installedAddons.some((a) => a.url === url))
       void packDelete(url).catch(() => {});
     // Answer the window that asked, by its request id.
     if (typeof id === "string")
@@ -3525,6 +3487,7 @@ async function downloadAddon(it: Importable): Promise<void> {
   // fetching — applying it now would undo the user's action.
   let reason = installCancelReason(start,
     { epoch: tankEpoch, gen: installGen.get(it.url) ?? 0 });
+  if (!claim.owned) throw new Error("This copy of the tank is view only.");
   if (reason) throw new Error(reason);
   const usable = usablePacks(rs, it.section);
   if (!usable.length) throw new Error(usableProblem(it.section));
@@ -3559,6 +3522,7 @@ async function downloadAddon(it: Importable): Promise<void> {
   // would otherwise record an add-on whose fish are already gone.
   reason = installCancelReason(start,
     { epoch: tankEpoch, gen: installGen.get(it.url) ?? 0 });
+  if (!claim.owned) throw new Error("This copy of the tank is view only.");
   if (reason) throw new Error(reason);
   recordInstall(it, storedNames); // saveTank() inside pushes fresh state
 }
@@ -3844,12 +3808,6 @@ function syncNameTags(): void {
   const { s, ox, oy } = tankMap(r, TANK);
   for (const f of sim.fish) {
     if (f === carded) continue;
-    // A sleeping fish isn't marked: at night the tags would float over
-    // motionless fish, reading as if they were awake. The Get Info
-    // card still reads a sleeping fish fine, and the tag comes back
-    // the moment the fish wakes (sync drops tags whose fish left the
-    // list). Dead fish keep their tag — a corpse is still somebody.
-    if (f.state === "sleep") continue;
     const hh = (f.halfH ?? PLACEHOLDER_HALF_H) * f.scale;
     // The tag pins just above the fish's back and may ride down to
     // its belly (nametags.ts clamps by the two y values).
@@ -4880,68 +4838,13 @@ function importDroppedFiles(entries: FileSystemEntry[],
         folder = root.slice(0, -1);
       }
     }
-    // A dropped disc image with an HFS side (the AquaZone CD's image,
-    // say) is unpacked through Blob.slice — the image never loads whole —
-    // into the files the decoders can draw, keyed under the image's name
-    // like a dropped folder's contents, so the Overview lists them as
-    // one row under the image and Remove takes them in one step. This
-    // runs after the folder strip, so a lone image keeps its name as
-    // the key prefix. The extraction is capped by HFS_READ_CAP inside
-    // unpackHfsImage.
-    const imageNotes: string[] = [];
-    // A compressed .dmg needs the owner to act on a Mac, so it gets an
-    // alert that stays until OK, not a note that vanishes in seconds.
-    const imageAlerts: string[] = [];
-    for (const [name, f] of [...flat]) {
-      const head = new Uint8Array(await f.slice(0, 65536).arrayBuffer());
-      const tail = new Uint8Array(
-        await f.slice(Math.max(0, f.size - 512), f.size).arrayBuffer());
-      if (isKolyTrailer(tail)) {
-        flat.delete(name);
-        imageAlerts.push(hfsCompressedDmgNote(name));
-        continue;
-      }
-      if (isHfsImageHead(head)) {
-        const r = await unpackHfsImage(f);
-        if (r) {
-          flat.delete(name);
-          for (const file of r.files)
-            flat.set(`${name}/${file.name}`,
-                     new File([ownBytes(file.data)],
-                              file.name.split("/").at(-1)!));
-          if (r.unreadable.length)
-            imageNotes.push(hfsUnreadableNote(name, r.unreadable));
-          if (r.leftOut.length)
-            imageNotes.push(hfsLeftOutNote(name, r.files.length,
-              r.files.length + r.unreadable.length + r.leftOut.length,
-              r.leftOut.length, r.leftOutReason ?? "bytes", r.totalBytes));
-          console.info(`drop: ${name}: HFS volume “${r.volume}” — ` +
-            `${r.files.length} files taken, ${r.unreadable.length} not ` +
-            `readable, ${r.leftOut.length} left out by a limit, ` +
-            `${r.bytesRead} bytes read`);
-          continue;
-        }
-        // An HFS+ volume gets a passing note; nothing to act on.
-        const note = hfsImageNote(name, head);
-        if (note) { flat.delete(name); imageNotes.push(note); }
-        continue; // damaged HFS: stays, the generic pass refuses it
-      }
-      const note = hfsImageNote(name, head);
-      if (note) { flat.delete(name); imageNotes.push(note); }
-    }
-    // Refuse an oversized drop before a single byte is read whole:
-    // File.size is free, arrayBuffer() is not — an unbounded drop would
-    // fill the renderer's memory (and race Android's storage quota)
-    // first. Disc images were unpacked above and count as their files.
-    let dropBytes = 0;
-    for (const f of flat.values()) dropBytes += f.size;
-    const tooBig = dropTooBigMessage(dropBytes);
-    if (tooBig) {
-      console.warn(`drop: ${dropBytes} bytes over the ${MAX_DROP_BYTES} limit`);
-      dropSay(imageNotes.length ? [tooBig, imageNotes.join(" ")].join(" ")
-                                : tooBig);
+    const { files: prepared, imageNotes, imageAlerts, refusal } = await prepareDrop(flat);
+    if (!claim.owned || epoch !== tankEpoch) return;
+    if (refusal) {
+      dropSay([refusal, ...imageNotes].join(" "));
       return;
     }
+    flat = new Map(prepared);
     const readFile = async (p: string) => {
       const f = flat.get(p);
       if (!f) throw new Error(`pack file missing: ${p}`);
@@ -4965,13 +4868,14 @@ function importDroppedFiles(entries: FileSystemEntry[],
       }
       const localUrl = azpackStorageKey(name, allFiles.get("manifest.json")!);
       const deletions = bytesDeleted.get(localUrl) ?? 0;
+      if (!claim.owned || epoch !== tankEpoch) return;
       const stored = await packPut(localUrl, zipFiles(allFiles))
         .catch(() => null);
       // As for a dropped file: Empty Tank, or a Remove of the same pack,
       // wins over a drop that was still being stored. The next launch
       // sweeps the bytes. Nothing below waits, so neither can come
       // between the fish and their record.
-      if (epoch !== tankEpoch ||
+      if (!claim.owned || epoch !== tankEpoch ||
           (bytesDeleted.get(localUrl) ?? 0) !== deletions) {
         console.warn(`drop: ${name}: taken away while it was stored`);
         dropHush();
@@ -5094,6 +4998,7 @@ function importDroppedFiles(entries: FileSystemEntry[],
       } finally {
         if (dropDecode === job) dropDecode = null;
       }
+      if (!claim.owned || epoch !== tankEpoch) return;
       if (!p && isRefusedPicture(data)) {
         console.warn(`drop: ${name}: not a picture the tank can use ` +
           `(a PICT or 256-color BMP of at least ` +
@@ -5137,6 +5042,7 @@ function importDroppedFiles(entries: FileSystemEntry[],
       // catch is belt-and-braces: packPut's contract is never-fail,
       // but a rejection here would skip the remaining files.
       const deletions = bytesDeleted.get(url) ?? 0;
+      if (!claim.owned || epoch !== tankEpoch) return;
       const stored = await packPut(url, data).catch((err) => {
         console.warn(`drop: ${name} packPut rejected`, err);
         return null;
@@ -5144,6 +5050,7 @@ function importDroppedFiles(entries: FileSystemEntry[],
       // A Remove of an earlier drop under this name, landing while the
       // bytes were written, deleted them too, and wins, as it does for
       // a window drop (installDropped).
+      if (!claim.owned) return;
       if ((bytesDeleted.get(url) ?? 0) !== deletions) {
         console.warn(`drop: ${name}: removed while it was stored`);
         continue;

@@ -27,7 +27,7 @@ const probe = `
 window.__probe = {
   get tankOwner() { return claim.owned; },
   setNames, applySoundConfig, applyLighting, applyEffects,
-  toggleAutoFeed, setPaused, showAlert, dropAllowed,
+  toggleAutoFeed, setPaused, showAlert, dropAllowed, importTank, tankFile,
   saveTank, claim, sim, renameFish,
   rename0: (name) => { const f = sim.fish[0]; if (f) renameFish(f, name); },
   fishNames: () => sim.fish.map((f) => f.name ?? ""),
@@ -383,6 +383,35 @@ try {
         assert.deepEqual(writes, []);
       });
 
+    await test("the spectator says why Import Tank cannot run", async () => {
+      const result = await evalJs(`(() => {
+        const input = __probe.tankFile;
+        const original = input.click;
+        let clicks = 0;
+        input.click = () => clicks++;
+        try {
+          __probe.importTank();
+          return {
+            clicks,
+            text: document.querySelector('.alerttext')?.textContent ?? '',
+          };
+        } finally {
+          input.click = original;
+        }
+      })()`, spectator.sessionId);
+      assert.equal(result.clicks, 0,
+                   "a view-only copy must not open a dead file picker");
+      assert.equal(result.text,
+        "This copy of the tank is view only. Import a " +
+        "tank from the window that owns it.");
+      await evalJs(`(() => {
+        const b = [...document.querySelectorAll('.alertwin button')]
+          .find(b => b.textContent.trim() === 'OK');
+        if (b) b.click();
+      })()`, spectator.sessionId);
+      await sleep(100);
+    });
+
     await test("the spectator shows no drop cue for dragged files",
       async () => {
         assert.equal(
@@ -502,7 +531,7 @@ try {
 
   assert.deepEqual(errors, [], "page errors");
   assert.deepEqual(failures, [], failures.join("\n"));
-  assert.equal(passed.length, 11, "Missing checks");
+  assert.equal(passed.length, 12, "Missing checks");
   console.log(`${passed.length} live spectator scenarios passed`);
 } finally {
   await chrome?.close();

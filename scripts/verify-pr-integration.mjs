@@ -637,6 +637,10 @@ try {
       "offer not shown: " + JSON.stringify(shown));
     assert.deepEqual(await buttons(), ["Use Newer Tank", "Keep This Tank"]);
     assert.equal(await sidecar(), NEW, "offer start removed the sidecar");
+    await evalJs(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown',
+      { key: 'Escape', bubbles: true, cancelable: true }))`, sessionId);
+    assert.equal(await sidecar(), NEW, "Escape discarded the recovery copy");
+    assert.ok((await alerts()).includes(OFFER));
     // Reload without an answer: the offer returns and the old save has
     // not been promoted to the newer version.
     await openTank();

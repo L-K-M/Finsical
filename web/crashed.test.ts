@@ -21,7 +21,8 @@ describe("crashed.html wording", () => {
     // After the second failure in a row:
     expect(html).toContain("Start with an Empty Tank");
     // The old save is kept under the sidecar key, never deleted:
-    expect(html).toContain('.unreadable');
+    expect(html).toContain('.crash-recovery');
+    expect(html).not.toContain('.unreadable');
   });
 
   it("does not promise that nothing was lost", () => {

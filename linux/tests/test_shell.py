@@ -641,6 +641,21 @@ class TestQuit(ShellCase):
         app.activate_action("quit", None)
         self.assertEqual((app.quits, len(app._observer.events)), (1, 1))
 
+    def test_a_wrapped_false_save_reply_fails_the_quit(self):
+        # WebKit hands the save() reply over wrapped (a JSC.Value,
+        # #514): a wrapped false is a failed save, not a clean quit.
+        app = self.app()
+        app.activate_action("quit", None)
+        with self.assertLogs(logic.log, logging.WARNING) as logs:
+            self.view.answer(gtkstandin.JavascriptResult(False))
+        self.assertEqual(app.quits, 1)
+        self.assertEqual(
+            app._observer.events,
+            [("quit_finished", False,
+              "the page answered false: the tank was not written")],
+        )
+        self.assertIn("did not land", logs.output[0])
+
 
 class TestPageRecovery(ShellCase):
     """WebHost's own views: a crashed page comes back, and only the

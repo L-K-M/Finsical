@@ -301,7 +301,7 @@ class FinsicalApp(Gtk.Application):
     def _on_probe_bus(self, _text: str, msg: Any) -> None:
         mode = self._probe_mode
         if mode == "start-empty":
-            ok, kept, _key = logic.parse_started_empty(msg)
+            ok, kept, key = logic.parse_started_empty(msg)
             if not ok:
                 return
             self._probe_answered = True
@@ -310,7 +310,8 @@ class FinsicalApp(Gtk.Application):
                 self._probe_source = 0
             if kept:
                 self._alert(
-                    logic.CRASH_START_EMPTY_LABEL, logic.CRASH_EMPTY_KEPT_DETAIL
+                    logic.CRASH_START_EMPTY_LABEL,
+                    logic.CRASH_EMPTY_KEPT_DETAIL.replace(logic.TANK_STORE_SIDECAR_KEY, key),
                 )
             # Reload into the now-empty store: the crash loop is broken.
             if self._crash_limiter is not None:

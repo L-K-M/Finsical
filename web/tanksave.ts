@@ -1,7 +1,7 @@
 /**
  * Where the tank save lives in localStorage, kept out of main.ts so vitest
  * can drive it with a fake store (the tankclaim.test.ts LeaseStore pattern).
- * main.ts owns the schema (SavedTank/parseTank); this module owns the keys
+ * savedtank.ts owns the schema (SavedTank/parseTank); this module owns the keys
  * and whether a write actually landed.
  *
  * The keys are part of the on-disk contract — verify scripts and older
@@ -14,7 +14,7 @@ export const UNREADABLE_KEY = SAVE_KEY + ".unreadable";
 /** The outgoing tank, kept when an imported .fins replaces it. */
 export const BACKUP_KEY = SAVE_KEY + ".bak";
 
-/** The newest save version this build writes — main.ts's parseTank
+/** The newest save version this build writes — savedtank.ts's parseTank
  * accepts v 1 and SAVE_VERSION. A save with a higher numeric v was
  * written by a newer Finsical. Bump this whenever a new persisted
  * field is added to SavedTank: an older build drops fields it does not
@@ -83,15 +83,15 @@ export function clearUnreadable(store: StorageLike): void {
 export type InstallResult = "written" | "failed";
 
 /** Install an imported tank: the outgoing save stays recoverable under
- * BACKUP_KEY (skipped when there is none — an empty string isn't valid
- * JSON and would need special-casing later), then the new JSON goes in.
+ * BACKUP_KEY when present. Only write the new JSON after the backup
+ * succeeds.
  * "failed" means SAVE_KEY still holds the outgoing tank. */
 export function installSave(store: StorageLike,
                             json: string): InstallResult {
   try {
     const prior = store.getItem(SAVE_KEY);
     if (prior !== null) store.setItem(BACKUP_KEY, prior);
-  } catch { /* backup is best-effort */ }
+  } catch { return "failed"; }
   return writeSave(store, SAVE_KEY, json) ? "written" : "failed";
 }
 

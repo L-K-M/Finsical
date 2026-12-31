@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseTank } from "./savedtank.js";
 import { restoredFish } from "./tankmodel.js";
 import type { SavedFish } from "./tankmodel.js";
 import { isSavedAddon } from "./import.js";
@@ -32,16 +33,6 @@ function tank(name: string): FixtureTank {
   return JSON.parse(raw as string) as FixtureTank;
 }
 
-// The structural check of parseTank() in main.ts, which cannot be
-// imported here (main.ts wires the DOM at import time).
-function parseTank(raw: unknown): FixtureTank | null {
-  const s = raw as Partial<FixtureTank> | null;
-  if ((s?.v !== 1 && s?.v !== 2) ||
-      !Array.isArray(s?.fish) || !Array.isArray(s?.addons))
-    return null;
-  return s as FixtureTank;
-}
-
 const asSaved = (f: FixtureTank["fish"][number]) =>
   f as Partial<SavedFish> & { x: number; y: number };
 
@@ -65,13 +56,15 @@ describe("museum tank fixtures", () => {
   // and the aquarium block (when the version wrote one) loads.
   for (const name of NAMES) {
     it(`${name} loads whole`, () => {
-      const t = parseTank(tank(name));
+      const fixture = tank(name);
+      const t = parseTank(fixture);
+      expect(t?.addons).toHaveLength(fixture.addons.length);
       expect(t, `${name} rejected by the structural check`).not.toBeNull();
       expect(t!.addons.every(isSavedAddon), `${name} has a malformed add-on`)
         .toBe(true);
       const ids = new Set<number>();
       for (const f of t!.fish) {
-        const r = restoredFish(asSaved(f));
+        const r = restoredFish(asSaved(f as FixtureTank["fish"][number]));
         expect(Number.isFinite(r.x) && Number.isFinite(r.y)).toBe(true);
         if (r.id !== undefined) {
           expect(ids.has(r.id), `duplicate fish id ${r.id}`).toBe(false);

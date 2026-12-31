@@ -132,6 +132,10 @@ assert.notEqual(indexHtml.indexOf("fixture.js"), -1,
 const server = createServer(async (request, response) => {
   const pathname = new URL(request.url, "http://localhost").pathname;
   response.setHeader("Cache-Control", "no-store");
+  if (pathname === "/blank") {
+    response.setHeader("Content-Type", "text/html");
+    response.end("<!doctype html><title>Reset</title>"); return;
+  }
   if (pathname === "/bundle.js") {
     response.setHeader("Content-Type", "text/javascript");
     response.end(bundle); return;
@@ -265,8 +269,11 @@ try {
       }
     };
     const navigate = async (url) => {
+      // A completed old document can still answer after Page.navigate.
+      await evalJs("window.__leaving = true");
       await call("Page.navigate", { url }, sessionId);
-      await waitFor("document.readyState === 'complete'", "page load");
+      await waitFor(`!window.__leaving && location.href === ${JSON.stringify(url)} &&
+        document.readyState === 'complete'`, "page load");
     };
     const close = async () => { await call("Target.closeTarget", { targetId }); };
     return { sessionId, evalJs, waitFor, navigate, close, targetId };
@@ -293,12 +300,11 @@ try {
     const page = await newPage({ network: 'fail' });
     await page.navigate(baseUrl + "/");
     await page.waitFor("!!window.__probe", "probe ready");
-    // Click "Stock the Tank" to trigger the listing.
-    await page.evalJs(`(() => {
-      for (const b of document.querySelectorAll('button'))
-        if (b.textContent === 'Stock the Tank') { b.click(); return true; }
-      return false;
-    })()`);
+    // The welcome is posted after async restoration, later than the probe.
+    await page.waitFor(`[...document.querySelectorAll(".alertwin button")]
+      .some(b => b.textContent.trim() === "Stock the Tank")`, "welcome action");
+    await page.evalJs(`[...document.querySelectorAll(".alertwin button")]
+      .find(b => b.textContent.trim() === "Stock the Tank").click()`);
     await page.waitFor(`(() => {
       const t = window.__probe.alertText();
       return t && (t.includes('Try Again') || t.includes('couldn'));
@@ -817,7 +823,9 @@ try {
                      width: opts.width, height: opts.height });
   }
   const center = async (page, selector) => {
-    const r = await page.evalJs(`(() => {
+    const r = await page.evalJs(`(async () => {
+      await document.fonts.ready;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const el = document.querySelector(${JSON.stringify(selector)});
       if (!el) return null;
       const b = el.getBoundingClientRect();
@@ -948,18 +956,20 @@ try {
     }
   }
   async function freshTank(page) {
-    for (let i = 0; i < 6; i++) {
-      await page.evalJs(`(async () => {
-        try { localStorage.clear(); } catch (e) {}
-        if (${'`'}${'`'}) {}
-        try {
-          for (const d of await indexedDB.databases())
-            indexedDB.deleteDatabase(d.name);
-        } catch (e) {}
-        return true;
-      })()`);
-      await new Promise((r) => setTimeout(r, 120));
-    }
+    // Clear on an inert same-origin document. A live tank reclaims storage
+    // on pagehide, and its heartbeat can reload the page under the test.
+    await page.navigate(baseUrl + "/blank");
+    await page.evalJs(`(async () => {
+      localStorage.clear();
+      for (const d of await indexedDB.databases()) {
+        await new Promise((resolve, reject) => {
+          const request = indexedDB.deleteDatabase(d.name);
+          request.onsuccess = () => resolve();
+          request.onblocked = request.onerror = () => reject(new Error("could not reset storage"));
+        });
+      }
+      return true;
+    })()`);
     await page.navigate(baseUrl + "/");
   }
 
@@ -968,7 +978,6 @@ try {
     await freshState();
     currentFixture = fixture({ welcomed: true, starterSounds: true });
     const page = await netPage();
-    await page.navigate(baseUrl + "/");
     await freshTank(page);
     await page.waitFor("!!window.__probe", "probe ready");
     await waitFish(page);
@@ -999,7 +1008,6 @@ try {
     await freshState();
     currentFixture = fixture({ welcomed: true, starterSounds: true });
     const page = await netPage();
-    await page.navigate(baseUrl + "/");
     await freshTank(page);
     await page.waitFor("!!window.__probe", "probe ready");
     await waitFish(page);
@@ -1019,7 +1027,6 @@ try {
     await freshState();
     currentFixture = fixture({ welcomed: true, starterSounds: true });
     const page = await netPage({ width: 390, height: 844 });
-    await page.navigate(baseUrl + "/");
     await freshTank(page);
     await page.waitFor("!!window.__probe", "probe ready");
     await waitFish(page);
@@ -1039,7 +1046,6 @@ try {
     await freshState();
     currentFixture = fixture({ welcomed: true, starterSounds: true });
     const page = await netPage();
-    await page.navigate(baseUrl + "/");
     await freshTank(page);
     await page.waitFor("!!window.__probe", "probe ready");
     await page.evalJs("window.__armGate('listing')");
@@ -1059,7 +1065,6 @@ try {
     await freshState();
     currentFixture = fixture({ welcomed: true, starterSounds: true });
     const page = await netPage();
-    await page.navigate(baseUrl + "/");
     await freshTank(page);
     await page.waitFor("!!window.__probe", "probe ready");
     await page.evalJs("window.__netMode = 'fail'");
@@ -1087,7 +1092,6 @@ try {
     await freshState();
     currentFixture = fixture({ welcomed: true, starterSounds: true });
     const page = await netPage();
-    await page.navigate(baseUrl + "/");
     await freshTank(page);
     await page.waitFor("!!window.__probe", "probe ready");
     await waitFish(page);
@@ -1117,7 +1121,6 @@ try {
     await freshState();
     currentFixture = fixture({ welcomed: true, starterSounds: true });
     const page = await netPage();
-    await page.navigate(baseUrl + "/");
     await freshTank(page);
     await page.waitFor("!!window.__probe", "probe ready");
     await dropFiles(page, [["notes.txt", b64(enc.encode("not a pack"))]]);
@@ -1135,7 +1138,6 @@ try {
     await freshState();
     currentFixture = fixture({ welcomed: true, starterSounds: true });
     const page = await netPage();
-    await page.navigate(baseUrl + "/");
     await freshTank(page);
     await page.waitFor("!!window.__probe", "probe ready");
     await waitFish(page);
@@ -1157,7 +1159,6 @@ try {
     await freshState();
     currentFixture = fixture({ welcomed: true, starterSounds: true });
     const page = await netPage();
-    await page.navigate(baseUrl + "/");
     await freshTank(page);
     await page.waitFor("!!window.__probe", "probe ready");
     await waitFish(page);

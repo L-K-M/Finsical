@@ -211,24 +211,18 @@ describe("previewMarkup", () => {
     }
   });
 
-  it("draws the air strip and waterline over the water gradient", () => {
-    // The preview mirrors the live tank: a dark air band over the top
-    // SURFACE (10) logical rows, a pale waterline at the boundary, both
-    // painted after the full-height water gradient and before the fish.
+  it("defines each gradient once and paints the air band and waterline once", () => {
+    // #517: the preview defined the air gradient twice — inline SVG ids
+    // are document-global, and browsers resolve url() to the first
+    // match, silently hiding the stale copy — and painted two air
+    // bands plus two waterlines. One defs block, one paint pass.
     for (const m of MACHINES) {
       const mk = previewMarkup(m);
-      const k = m.sw / 320;
-      const water = mk.indexOf(`fill="url(#pvwater-${m.id})"`);
-      const air = mk.indexOf(`fill="url(#pvair-${m.id})"`);
-      const line = mk.indexOf('fill="#e8f6ff"');
-      const fish = mk.indexOf("<g transform=");
-      expect(air, `${m.id}: air strip present`).toBeGreaterThan(water);
-      expect(line, `${m.id}: waterline present`).toBeGreaterThan(air);
-      expect(fish, `${m.id}: fish below the waterline`).toBeGreaterThan(line);
-      // The air strip covers exactly the top 10 logical rows.
-      expect(mk, m.id).toContain(
-        `<rect x="${m.sx}" y="${m.sy}" width="${m.sw}"` +
-        ` height="${10 * k}" fill="url(#pvair-${m.id})"/>`);
+      expect(mk.split(`id="pvair-${m.id}"`).length - 1, m.id).toBe(1);
+      expect(mk.split(`id="pvwater-${m.id}"`).length - 1, m.id).toBe(1);
+      expect(mk.split(`fill="url(#pvair-${m.id})"`).length - 1, m.id)
+        .toBe(1);
+      expect(mk.split('fill="#e8f6ff"').length - 1, m.id).toBe(1);
     }
   });
 

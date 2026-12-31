@@ -159,7 +159,10 @@
     location.href = "index.html";
   });
   document.querySelector(".alertwin").addEventListener("keydown", function (e) {
-    if (e.key === "Enter") { e.preventDefault(); again.click(); }
+    if (e.key === "Enter" && e.target.tagName !== "BUTTON") {
+      e.preventDefault();
+      again.click();
+    }
   });
   again.focus({ preventScroll: true });
 
@@ -194,14 +197,19 @@
   emptyBtn.addEventListener("click", function () {
     if (!saved) return;
     try {
-      // Never delete the old save: keep it under the sidecar key first.
-      localStorage.setItem(SAVE_KEY + ".unreadable", saved);
+      if (localStorage.getItem(SAVE_KEY) !== saved) {
+        note.textContent = "The saved tank changed. Try Again to load it.";
+        return;
+      }
+      var base = SAVE_KEY + ".crash-recovery", key = base, n = 1;
+      while (localStorage.getItem(key) !== null) key = base + "." + n++;
+      localStorage.setItem(key, saved);
       localStorage.removeItem(SAVE_KEY);
     } catch (e) {
       note.textContent = "The old save could not be kept — it stays where it is.";
       return;
     }
-    note.textContent = "The old save was kept under " + SAVE_KEY + ".unreadable.";
+    note.textContent = "The old save was kept under " + key + ".";
     location.href = "index.html";
   });
 })();

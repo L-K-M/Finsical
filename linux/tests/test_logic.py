@@ -974,6 +974,14 @@ class TestScripts(unittest.TestCase):
             "the tank save did not land before quitting "
             "(storage full or blocked)",
         )
+        # WebKit hands the reply over wrapped (a JSC.Value, #514), so
+        # a wrapped false warns and a wrapped true does not.
+        self.assertEqual(
+            logic.save_reply_warning(JscValue(False), None),
+            "the tank save did not land before quitting "
+            "(storage full or blocked)",
+        )
+        self.assertIsNone(logic.save_reply_warning(JscValue(True), None))
         # A JS error from the call itself.
         self.assertEqual(
             logic.save_reply_warning(None, "boom"),
@@ -1796,7 +1804,7 @@ class TestCrashExhaustedPanel(unittest.TestCase):
         # The old save is kept under a second key, like the .unreadable
         # sidecar, and never deleted.
         self.assertEqual(
-            logic.TANK_STORE_SIDECAR_KEY, logic.TANK_STORE_KEY + ".unreadable"
+            logic.TANK_STORE_SIDECAR_KEY, logic.TANK_STORE_KEY + ".crash-recovery"
         )
         self.assertIn(
             logic.TANK_STORE_SIDECAR_KEY, logic.CRASH_EMPTY_KEPT_DETAIL
@@ -1871,6 +1879,7 @@ class TestStoredTankHelper(unittest.TestCase):
         self.assertIn(script, page)
         self.assertIn(logic.TANK_STORE_KEY, script)
         self.assertIn(logic.TANK_STORE_SIDECAR_KEY, script)
+        self.assertIn("while(localStorage.getItem(key)", script)
         self.assertIn("localStorage.removeItem", script)
         self.assertIn(logic.START_EMPTY_OP, script)
         # The page never deletes the sidecar: it only writes it.
@@ -1899,7 +1908,7 @@ class TestStoredTankHelper(unittest.TestCase):
             logic.parse_started_empty(
                 {"op": logic.START_EMPTY_OP, "kept": False, "key": "k"}
             ),
-            (True, False, "k"),
+            (False, False, ""),
         )
         self.assertEqual(
             logic.parse_started_empty({"op": "storedTank", "json": None}),
@@ -2143,23 +2152,15 @@ class TestSources(unittest.TestCase):
 
 
 class TestFlatpakManifest(unittest.TestCase):
-    def test_grants_the_session_bus_the_global_menu_needs(self):
-        """The shell serves the menu bar over the session bus (shell.py's
-        do_startup calls dbusmenu.session_bus(), and KDE's Global Menu
-        widget reads it). Inside the Flatpak that needs
-        --socket=session-bus: without it Gio.bus_get_sync fails, the
-        global menu is silently absent, and the smoke test skips its
-        GLOBAL_MENU step."""
-        shell = (LINUX_DIR / "finsical_shell" / "shell.py").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("dbusmenu.session_bus()", shell)
+    def test_keeps_dbus_filtering_enabled(self):
         manifest = (LINUX_DIR / "dev.finsical.app.yml").read_text(
             encoding="utf-8"
         )
-        finish_args = manifest.split("finish-args:", 1)[1]
-        finish_args = finish_args.split("\nmodules:", 1)[0]
-        self.assertIn("- --socket=session-bus", finish_args)
+        finish_args = manifest.split("finish-args:", 1)[1].split("\nmodules:", 1)[0]
+        self.assertNotIn("--socket=session-bus", finish_args)
+        self.assertNotIn("--socket=system-bus", finish_args)
+
+
 class TestQuitFailure(unittest.TestCase):
     """The smoke test's quit step must fail when the quit sequence did
     not save cleanly (logic.quit_failure is the rule smoke.py applies)."""
@@ -2186,6 +2187,21 @@ class TestQuitFailure(unittest.TestCase):
         )
 
 
+class JscValue:
+    """A script answer as WebKitGTK's evaluate hands it over: wrapped
+    (a JSC.Value) instead of a plain Python value, asking is_boolean()
+    and to_boolean()."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def is_boolean(self):
+        return isinstance(self.value, bool)
+
+    def to_boolean(self):
+        return bool(self.value)
+
+
 class TestSaveReplyError(unittest.TestCase):
     """The page's save() reply decides whether the quit saved: with #482
     save() answers false when the tank could not be written (a full
@@ -2196,17 +2212,29 @@ class TestSaveReplyError(unittest.TestCase):
         self.assertIsNotNone(error)
         self.assertIn("false", error)
 
+    def test_a_wrapped_false_answer_is_a_failed_save(self):
+        # WebKit wraps the reply (#514), so the shell cannot compare it
+        # with Python's False: ask is_boolean()/to_boolean() instead.
+        error = logic.save_reply_error(JscValue(False), None)
+        self.assertIsNotNone(error)
+        self.assertIn("false", error)
+
     def test_true_and_no_answer_pass(self):
         self.assertIsNone(logic.save_reply_error(True, None))
         # origin/main's saveTank returns undefined: still a clean save.
         self.assertIsNone(logic.save_reply_error(None, None))
+        self.assertIsNone(logic.save_reply_error(JscValue(True), None))
+        self.assertIsNone(logic.save_reply_error(JscValue(None), None))
 
     def test_zero_is_not_the_answer_false(self):
         self.assertIsNone(logic.save_reply_error(0, None))
+        self.assertIsNone(logic.save_reply_error(JscValue(0), None))
 
     def test_a_script_error_wins_over_the_answer(self):
         self.assertEqual(logic.save_reply_error(False, "boom"), "boom")
         self.assertEqual(logic.save_reply_error(None, "boom"), "boom")
+        self.assertEqual(
+            logic.save_reply_error(JscValue(False), "boom"), "boom")
 
     def test_a_false_answer_fails_the_quit_step(self):
         reason = logic.quit_failure(

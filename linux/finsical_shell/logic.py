@@ -1097,20 +1097,6 @@ def tank_call_script(function: str) -> str:
     )
 
 
-def save_reply_warning(value: Any, error_message: Optional[str]) -> Optional[str]:
-    """What a quit-time save() reply means, as a warning to log — None
-    when the save landed. The page's save returns false when its write
-    did not land (full or blocked storage), and the call errors when
-    the page could not run it at all; either way the quit must not pass
-    as a saved tank."""
-    if error_message is not None:
-        return f"the tank could not save before quitting: {error_message}"
-    if value is False:
-        return ("the tank save did not land before quitting "
-                "(storage full or blocked)")
-    return None
-
-
 # ---------------------------------------------------------------------------
 # The tank's silhouette
 
@@ -1345,7 +1331,7 @@ STORED_TANK_OP = "storedTank"
 
 # The old save a "Start with an Empty Tank" keeps, under a second key
 # like the .unreadable sidecar loadTank writes — never deleted.
-TANK_STORE_SIDECAR_KEY = TANK_STORE_KEY + ".unreadable"
+TANK_STORE_SIDECAR_KEY = TANK_STORE_KEY + ".crash-recovery"
 
 # What the window shows after the last automatic reload of a page that
 # keeps dying. These are the words agreed for the crash panel on all
@@ -1428,13 +1414,13 @@ def start_empty_script() -> str:
     return (
         "try{var k=" + json.dumps(TANK_STORE_KEY)
         + ";var v=localStorage.getItem(k);"
-        + "if(v!==null){localStorage.setItem("
-        + json.dumps(TANK_STORE_SIDECAR_KEY) + ",v);}"
+        + "var base=" + json.dumps(TANK_STORE_SIDECAR_KEY) + ",key=base,n=1;"
+        + "if(v!==null){while(localStorage.getItem(key)!==null)"
+        + "key=base+'.'+n++;localStorage.setItem(key,v);}"
         + "localStorage.removeItem(k);"
         + "window.webkit.messageHandlers.finsical.postMessage("
         + "JSON.stringify({op:" + json.dumps(START_EMPTY_OP)
-        + ",kept:v!==null,key:" + json.dumps(TANK_STORE_SIDECAR_KEY)
-        + "}))}catch(e){}"
+        + ",kept:v!==null,key:key}))}catch(e){}"
     )
 
 
@@ -1455,6 +1441,11 @@ def parse_started_empty(msg: Any) -> tuple[bool, bool, str]:
     kept = msg.get("kept")
     key = msg.get("key")
     if not isinstance(kept, bool) or not isinstance(key, str):
+        return (False, False, "")
+    if key != TANK_STORE_SIDECAR_KEY and not (
+        key.startswith(TANK_STORE_SIDECAR_KEY + ".")
+        and key[len(TANK_STORE_SIDECAR_KEY) + 1:].isdecimal()
+    ):
         return (False, False, "")
     return (True, kept, key)
 
@@ -1585,6 +1576,45 @@ def quit_failure(via_timeout: bool, save_error: Optional[str]) -> Optional[str]:
     return None
 
 
+def save_reply_is_false(value: Any) -> bool:
+    """Whether the page's save() reply is exactly false, as the shell
+    receives it: WebKitGTK's evaluate hands the answer over wrapped
+    (a JSC.Value, whose is_boolean()/to_boolean() tell a JS false from
+    everything else), while tests pass plain Python values. Zero, None
+    and undefined are not false (#482: only false means the write did
+    not land)."""
+    is_boolean = getattr(value, "is_boolean", None)
+    if callable(is_boolean) and is_boolean():
+        return not value.to_boolean()
+    return value is False
+
+
+def save_reply_failure(value: Any, error: Optional[str]) -> Optional[str]:
+    """Why a quit-time save() reply counts as failed — the word
+    'false' when the page answered false, or the script error's
+    message, which wins over any answer — or None when the reply means
+    the save landed (true, or the undefined of the older saveTank)."""
+    if error is not None:
+        return error
+    if save_reply_is_false(value):
+        return "false"
+    return None
+
+
+def save_reply_warning(value: Any, error_message: Optional[str]) -> Optional[str]:
+    """What a quit-time save() reply means, as a warning to log — None
+    when the save landed. The page's save returns false when its write
+    did not land (full or blocked storage), and the call errors when
+    the page could not run it at all; either way the quit must not pass
+    as a saved tank."""
+    if error_message is not None:
+        return f"the tank could not save before quitting: {error_message}"
+    if save_reply_failure(value, None) is not None:
+        return ("the tank save did not land before quitting "
+                "(storage full or blocked)")
+    return None
+
+
 def save_reply_error(value: Any, error: Optional[str]) -> Optional[str]:
     """The tank's save() reply as a save error, or None when the save
     landed: a script error, or the page answering exactly false — with
@@ -1592,11 +1622,10 @@ def save_reply_error(value: Any, error: Optional[str]) -> Optional[str]:
     answers false instead of throwing, and that must fail the quit's
     save check too. Any other answer (true, or the undefined of the
     current saveTank) means the save landed."""
-    if error is not None:
-        return error
-    if value is False:
-        return "the page answered false: the tank was not written"
-    return None
+    failure = save_reply_failure(value, error)
+    if failure is None or error is not None:
+        return failure
+    return "the page answered false: the tank was not written"
 
 
 # ---------------------------------------------------------------------------
