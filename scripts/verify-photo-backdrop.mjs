@@ -123,6 +123,14 @@ const openAudio = audio.open.bind(audio);
 audio.open = (...args) => { settled = true; return openAudio(...args); };
 window.__probe = {
   onBusMessage, boot, exportTank,
+  watchNativeExport: () => {
+    window.webkit = { messageHandlers: { finsical: {} } };
+    const post = bus.post;
+    bus.post = (msg) => {
+      if (msg.op === 'saveTank') window.__nativeExport = msg.json;
+      else post(msg);
+    };
+  },
   settled: () => settled,
   state: () => ({
     src: backdropSrc,
@@ -349,6 +357,21 @@ try {
     await waitStored(PHOTO, sessionId, 0);
     return s;
   };
+
+  await test("a two-frame GIF keeps just its first frame", async () => {
+    // One pixel, red then green. Each LZW block is clear, pixel, end.
+    const frame = (code) => [
+      33, 249, 4, 0, 5, 0, 0, 0, 44, 0, 0, 0, 0, 1, 0, 1, 0, 0,
+      2, 2, code, 1, 0,
+    ];
+    const gif = [...Buffer.from("GIF89a"), 1, 0, 1, 0, 128, 0, 0,
+                 ...RED, ...GREEN, ...frame(68), ...frame(76), 59];
+    const tank = await openTank();
+    await dropPhoto("colors.gif", gif, tank);
+    assert.match(await evalJs("__probe.dropText()", tank), /first frame/i);
+    await sleep(250);
+    assert.ok(isColor((await state(tank)).pixel, RED));
+  });
 
   await test("a frame header beyond 256 KB is refused before decoding",
     async () => {
@@ -669,6 +692,20 @@ try {
     assert.ok(!json.includes(PHOTO) && !json.includes("first.png"));
     return JSON.parse(json);
   };
+
+  await test("a native export asks before sending the shell a photo-free tank",
+    async () => {
+      const tank = await openTank();
+      await dropPhoto("private.png", FIRST, tank);
+      await evalJs("__probe.watchNativeExport(); __probe.exportTank()", tank);
+      assert.equal(await evalJs("!!window.__nativeExport", tank), false);
+      assert.match((await evalJs("__probe.alerts()", tank))[0], /photo stays/i);
+      await evalJs("document.querySelector('.alertbuttons .osm-default').click()", tank);
+      const json = await evalJs("window.__nativeExport", tank);
+      assert.ok(JSON.parse(json).fish.length);
+      assert.ok(!json.includes(PHOTO) && !json.includes("private.png"));
+      assert.equal((await state(tank)).src, PHOTO);
+    });
 
   await test("a tank file carries no photo, and an import that names one says so",
     async () => {
