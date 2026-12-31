@@ -60,6 +60,9 @@
               <label class="osm-popup-title" for="smed">Medicine:</label>
               <button id="smed" class="osm-popup" type="button"></button>
             </div>
+            <div class="skrow">
+              <span id="smednote" style="font: var(--osm-font-small); color: #856404;" hidden></span>
+            </div>
             <div class="skrow skright">
               <button id="sdose" class="osm-button" type="button">Add</button>
             </div>
@@ -72,8 +75,9 @@
       </div>
       <div id="sfoot">
         <button id="scopy" class="osm-button" type="button">Copy Summary</button>
-        <span id="scopymsg" role="status"></span>
+        <button id="sdiary" class="osm-button" type="button">Diary…</button>
         <span id="squiet" role="status" hidden>Waiting for the tank…</span>
+        <span id="scopymsg" role="status"></span>
       </div>
     </div>
   </div>

@@ -1,28 +1,40 @@
 import { BOTTOM_PAD, DAY_TICKS, FOOD_ENTRY_Y, Sim,
          SURFACE, WAKE_LIGHT } from "../core/sim.js";
-import { CLOCK_NIGHT_LIGHT, DEMO_NIGHT_LIGHT, lightAt, moonIllumination,
-         nightFloor, sanitizeLighting, twilightTint } from "../core/light.js";
+import { lightAt, nightFloor, sanitizeLighting } from "../core/light.js";
 import { fishPose, pitch, restPose } from "../core/pose.js";
-import { FISH_CAP, HUNGER_SEEK, TANK_SIZE }
+import { FISH_CAP, HUNGER_SEEK, QUALITY_SEEK, TANK_SIZE }
   from "../core/tuning.js";
 import { planFrame } from "../core/loop.js";
-import type { SavedAquarium } from "../core/aquarium/aquarium.js";
-import { DEFAULT_CARE, sanitizeCare } from "../core/data/species.js";
+import { parseTank } from "./savedtank.js";
+import type { SavedTank, SceneryChoice } from "./savedtank.js";
+import { waterReadings, worstOutsideIdeal } from "../core/aquarium/life.js";
+import { DEFAULT_CARE, sanitizeCare, tightestLimits }
+  from "../core/data/species.js";
 import type { SpeciesCare } from "../core/data/species.js";
-import { conditionLabel, eventText, noticeText } from "./lifecopy.js";
+import { conditionLabel, causeName, diseaseName, eventText, isWeak,
+         moodLine, noticeText, WEAK_HEALTH } from "./lifecopy.js";
+import { sitDue, sitFitsScreen, sitReportLines } from "./sitreport.js";
+import type { SitEvent } from "./sitreport.js";
+import { MEDICINES } from "../core/aquarium/disease.js";
 import { decodeIndexedPng, loadAzpack, SpriteSheet } from "../core/data/azpack.js";
 import { isPack } from "../core/data/fsh.js";
 import { isBmp } from "../core/data/bmp.js";
 import { hasMacPictures } from "../core/data/macpics.js";
 import { isPict } from "../core/data/pict.js";
-import { BACKDROP_MIN, PHOTO_MAX_BYTES, PHOTO_MAX_PIXELS,
-         decodeDroppedPack, isPhoto, isRefusedPicture } from "./drop.js";
-import { coverCropRgba, photoDimensions, photoToIndexed } from "./photo.js";
+import { azpackDropMessage, BACKDROP_MIN, isPhoto, isRefusedPicture,
+         PHOTO_MAX_BYTES, PHOTO_MAX_PIXELS, prepareDrop }
+  from "./drop.js";
+import { decodePackOffThread, PackDecodeCancelled } from "./packworker.js";
+import type { PackDecodeJob } from "./packworker.js";
+import { createDropQueue, reportsUnusableFiles } from "./dropqueue.js";
+import { EMPTY_HINT_TEXT, emptyHintVisible, isRealFish } from "./emptyhint.js";
+import { makeRng } from "../core/rng.js";
+import { photoDimensions, photoToIndexed } from "./photo.js";
 import { decorFrame, decorPhase, decorPhaseFrac, keyToZero }
   from "../core/data/decor.js";
 import { decorDepth, drawOrder } from "../core/depth.js";
 import type { Cover } from "../core/depth.js";
-import { bodySize, pickDrawableSheet }
+import { bodySize, paintedHalfExtents, pickDrawableSheet }
   from "../core/data/swimsheet.js";
 import { fishScale } from "./artscale.js";
 import { loadSoundConfig, panFor, sanitizeSoundConfig, TankAudio,
@@ -33,23 +45,32 @@ import { drawRipples, drawSplashes, newSplash, tickRipples,
 import type { Ripple, Splash } from "./fx.js";
 import { sanitizeEffects } from "./effects.js";
 import { pushButton } from "osmium-ui";
-import { alertOpen, setAlertBounds, setAlertSound, showAlert } from "./alert.js";
+import { alertBoxIn, alertOpen, alertWidth, setAlertBounds, setAlertSound,
+         showAlert } from "./alert.js";
+import { swallowContextMenu } from "./contextmenu.js";
+import { LONG_PRESS_MS, MOVE_TOLERANCE_PX, touchDecision, touchStart }
+  from "./touchgesture.js";
+import type { TouchGesture } from "./touchgesture.js";
 import { recentTaps, shouldScold } from "./scold.js";
-import { backfillStarterSounds, launchOffer, showWelcome }
+import { DROP_SOUNDS_MAX, importTankDecision } from "./dropcap.js";
+import { backfillStarterSounds, launchOffer, showWelcome, welcomeGate }
   from "./welcome.js";
+import type { StarterOffer } from "./welcome.js";
 import { clampDecorCopies, decorCopyRoom, decorRefusal, fetchAddon,
-         importAddon, installProblem,
+         importAddon, installCancelReason, installProblem,
          mountImportPanel, orphanedSounds, recordAddon,
-         qualifySoundItemName, isListed, isSavedAddon, sceneryFix,
+         qualifySoundItemName, isListed, sceneryFix,
          usablePacks,
          usableProblem, COLLECTIONS, isArchiveUrl }
   from "./import.js";
 import { SWAY_AMP, SWAY_BANDS, swayOffset } from "./sway.js";
+import { fitThenReplace } from "./sceneryfit.js";
 import { fileSoundRecords, qualifySoundNames } from "../core/data/snd.js";
-import { isLocalPack, LOCAL_PREFIX, localPacks, packDelete, packGet, packHas,
-         packPut,
+import { isLocalPack, LOCAL_PREFIX, localPacks, packDelete, packPut, packGet, packHas,
          sndsGet, sndsMerge, sndsRemove } from "./store.js";
-import { coverCrop, decorCanvases, gravelKey, imageCanvas,
+import { azpackName, azpackStorageKey, zipFiles, unzipFiles, readUnzipped }
+  from "./azpackstore.js";
+import { coverCrop, decorCanvases, gravelKey, gravelStripHeight, imageCanvas,
          isBackdropImage, isGravelImage,
          previewOf, sizedDecorCanvases, soundIcon, swimCanvas }
   from "./render.js";
@@ -77,24 +98,40 @@ import { placeItem, tankFit } from "./tanklayout.js";
 import type { TankLayout } from "../core/data/azn.js";
 import type { Footprint } from "./arrange.js";
 import { spotlightAlive } from "./spotlight.js";
-import { THERMO_H, THERMO_W, thermoCanvas, thermoTip }
+import { nextInfoFish } from "./infocycle.js";
+import { mountAnnouncer } from "./announce.js";
+import { THERMO_H, THERMO_W, thermoCanvas, thermoTip, sharedTempBand }
   from "./thermometer.js";
+import { idealBand, thermoReading, THERMO_MOVE_PX, THERMO_PRESS_MS }
+  from "./thermoread.js";
 import { decodeImage } from "./decode.js";
 import { bootActive, bootPhase, drawBoot, fadeProgress, paradeIcon }
   from "./boot.js";
+import { watchDevicePixelRatio } from "./resolution.js";
+import { CardBox } from "./cardbox.js";
 import { acceptsTankIntent, fishThumbKey, inNativeShell, openBus }
   from "./bus.js";
-import { claimTank } from "./tankclaim.js";
+import { applyKeepScreenOn, applyKeepScreenOnToShell, inAndroidShell,
+         readKeepScreenOn }
+  from "./keepscreen.js";
+import { claimTank, LEASE_TTL_MS } from "./tankclaim.js";
+import { watchElementSize } from "./relayout.js";
+import { autosaveDue, autosaveLabel, autosaveSummary, autosavesInTimeOrder,
+         clearUnreadable, installSave, isNewerSave, localStore, pushAutosave,
+         readAutosaves, readRaw, SAVE_KEY, stashUnreadable,
+         UNREADABLE_KEY, writeSave, writeSaveGivingUpRing }
+  from "./tanksave.js";
 import { docOpen, menuOpen, mountTankMenuBar, openClientWindow }
   from "./menubar.js";
 import { stateLabel } from "./overviewmodel.js";
 import { DIARY_LIMIT, sanitizeDiary } from "./diary.js";
-import type { DiaryEntry } from "./diary.js";
-import { crtClientToTank, crtTankToClient, initCrt, sanitizeCrtConfig }
+import { crtClientToTank, crtTankToClient, initCrt, pictureSource,
+         sanitizeCrtConfig }
   from "./crt.js";
 import { bubbleOffset, bubblePops, drawAir, drawBubblePop, drawCausticSurface,
-         drawBubbles, drawFood, drawLaser, drawLight, drawMurk,
-         drawRefraction, drawSurface, drawTorch, feedPinch, feedRoom, keepTorch,
+         drawBubbles, drawFood, drawLaser, drawLight, drawMurk, drawNight,
+         drawRefraction, drawSurface, drawTorch, feederPinch, feedPinch,
+         feedRoom, keepTorch,
          paintSmudges, smudgePrint, sunFactor, tapBubble, torchShows }
   from "./water.js";
 import { disturbSurface, newSurface, surfaceLine, SURFACE_W, tickSurface }
@@ -123,18 +160,45 @@ const canvas = document.getElementById("tank") as HTMLCanvasElement;
 const ctx = canvas.getContext("2d")!;
 ctx.imageSmoothingEnabled = false;
 
+// What a key or menu command did, for a screen reader: the canvas
+// paints the answer (pellets, the pause banner, the lamp), but a
+// non-visual user cannot see it. A polite, visually-hidden live
+// region speaks the outcome instead. Mounted here, before the launch
+// restore below calls setCrt, and kept mounted so a message that
+// arrives while it is empty is still announced.
+const sayEl = document.createElement("div");
+sayEl.id = "say"; // addressable for tests and aria-labelledby
+sayEl.setAttribute("role", "status");
+sayEl.setAttribute("aria-live", "polite");
+sayEl.setAttribute("aria-atomic", "true");
+sayEl.style.cssText = "position:absolute;width:1px;height:1px;" +
+  "overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);" +
+  "white-space:nowrap";
+document.body.appendChild(sayEl);
+const say = mountAnnouncer(sayEl);
+// False while the module still evaluates: the launch restore calls
+// setCrt, and a restored setting is not a command to announce.
+let announceReady = false;
+
 // Alerts sit on the machine's desktop — the screen rect inside the
 // case — the way a Mac's alerts sat on its screen, instead of
 // overhanging the monitor the tank lives in (a 340 px standard alert
-// over a 320 px Plus-case tank at browser sizes).
+// over a 320 px Plus-case tank at browser sizes). A window shrunk far
+// enough has no room for that: alertBoxIn hands the alert the whole
+// viewport (over the case) once the screen cannot hold a readable
+// dialog, and before the first layout too, when the screen's zero rect
+// would squeeze the alert to nothing.
 const alertScreenEl = document.getElementById("screen");
 if (alertScreenEl)
   setAlertBounds(() => {
-    // Before the first layout (or in markup without a sized screen) a
-    // zero rect would squeeze the alert to nothing — fall back to the
-    // whole viewport instead.
     const r = alertScreenEl.getBoundingClientRect();
-    return r.width > 0 && r.height > 0 ? r : null;
+    // alertBoxIn drops screens too narrow for a readable dialog; the
+    // height floor catches screens too short for the button row — the
+    // .alertbody scroll wrapper handles tall text, but below this the
+    // buttons themselves would not fit. The zero rect of the not-yet-
+    // laid-out screen falls here too and gets the viewport.
+    if (r.height < 120) return null;
+    return alertBoxIn(r);
   });
 
 // The loop only draws after a sim tick; requestPaint() asks for one draw
@@ -175,70 +239,159 @@ function liftStaleSpotlight(): boolean {
 // localStorage. Add-ons are re-imported on launch — archives are
 // immutable per URL so the same packs come back, in install order, so
 // each fish's saved sheetIdx still points at the right sprite sheet.
-const SAVE_KEY = "finsical:tank";
 /** A sentence an import leaves for the tank it launches, said once. */
 const IMPORT_NOTE_KEY = "finsical:importNote";
 const IMPORT_NOTE_TEXT = "Photos aren't part of a tank file, so the " +
   "imported tank has no photo backdrop.";
-interface SavedTank {
-  // v=1 predates fish spawning on install: its addons list can hold fish
-  // packs the roster never gained. v=2 rosters are authoritative.
-  v: 1 | 2;
-  tickCount: number;
-  waterQuality: number;
-  fish: Partial<Fish>[];
-  addons: Importable[];
-  /** The chosen scenery (see sceneryChoice) — add-on urls. */
-  scenery?: SceneryChoice;
-  /** Water, equipment and medicine (core/aquarium); absent in saves
-   * from before the life model, which start with fresh aged water. */
-  aquarium?: SavedAquarium;
-  /** When this was saved (ms since 1970): the time the tank was away,
-   * which the aquarium catches up on the next launch. */
-  savedAt?: number;
-  /** Each installed fish pack's care needs, by pack url, so catch-up
-   * can run before the packs themselves have restored. */
-  care?: Record<string, SpeciesCare>;
-  journal?: DiaryEntry[];
+
+// The storage mechanics (keys, whether a write landed) live in
+// web/tanksave.ts; SAVE_KEY is imported from there.
+/** Parse a raw save only when this build can read all of it: a valid
+ * tank whose add-ons all passed the shape check. */
+function wholeTank(raw: string | null): SavedTank | null {
+  if (raw === null) return null;
+  try {
+    const obj = JSON.parse(raw) as { addons?: unknown[] } | null;
+    const t = parseTank(obj);
+    return t && t.addons.length === obj?.addons?.length ? t : null;
+  } catch { return null; }
 }
-/** The structural check shared by loadTank and tank-file import:
- * unknown keys ride along — save fields this build doesn't know yet
- * belong to a newer version, not to us. */
-function parseTank(raw: unknown): SavedTank | null {
-  const s = raw as SavedTank;
-  if ((s?.v !== 1 && s?.v !== 2) ||
-      !Array.isArray(s.fish) || !Array.isArray(s.addons))
-    return null;
-  // Fish entries only need to be objects: the restore path's filter +
-  // restoredFish drop or clamp anything malformed. Add-on records
-  // are fetched by URL, so a malformed one is dropped here; it must
-  // not cost the whole tank.
-  const addons = s.addons.filter(isSavedAddon);
-  if (addons.length < s.addons.length)
-    console.warn("tank save: dropped",
-                 s.addons.length - addons.length, "malformed add-on(s)");
-  return { ...s, addons };
+/** True for the whole session when SAVE_KEY holds a save from a newer
+ * Finsical (a numeric v above SAVE_VERSION): this build shows a new
+ * tank instead and lets nothing write over that save — not pagehide,
+ * not Revert, not Import. */
+// Set by a tank import before it reloads: the pagehide /
+// visibilitychange handlers would otherwise save the OLD tank over
+// the freshly imported SAVE_KEY during unload.
+let suppressSave = false;
+let saveIsNewer = false;
+/** True when SAVE_KEY reloads clean but the sidecar still holds a save
+ * from a newer Finsical — an older build replaced the live save
+ * after the newer one was kept aside. The copy stays until a build
+ * that can read it saves over SAVE_KEY. */
+let newerKeptAside = false;
+/** Raw sidecar of a newer tank this build can read and that is newer
+ * than the clean save in SAVE_KEY: offered once at launch to the owner
+ * until they choose Use Newer Tank or Keep This Tank. */
+let sidecarOffer: string | null = null;
+/** The words for that situation, at launch and again at Import. */
+const NEWER_SAVE_TEXT =
+  "This tank was saved by a newer Finsical. This version can't read " +
+  "it, shows a new tank and will not save over it. Update Finsical.";
+function alertNewerSave(): void {
+  showAlert({
+    icon: "caution",
+    text: NEWER_SAVE_TEXT,
+    buttons: [{ title: "OK", default: true, cancel: true }],
+  });
 }
+/** The words when an older Finsical replaced the live save and the
+ * newer tank is still kept aside. */
+const REPLACED_NEWER_SAVE_TEXT =
+  "An older Finsical replaced this tank. The tank a newer Finsical " +
+  "saved is kept aside. Update Finsical to get it back.";
+function alertReplacedNewerSave(): void {
+  showAlert({
+    icon: "caution",
+    text: REPLACED_NEWER_SAVE_TEXT,
+    buttons: [{ title: "OK", default: true, cancel: true }],
+  });
+}
+/** Install the readable newer sidecar as the live save: the present
+ * tank goes to the backup (installSave), the sidecar becomes SAVE_KEY,
+ * and only after that write succeeds is the sidecar cleared. */
+function useNewerTank(raw: string): void {
+  if (!claim.owned || sidecarOffer !== raw || suppressSave) return;
+  if (installSave(saveStore, raw) === "failed") {
+    showAlert({
+      icon: "caution",
+      text: "The newer tank couldn't be saved — storage is full or " +
+            "blocked. Both tanks are still here.",
+      buttons: [{ title: "OK", default: true, cancel: true }],
+    });
+    return;
+  }
+  clearUnreadable(saveStore);
+  sidecarOffer = null;
+  // Reload fires pagehide/visibilitychange, whose saveTank calls
+  // would overwrite the installed newer tank with the older one.
+  suppressSave = true;
+  location.reload();
+}
+/** One alert at launch, owning window only, with a choice: Use Newer
+ * Tank replaces the current save (keeping it in the backup); Keep This
+ * Tank deletes the sidecar only when pressed. Closing the page without
+ * an answer keeps the sidecar and offers again next launch. */
+function offerNewerTank(raw: string): void {
+  showAlert({
+    icon: "caution",
+    text: "An older Finsical replaced this tank. The tank a newer " +
+          "Finsical saved is still here.",
+    buttons: [
+      { title: "Use Newer Tank", action: (alert) => {
+        alert.close();
+        useNewerTank(raw);
+      } },
+      { title: "Keep This Tank",
+        action: (alert) => {
+          alert.close();
+          if (!claim.owned || sidecarOffer !== raw || suppressSave) return;
+          sidecarOffer = null;
+          clearUnreadable(saveStore);
+        } },
+    ],
+  });
+}
+const claim = claimTank(() => {
+  suppressSave = true;
+  location.reload();
+}, undefined, undefined, inNativeShell() || inAndroidShell() ? "shell" : "browser");
+const saveStore = localStore();
 function loadTank(): SavedTank | null {
-  let raw: string | null = null;
+  const raw = readRaw(saveStore, SAVE_KEY);
+  if (raw === null) return null;
+  // A newer Finsical wrote this save. Show a new tank and keep the
+  // original aside — and via saveIsNewer this session never writes
+  // over it, so the sidecar is never cleared while SAVE_KEY still
+  // holds it. The tank survives until Finsical is updated.
+  if (isNewerSave(raw)) {
+    saveIsNewer = true;
+    console.warn("tank save is from a newer Finsical; kept as",
+                 UNREADABLE_KEY);
+    if (claim.owned) stashUnreadable(saveStore, raw);
+    return null;
+  }
   let s: SavedTank | null = null;
   try {
-    raw = localStorage.getItem(SAVE_KEY);
-    if (raw === null) return null;
     const obj = JSON.parse(raw) as { addons?: unknown[] } | null;
     s = parseTank(obj);
-    // Whole and intact: nothing to keep aside.
-    if (s && s.addons.length === obj?.addons?.length) return s;
+    // Whole and intact: nothing to keep aside — except a newer
+    // Finsical's copy still kept aside after an older build replaced
+    // SAVE_KEY. Keep a copy from a version this build cannot read yet
+    // until Finsical is updated; keep a whole copy this build can read
+    // when it is newer than the live save and offer it at launch.
+    // A sidecar of the same or lower version is stale and dropped.
+    if (s && s.addons.length === obj?.addons?.length) {
+      const sidecarRaw = readRaw(saveStore, UNREADABLE_KEY);
+      if (isNewerSave(sidecarRaw)) {
+        newerKeptAside = true;
+      } else {
+        const sidecar = wholeTank(sidecarRaw);
+        if (sidecar !== null && sidecar.v > s.v)
+          sidecarOffer = sidecarRaw;
+        else if (claim.owned)
+          clearUnreadable(saveStore);
+      }
+      return s;
+    }
   } catch { /* unreadable: handled below */ }
-  if (raw === null) return null;
   // What loads here saves over SAVE_KEY on the first event or
   // pagehide. Keep the original aside when any of it was unreadable,
   // so a parser bug or a corrupt write can't destroy the user's tank
   // (or some of its add-ons) for good.
   console.warn("tank save not fully readable; kept as",
                SAVE_KEY + ".unreadable");
-  try { localStorage.setItem(SAVE_KEY + ".unreadable", raw); }
-  catch { /* best-effort */ }
+  if (claim.owned) stashUnreadable(saveStore, raw);
   return s;
 }
 const saved = loadTank();
@@ -247,8 +400,8 @@ const installedAddons: Importable[] = (saved?.addons ?? []).map(sceneryFix);
  *  it belongs to the launch it was written for. */
 const importNote = ((): string | null => {
   try {
-    const note = localStorage.getItem(IMPORT_NOTE_KEY);
-    if (note !== null) localStorage.removeItem(IMPORT_NOTE_KEY);
+    const note = sessionStorage.getItem(IMPORT_NOTE_KEY);
+    if (note !== null) sessionStorage.removeItem(IMPORT_NOTE_KEY);
     return note;
   } catch { return null; }
 })();
@@ -277,7 +430,6 @@ function skipBoot(): void {
 // showing, so a chosen pack that can't restore on one launch doesn't
 // lose its place to whatever the restore chain showed instead.
 type SceneryKind = "backdrop" | "gravel";
-type SceneryChoice = Partial<Record<SceneryKind, string>>;
 const sceneryChoice: SceneryChoice = {};
 for (const kind of ["backdrop", "gravel"] as const) {
   const url: unknown = (saved?.scenery as SceneryChoice | undefined)?.[kind];
@@ -303,7 +455,8 @@ const simSeed = seedPinned
 // console.log, not debug — Chrome's default filter hides Verbose.
 console.log("tank sim seed:", simSeed);
 const sim = new Sim(TANK, simSeed);
-const audio = new TankAudio();
+const audio = new TankAudio(async (name) =>
+  (await sndsGet())?.find((record) => record.name === name)?.wav);
 // A Mac OS 8 alert brought its own beep (SysBeep); so does ours —
 // the game's caution sound when installed, the classic synthesized
 // beep when it isn't.
@@ -340,12 +493,60 @@ function syncAudioHint(): void {
   const hide = !audio.blocked || zen || bootT0 !== null;
   if (audioHint.hidden !== hide) audioHint.hidden = hide;
 }
+
+// The empty-tank hint (web/emptyhint.ts): a quiet line centered on the
+// glass when the tank holds no fish and no real (non-placeholder) fish
+// has ever been added. Placeholder stand-ins arrive on their own, so
+// they don't count as knowing how to stock the tank; once a real fish
+// has been present, the hint is earned and never returns. Runs every
+// frame like syncAudioHint; the DOM write only happens on change.
+const emptyHintEl = document.createElement("div");
+emptyHintEl.id = "emptyhint";
+emptyHintEl.setAttribute("role", "status");
+emptyHintEl.textContent = EMPTY_HINT_TEXT;
+emptyHintEl.hidden = true;
+document.getElementById("screen")!.appendChild(emptyHintEl);
+
+/** Set once a real fish has been in the tank; the hint never returns
+ * after that. Storage is best-effort — a blocked store just means the
+ * hint can reappear for a tank that had fish, a minor annoyance. */
+const EVER_REAL_FISH_KEY = "finsical:everRealFish";
+let everRealFish = (() => {
+  try { return localStorage.getItem(EVER_REAL_FISH_KEY) === "1"; }
+  catch { return false; }
+})();
+
+/** Record that a real fish has been present, if one is. Called every
+ * frame; cheap because it early-returns once the flag is set. */
+function noteRealFish(): void {
+  if (everRealFish) return;
+  if (!sim.fish.some(isRealFish)) return;
+  everRealFish = true;
+  try { localStorage.setItem(EVER_REAL_FISH_KEY, "1"); } catch {}
+}
+
+let lastEmptyHintVisible = false;
+function syncEmptyHint(): void {
+  noteRealFish();
+  const visible = emptyHintVisible(sim.fish.length, everRealFish) &&
+    !alertOpen() && bootT0 === null && !zen;
+  if (visible !== lastEmptyHintVisible) {
+    lastEmptyHintVisible = visible;
+    emptyHintEl.hidden = !visible;
+  }
+}
 if (saved) {
   // Storage is untrusted: a negative or fractional tick count would
   // re-persist and skew the day cycle.
   if (Number.isFinite(saved.tickCount))
     sim.tickCount = Math.max(0, Math.trunc(saved.tickCount));
   if (saved.aquarium) sim.restoreAquarium(saved.aquarium);
+  // Decor art restores asynchronously, after the first life catch-up
+  // has already run. Seed the plants' last measured area now; syncCover
+  // replaces it with live geometry as each piece lands or leaves.
+  if (typeof saved.plantArea === "number" &&
+      Number.isFinite(saved.plantArea))
+    sim.plantArea = Math.max(0, saved.plantArea);
 }
 // Species care by pack url: from the save now, from each pack as it
 // (re)installs. Fish without a known pack get the stand-in's needs.
@@ -383,6 +584,18 @@ let waterChangeCfg: WaterChange = (() => {
 // postState() reads it and runs during module eval.
 const LIGHTING_KEY = "finsical:lighting";
 let lighting: Lighting = sanitizeLighting(readJsonPreference(LIGHTING_KEY));
+// Keep screen on (Android): off unless saved on. Boot only reads the
+// flag and hands it to the shell — writing at start would kill the page
+// when the store is full or forbidden — so a relaunched app comes back
+// the way it was left without a start-up write. The flag is written only
+// when the owner changes the switch.
+let keepScreenOn = readKeepScreenOn();
+applyKeepScreenOnToShell(keepScreenOn);
+function setKeepScreenOn(on: boolean): void {
+  keepScreenOn = on;
+  applyKeepScreenOn(on);
+  postState();
+}
 const minutesOfDay = (d: Date): number =>
   d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60;
 function syncLight(now: Date): void {
@@ -429,17 +642,64 @@ if (roster.length || keepEmpty) {
 const pristine = placeholderIds.size > 0 &&
   placeholderIds.size === sim.fish.length && installedAddons.length === 0;
 
+// ---- sit report (W-18) ---------------------------------------------------
+// After more than a day away, one small window tells what the catch-up
+// did, in a neighbour's voice (web/sitreport.ts). Frame 0's runLife
+// replays the whole absence and raises the aquarium events, which are
+// diverted here; the sim events it raised (births) drain in tickSim and
+// are collected while the report is pending — the show gate waits for
+// that queue to empty, because a frame can run no tick at all. Every
+// line is built from these recorded facts and the live readings —
+// nothing is invented, and no save field changes.
+const sitAwayMs = saved && typeof saved.savedAt === "number" &&
+  Number.isFinite(saved.savedAt) ? Date.now() - saved.savedAt : 0;
+const sitHadRoster = roster.length > 0;
+// -1: no report due, or already shown; 0: the catch-up frame; 1 and up:
+// collecting, waiting for the event queue to drain and a clear moment.
+let sitFrame = sitDue(sitAwayMs, sitHadRoster) ? 0 : -1;
+let sitShown = false;
+const sitEvents: SitEvent[] = [];
+const sitSavedMinutes = saved?.aquarium &&
+  typeof saved.aquarium.minutes === "number" ? saved.aquarium.minutes : null;
+
 // ---- life clock and notices --------------------------------------------
 // Fish that die, fall sick or recover are announced like the original's
 // event dialogs; a burst (a long catch-up) folds into one notice.
 const pendingNotices: string[] = [];
 function collectEvents(): void {
   const ev = sim.aquarium.events.splice(0);
+  let feeds = 0;
   for (const e of ev) {
+    if (e.kind === "feed") { feeds++; continue; }
     if (e.kind === "recovered") audio.recovery();
     const f = sim.fish.find((x) => x.id === e.fish);
-    pendingNotices.push(eventText(e, f?.name || f?.species || "A fish"));
+    const name = f?.name || f?.species || "A fish";
+    const text = eventText(e, name);
+    // The diary keeps what the notices only pass by: a fish falling
+    // ill, getting better or dying, named as its keeper knows it and
+    // with its cause — written here, in the same frame as the event and
+    // before this call's saveTank, so a pagehide save right after a
+    // long catch-up still persists the diary line (#608). A death is
+    // noted here rather than from the swimmer's "dead" transition, so
+    // the cause is at hand. This stands BEFORE the sit-report branch:
+    // frame 0's `continue` must not take a death after an absence of
+    // more than a day out of the diary (#558 x #608/#575).
+    recordMilestone(text, e.fish);
+    if (sitFrame === 0) {
+      // Frame 0's runLife replayed the whole absence: the sit report
+      // tells these in its own voice instead of the folded notice.
+      sitEvents.push({ kind: e.kind, name,
+        detail: e.kind === "died" ? causeName(e.cause)
+                                  : diseaseName(e.disease) });
+      continue;
+    }
+    pendingNotices.push(text);
   }
+  // The feeder trips on the aquarium's own clock, so it agrees with hunger
+  // at any speed and resumes mid-cycle after a restore. A catch-up burst
+  // still drops one pinch — feederDrop's in-water cap keeps it from piling.
+  if (feeds && autoFeed && sim.fish.length)
+    feederDrop(); // it looks before it feeds: gravel clear, fish hungry
   if (ev.length) { requestPaint(); saveTank(); }
 }
 function showNotices(): void {
@@ -447,6 +707,47 @@ function showNotices(): void {
   // water instead of popping over the desktop.
   if (!pendingNotices.length || alertOpen() || bootActive(bootT0)) return;
   showAlert({ icon: "note", text: noticeText(pendingNotices.splice(0)),
+              buttons: [{ title: "OK", default: true, cancel: true }] });
+}
+
+/** The sit report: one small window after a long absence, shown once
+ *  the two collection frames have passed and no other window owns the
+ *  screen. Return closes it (the default button). */
+function maybeShowSitReport(): void {
+  if (sitFrame < 2 || sitShown) return;
+  if (!claim.owned) { sitFrame = -1; return; } // a spectator tab stays quiet
+  if (alertOpen() || bootActive(bootT0)) return;
+  // The catch-up's sim events (births above all) drain in tickSim, and
+  // a frame can run no tick at all: wait for the queue to empty so
+  // every event is collected before the report is built.
+  if (sim.events.length) return;
+  sitShown = true;
+  sitFrame = -1;
+  const a = sim.aquarium;
+  const r = waterReadings(a.water);
+  const live = sim.fish.filter((f) => f.state !== "dead");
+  const lines = sitReportLines({
+    awayMs: sitAwayMs,
+    paused,
+    events: sitEvents,
+    agedMinutes: sitSavedMinutes == null ? null : a.minutes - sitSavedMinutes,
+    hadRoster: sitHadRoster,
+    feederOn: autoFeed,
+    begging: live.filter((f) => sim.isBegging(f)).length,
+    liveCount: live.length,
+    water: { chlorine: r.chlorine, ammonia: r.ammonia, nitrate: r.nitrate,
+             filterDirt: a.filter.dirt, oxygenDeficit: a.oxygenDeficit(),
+             temp: a.water.temp, heaterTarget: a.heater.target },
+  }, makeRng(simSeed ^ 0x51f7));
+  if (!lines.length) return;
+  // The report runs longer than a notice: on a machine screen too
+  // small to hold it, it takes the whole viewport instead of the
+  // desktop, where it is never cut off (web/sitreport.ts measures the
+  // threshold). Omitting `bounds` keeps the host's wired placement.
+  const screen = alertScreenEl?.getBoundingClientRect();
+  const small = !screen || !sitFitsScreen(screen.width, screen.height);
+  showAlert({ icon: "note", text: lines.join("\n"),
+              ...(small ? { bounds: null } : {}),
               buttons: [{ title: "OK", default: true, cancel: true }] });
 }
 /** Run the aquarium up to now. Paused, time stands still (the
@@ -464,12 +765,12 @@ function runLife(): void {
 // tank view-only — sim and render still go, but nothing saves and no
 // bus message is answered — until the owner's lease lapses or its
 // pagehide releases it, then reloads to take over.
-const claim = claimTank(() => location.reload()); // lease stolen
-                                                  // mid-session
-const tankOwner = claim.owned;
+// Lease stolen mid-session: stop saving before the reload — its
+// pagehide/visibilitychange saves would write this tab's older tank
+// over the new owner's.
 /** Local view controls may change; only the owner persists shared preferences. */
 function savePreference(key: string, value: string): void {
-  if (!tankOwner) return;
+  if (!claim.owned) return;
   try { localStorage.setItem(key, value); }
   catch { /* storage unavailable */ }
 }
@@ -487,16 +788,30 @@ function readJsonPreference(key: string): unknown {
   try { return JSON.parse(localStorage.getItem(key) ?? "null"); }
   catch { return null; /* storage or JSON: defaults */ }
 }
-if (!tankOwner) {
+if (!claim.owned) {
   setInterval(() => { if (claim.ownerGone()) location.reload(); },
               1_500);
-  showAlert({
-    icon: "note",
-    text: "Finsical is already open in another window. This copy is " +
-          "view only — it won't save.",
-    buttons: [{ title: "OK", default: true, cancel: true }],
-  });
+  // A crashed owner's lease still reads fresh for up to LEASE_TTL_MS,
+  // and this tab takes over as soon as it lapses (the poll above
+  // reloads into the claim) — so only an owner still missing after
+  // that gets the notice. A web-process crash mustn't flash "already
+  // open" on its own reloaded window.
+  setTimeout(() => {
+    if (!claim.owned && !claim.ownerGone())
+      showAlert({
+        icon: "note",
+        text: "Finsical is already open in another window. This copy is " +
+              "view only — it won't save.",
+        buttons: [{ title: "OK", default: true, cancel: true }],
+      });
+  }, LEASE_TTL_MS + 500);
 }
+// A save from a newer Finsical is unreadable here: say so at launch,
+// before anything can change. If an older build replaced the live
+// save, say that the newer tank is still kept aside.
+if (saveIsNewer) alertNewerSave();
+else if (newerKeptAside) alertReplacedNewerSave();
+else if (claim.owned && sidecarOffer !== null) offerNewerTank(sidecarOffer);
 
 /** `rec` as saved: a decor record carries where each of its copies
  * stands, in tank order. A record with no copies in the tank (its pack
@@ -517,13 +832,10 @@ function tankSnapshot(): SavedTank {
     aquarium: sim.aquarium.toJSON(),
     savedAt: lifeClock,
     care: Object.fromEntries(careByPack),
+    plantArea: sim.plantArea,
     journal: [...journal],
   };
 }
-// Set by a tank import before it reloads: the pagehide /
-// visibilitychange handlers would otherwise save the OLD tank over
-// the freshly imported SAVE_KEY during unload.
-let suppressSave = false;
 // A bfcache restore brings back the pre-import page: clearing the
 // flag would let its stale tank overwrite the imported SAVE_KEY on
 // the next visibilitychange, so reload into the imported tank —
@@ -531,13 +843,100 @@ let suppressSave = false;
 window.addEventListener("pageshow", (e) => {
   if (e.persisted && suppressSave) location.reload();
 });
-function saveTank(): void {
-  // A spectator never writes the shared save.
-  if (suppressSave || !tankOwner) return;
-  try {
-    localStorage.setItem(SAVE_KEY, JSON.stringify(tankSnapshot()));
-  } catch { /* storage unavailable — the tank still runs */ }
+/** Set while a save write has failed and its caution is up; a later
+ * success re-arms it, so each failure streak warns once. */
+let saveWarned = false;
+/** Tell the keeper the tank is not being persisted — a full or blocked
+ * store must never pass silently, or a quit would drop the tank with no
+ * word. Once per failure streak, and never stacked on an open alert. */
+function noteSaveFailure(): void {
+  if (saveWarned || alertOpen()) return;
+  saveWarned = true;
+  console.warn("tank save failed: storage is full or blocked");
+  showAlert({
+    icon: "caution",
+    text: "Finsical couldn't save the tank — storage is full or " +
+          "blocked. The aquarium keeps running, but nothing is kept " +
+          "when it closes. Use Export Tank… to keep a copy.",
+    buttons: [{ title: "OK", default: true, cancel: true }],
+  });
+}
+/** Persist the tank; true when SAVE_KEY now holds a current save. A
+ * spectator never writes the shared save and reports false, so a caller
+ * waiting on the answer (the shells' quit save) never mistakes it for a
+ * landed write. */
+function saveTank(): boolean {
+  if (suppressSave) return true; // the import flow wrote SAVE_KEY itself
+  // A save from a newer Finsical stays untouched for the whole session
+  // — pagehide and the periodic save included. False tells the shells
+  // the quit save did not land either.
+  if (saveIsNewer) return false;
+  // The launch offer is still waiting for a choice: do not promote or
+  // overwrite the save the newer sidecar is compared against.
+  if (sidecarOffer !== null) return false;
+  // Ask the live claim, not the start-time boolean: a tab that just
+  // lost its lease (and is reloading because of it) must not write the
+  // shared save — a spectator never does either.
+  if (!claim.owned) return false;
+  const json = JSON.stringify(tankSnapshot());
+  // The tank matters more than its autosaves: if the ring leaves no
+  // room, give it up (keeping the newest entries that still fit) and
+  // write the tank again.
+  const ok = writeSaveGivingUpRing(saveStore, json);
+  if (ok) {
+    saveWarned = false;
+    autosave(json);
+  } else noteSaveFailure();
   postState(); // panel keeps fresh state even if persistence is off
+  return ok;
+}
+
+// ---- autosaves (Tank ▸ Revert to…) --------------------------------------
+// A ring of the last snapshots in localStorage (web/tanksave.ts), pushed
+// at most this often — the snapshot changes with every fish move, so a
+// time throttle keeps the ring a history rather than a blur — and always
+// before a destructive op, which passes force.
+const AUTOSAVE_EVERY_MS = 5 * 60_000;
+let lastAutosaveAt = 0;
+/** Push one snapshot; false when the write didn't land (full or
+ * blocked store). A non-forced push is throttled by autosaveDue —
+ * a clock set back counts as the interval having passed, so it can't
+ * freeze the ring. */
+function autosave(json: string, force = false): boolean {
+  const now = Date.now();
+  if (!autosaveDue(now, lastAutosaveAt, force, AUTOSAVE_EVERY_MS))
+    return true; // throttled: nothing to write
+  if (!pushAutosave(saveStore, json, now)) return false;
+  lastAutosaveAt = now;
+  return true;
+}
+
+/** The words when the "as it was" copy could not be written. */
+const NO_COPY_TEXT =
+  "Finsical couldn't keep a copy of the tank as it was: storage is " +
+  "full or blocked.";
+function canReplace(): boolean {
+  return claim.owned && !suppressSave && !saveIsNewer && sidecarOffer === null;
+}
+
+/** Snapshot the tank as it is, then run `step`. When the store has no
+ * room for the copy, ask first — Empty Tank, Remove, Revert and fish
+ * removal go on without the copy only when the owner says so. */
+function withCopyThen(step: () => void): void {
+  if (!canReplace()) {
+    if (saveIsNewer) alertNewerSave();
+    return;
+  }
+  if (autosave(JSON.stringify(tankSnapshot()), true)) { step(); return; }
+  showAlert({
+    icon: "caution",
+    text: NO_COPY_TEXT,
+    buttons: [
+      { title: "Go ahead",
+        action: (alert) => { alert.close(); if (canReplace()) step(); } },
+      { title: "Cancel", default: true, cancel: true },
+    ],
+  });
 }
 // ---- tank files -----------------------------------------------------------
 // A .fins file is the saved-tank JSON — how an aquarium moves between
@@ -575,8 +974,28 @@ function exportedTank(): SavedTank {
            addons: snap.addons.filter((a) => a.url !== PHOTO_STORE_KEY) };
 }
 function exportTank(): void {
-  const blob = new Blob([JSON.stringify(exportedTank(), null, 2)],
-                        { type: "application/json" });
+  if (!photoInstalled()) { writeTankFile(); return; }
+  showAlert({
+    icon: "note",
+    text: "Your photo stays on this device. The tank file won’t include " +
+          "it. To use it elsewhere, drop the original photo onto the tank there.",
+    buttons: [
+      { title: "Cancel", cancel: true },
+      { title: "Export Tank", default: true,
+        action: (alert) => { alert.close(); writeTankFile(); } },
+    ],
+  });
+}
+
+function writeTankFile(): void {
+  const json = JSON.stringify(exportedTank(), null, 2);
+  // WKWebView ignores <a download>: hand the JSON to the shell for a real
+  // NSSavePanel, as takePicture hands it the PNG.
+  if (inNativeShell()) {
+    bus.post({ op: "saveTank", name: "finsical-tank.fins", json });
+    return;
+  }
+  const blob = new Blob([json], { type: "application/json" });
   const href = URL.createObjectURL(blob);
   downloadAnchor(href, "finsical-tank.fins", "revoke", 10_000);
 }
@@ -589,9 +1008,22 @@ document.body.appendChild(tankFile);
 tankFile.addEventListener("change", () => {
   const f = tankFile.files?.[0];
   tankFile.value = ""; // picking the same file twice must re-fire
-  if (!f || !tankOwner) return;
-  // A sentence an earlier import left belongs to that launch only.
-  try { localStorage.removeItem(IMPORT_NOTE_KEY); } catch { /* best-effort */ }
+  if (!f) return;
+  // A view-only copy can't take an import — say so instead of dropping
+  // the picked file on the floor. Same words as #528's view-only tab;
+  // the live check also refuses a tab that has just lost its lease.
+  if (!claim.owned) {
+    showAlert({
+      icon: "note",
+      text: "Finsical is already open in another window. This copy is " +
+            "view only — it can't import a tank.",
+      buttons: [{ title: "OK", default: true, cancel: true }],
+    });
+    return;
+  }
+  // Importing over a newer Finsical's save would destroy it — refuse
+  // with the same words as at launch.
+  if (saveIsNewer) { alertNewerSave(); return; }
   // A saved tank is a few KB of JSON; anything bigger isn't one, and
   // a huge file would freeze the tab in JSON.parse before parseTank
   // ever saw it.
@@ -602,6 +1034,8 @@ tankFile.addEventListener("change", () => {
     return;
   }
   void f.text().then((text) => {
+    // Reading the file can outlive the window's lease.
+    if (!claim.owned || suppressSave || saveIsNewer || sidecarOffer !== null) return;
     const parsed = parseTank(JSON.parse(text));
     if (!parsed) {
       showAlert({ icon: "caution",
@@ -620,30 +1054,22 @@ tankFile.addEventListener("change", () => {
       delete parsed.scenery.backdrop;
     // The launch path does the rest: roster, add-ons, scenery. Write
     // and reload rather than swap a live tank out from under the sim.
-    try {
-      // Keep the outgoing tank recoverable — import has no confirm.
-      // Skip the write when there's nothing to back up: an empty
-      // string isn't valid JSON and would need special-casing later.
-      try {
-        const prior = localStorage.getItem(SAVE_KEY);
-        if (prior !== null)
-          localStorage.setItem(SAVE_KEY + ".bak", prior);
-      } catch { /* backup is best-effort */ }
-      localStorage.setItem(SAVE_KEY, JSON.stringify(parsed));
-      // The imported tank has no photo backdrop, and says so once it
-      // is up: the outgoing tank's photo leaves with it.
-      try {
-        if (namesPhoto || photoInstalled())
-          localStorage.setItem(IMPORT_NOTE_KEY, IMPORT_NOTE_TEXT);
-        else localStorage.removeItem(IMPORT_NOTE_KEY);
-      } catch { /* the note is best-effort */ }
-    } catch {
+    // The living tank joins the ring first, so Revert to… can bring
+    // it back (.bak stays as the second copy). installSave keeps the
+    // outgoing tank recoverable under .bak before writing.
+    autosave(JSON.stringify(tankSnapshot()), true);
+    if (installSave(saveStore, JSON.stringify(parsed)) === "failed") {
       showAlert({ icon: "caution",
                   text: "The tank couldn't be saved — storage is " +
                         "unavailable.",
                   buttons: [{ title: "OK", default: true, cancel: true }] });
       return;
     }
+    try {
+      if (namesPhoto || photoInstalled())
+        sessionStorage.setItem(IMPORT_NOTE_KEY, IMPORT_NOTE_TEXT);
+      else sessionStorage.removeItem(IMPORT_NOTE_KEY);
+    } catch { /* the note is best-effort */ }
     // Reload fires pagehide/visibilitychange, whose saveTank calls
     // would overwrite the import with a snapshot of the old tank.
     suppressSave = true;
@@ -654,7 +1080,100 @@ tankFile.addEventListener("change", () => {
                 buttons: [{ title: "OK", default: true, cancel: true }] });
   });
 });
-function importTank(): void { tankFile.click(); }
+function importTank(): void {
+  // A view-only tab can't import: the change handler would silently
+  // drop the pick. Say so before opening the picker. The decision is
+  // a pure function (web/dropcap.ts) so vitest can test it.
+  if (importTankDecision(claim.owned) === "view-only-alert") {
+    showAlert({ icon: "note",
+                text: "This copy of the tank is view only. Import a " +
+                      "tank from the window that owns it.",
+                buttons: [{ title: "OK", default: true, cancel: true }] });
+    return;
+  }
+  tankFile.click();
+}
+
+/** The autosave ring's entries that still parse as a tank, oldest first
+ * in time. The buffer is as untrusted as localStorage: a damaged entry is
+ * skipped, never installed. */
+function revertEntries(): { at: number; json: string }[] {
+  const out: { at: number; json: string }[] = [];
+  for (const a of readAutosaves(saveStore)) {
+    try {
+      if (parseTank(JSON.parse(a.json))) out.push(a);
+    } catch { /* damaged entry: skip, don't abort the sheet */ }
+  }
+  // A clock set back or a revert can leave the ring out of time order;
+  // the sheet reads in time order.
+  return autosavesInTimeOrder(out);
+}
+
+/** Tank ▸ Revert to…: a sheet of the ring's dated autosaves; picking one
+ * throws away everything since it. */
+const REVERT_SHEET_MAX = 10;
+function revertTank(): void {
+  // A save from a newer Finsical must not be overwritten — not even by
+  // a revert.
+  if (saveIsNewer) { alertNewerSave(); return; }
+  if (!claim.owned) {
+    showAlert({
+      icon: "note",
+      text: "Finsical is already open in another window. This copy is " +
+            "view only — it can't revert.",
+      buttons: [{ title: "OK", default: true, cancel: true }],
+    });
+    return;
+  }
+  const entries = revertEntries();
+  if (!entries.length) {
+    showAlert({
+      icon: "note",
+      text: "There's no autosave to revert to yet — the tank keeps one " +
+            "every few minutes.",
+      buttons: [{ title: "OK", default: true, cancel: true }],
+    });
+    return;
+  }
+  // Ten dated actions need the full viewport on a small machine.
+  const short = alertWidth(window.innerWidth) < 340;
+  showAlert({
+    icon: "note",
+    bounds: null,
+    text: "Revert the tank to an autosave? Everything since then is " +
+          "thrown away.",
+    buttons: [
+      ...entries.slice(-REVERT_SHEET_MAX).map((e) => ({
+        title: autosaveLabel(e.at, autosaveSummary(e.json), undefined,
+                             short),
+        action: () => revertTo(e),
+      })),
+      { title: "Cancel", cancel: true },
+    ],
+  });
+}
+
+/** Install a picked autosave the way an import installs a .fins file:
+ * the live tank joins the ring first (it stays the next revert point) —
+ * and when the store has no room for that copy, the owner is asked
+ * before the revert goes ahead. Then SAVE_KEY takes the autosave and
+ * the page reloads into it. */
+function revertTo(e: { at: number; json: string }): void {
+  withCopyThen(() => revertNow(e));
+}
+function revertNow(e: { at: number; json: string }): void {
+  if (!writeSave(saveStore, SAVE_KEY, e.json)) {
+    showAlert({ icon: "caution",
+                text: "The tank couldn't be saved — storage is " +
+                      "unavailable.",
+                buttons: [{ title: "OK", default: true, cancel: true }] });
+    return;
+  }
+  // Reload fires pagehide/visibilitychange, whose saveTank calls would
+  // overwrite the reverted SAVE_KEY with the pre-revert tank.
+  suppressSave = true;
+  location.reload();
+}
 
 window.addEventListener("pagehide", saveTank);
 // WKWebView doesn't reliably deliver pagehide on quit; it does
@@ -692,7 +1211,7 @@ function tankRect(): DOMRect {
   return canvasRect ??= canvas.getBoundingClientRect();
 }
 // The CRT canvas spans the whole glass; its box is cached the same way.
-const crtEl = document.getElementById("crt")!;
+const crtEl = document.getElementById("crt") as HTMLCanvasElement;
 let crtRect: DOMRect | null = null;
 function crtClientRect(): DOMRect {
   return crtRect ??= crtEl.getBoundingClientRect();
@@ -775,28 +1294,56 @@ function syncFeedHover(): void {
 
 // The tank's pointer handlers listen on #tank and on #crt, which
 // covers the glass while the tube draws.
-function onTankDown(e: PointerEvent): void {
-  if (bootT0 !== null) { skipBoot(); return; } // a click skips the boot
-  if (e.button !== 0) return; // ignore right/middle clicks
-  const p = tankPoint(e.clientX, e.clientY);
-  if (!p) return; // letterbox bar
-  if (alertOpen()) return; // the alert's scrim covers the tank anyway
-  audio.unlock(); // an ⌥-click is a gesture too
-  if (e.altKey) {
-    // ⌥-click is "Get Info": open the card on the fish under the
-    // pointer, or dismiss it when the water is empty.
-    const f = fishAtPoint(p);
-    if (f) openInfo(f); else closeInfo();
-    return;
-  }
-  // Arranging owns the press: it picks up a piece or does nothing, and
-  // runs paused too, since a piece's place is not sim time.
-  if (arranging) { grabDecor(e, p); return; }
-  // A paused tank ignores knocks and feeding — the ripples, splashes
-  // and pellets would freeze mid-animation and fire all at once on
-  // resume. ⌥-click Get Info above still works: the card reads the
-  // frozen sim fine.
-  if (paused) return;
+// ---- touch long-press for Get Info -------------------------------------
+// On touch screens there is no Alt key, so a long press on a fish
+// opens the Get Info card the way Option-click does with a mouse. The
+// pure decision logic lives in web/touchgesture.ts: a short tap still
+// knocks or feeds, a press that moves too far is cancelled, and the
+// lift after Get Info opens must not knock. Mouse pointers act on
+// pointerdown as before.
+interface TouchPress {
+  /** Where the press started, tank and client coordinates. */
+  point: { x: number; y: number };
+  clientX: number;
+  clientY: number;
+  /** Whether a quick release may feed/knock (false while paused). */
+  act: boolean;
+  /** The fish the finger started on. A fish may swim away while the
+   * hold is being recognized; the press still means that fish, just
+   * as an instant ⌥-click means the fish at its click. */
+  fish: Fish | null;
+  /** The press-and-hold timer, null once fired or cancelled by slop. */
+  timer: number | null;
+  /** Get Info already answered this hold: no tap on release. */
+  info: boolean;
+}
+const touchPresses = new Map<number, TouchPress>();
+let touchGesture: TouchGesture | null = null;
+/** How long a mouse press at a touch endpoint may be the browser's
+ * compatibility mouse event rather than a real mouse. WebKitGTK has
+ * shipped those even when the touch's pointerdown is cancelled. */
+const TOUCH_MOUSE_GUARD_MS = 700;
+let touchMouseGuard: { until: number; x: number; y: number } | null = null;
+function noteTouchForMouseGuard(x: number, y: number): void {
+  touchMouseGuard = {
+    until: performance.now() + TOUCH_MOUSE_GUARD_MS, x, y,
+  };
+}
+function compatibilityMousePress(e: PointerEvent): boolean {
+  if (e.pointerType !== "mouse") return false;
+  if (touchPresses.size > 0) return true;
+  const guard = touchMouseGuard;
+  return guard !== null && performance.now() < guard.until &&
+    Math.hypot(e.clientX - guard.x, e.clientY - guard.y) <=
+      MOVE_TOLERANCE_PX;
+}
+function clearTouchTimer(press: TouchPress): void {
+  if (press.timer !== null) window.clearTimeout(press.timer);
+  press.timer = null;
+}
+/** The feed-or-knock action, shared by mouse pointerdown and touch
+ * pointerup. `p` is in tank coordinates. */
+function tankPressAction(p: { x: number; y: number }): void {
   if (isFeedZone(p.x, p.y, waterline)) {
     const pellet = sim.dropFood(p.x);
     if (pellet) {
@@ -828,6 +1375,155 @@ function onTankDown(e: PointerEvent): void {
   }
   requestPaint();
 }
+
+function onTankDown(e: PointerEvent): void {
+  if (bootT0 !== null) { skipBoot(); return; } // a click skips the boot
+  if (e.button !== 0) return; // ignore right/middle clicks
+  if (compatibilityMousePress(e)) return; // an echo of a touch, not a click
+  const p = tankPoint(e.clientX, e.clientY);
+  if (!p) return; // letterbox bar
+  if (alertOpen()) return; // the alert's scrim covers the tank anyway
+  audio.unlock(); // an ⌥-click is a gesture too
+  if (e.altKey) {
+    // ⌥-click is "Get Info": open the card on the fish under the
+    // pointer, or dismiss it when the water is empty.
+    const f = fishAtPoint(p);
+    if (f) openInfo(f); else closeInfo();
+    return;
+  }
+  // Arranging owns the press: it picks up a piece or does nothing, and
+  // runs paused too, since a piece's place is not sim time.
+  if (arranging) { grabDecor(e, p); return; }
+  // The strip reads on a long press, even while paused — the hover
+  // tip reads it then too. A short tap still knocks, on release; a
+  // press that drifts was a drag and does nothing. Mouse pointers act
+  // on pointerdown as before: they can hover the reading.
+  if (e.pointerType === "touch" && e.isPrimary && overThermometer(p) &&
+      !anyOverlayOpen()) {
+    startThermoPress(e, p);
+    return;
+  }
+  if (e.pointerType === "touch") {
+    // Prevent the compatibility mouse events a browser otherwise
+    // synthesizes after touchEnd: those would feed or knock again.
+    e.preventDefault();
+    // Touch has no Alt key to borrow for Get Info. Defer the ordinary
+    // tap/feed until release; a finger that stays still long enough
+    // opens the card instead. Pausing still blocks the quick action,
+    // while the card remains readable over the frozen sim as it does
+    // for ⌥-click.
+    // Keep the release even if the finger leaves the glass. Touch has
+    // implicit capture in current browsers; making it explicit keeps the
+    // press from sticking (and mouse input blocked) where that is missing.
+    const pointerId = e.pointerId;
+    try { (e.currentTarget as HTMLElement).setPointerCapture(pointerId); }
+    catch { /* synthetic or already released pointer */ }
+    noteTouchForMouseGuard(e.clientX, e.clientY);
+    const press: TouchPress = {
+      point: p, clientX: e.clientX, clientY: e.clientY,
+      act: !paused, fish: fishAtPoint(p), timer: null, info: false,
+    };
+    touchPresses.set(pointerId, press);
+    // Only the primary touch can own the one Get Info card; extra
+    // fingers keep their plain tap/feed behavior.
+    if (e.isPrimary) {
+      touchGesture = touchStart(p.x, p.y, performance.now());
+      press.timer = window.setTimeout(() => {
+        if (touchPresses.get(pointerId) !== press) return;
+        press.timer = null;
+        const g = touchGesture;
+        if (!g) return;
+        const r = touchDecision(g, "timeout", press.point.x,
+                                press.point.y, performance.now());
+        touchGesture = r.next;
+        if (r.decision !== "long-press") return;
+        press.info = true;
+        if (press.fish && sim.fish.includes(press.fish))
+          openInfo(press.fish);
+        else closeInfo();
+      }, LONG_PRESS_MS);
+    }
+    return;
+  }
+  // A paused tank ignores knocks and feeding — the ripples, splashes
+  // and pellets would freeze mid-animation and fire all at once on
+  // resume. ⌥-click Get Info above still works: the card reads the
+  // frozen sim fine.
+  if (paused) return;
+  tankPressAction(p);
+}
+
+function onTankUp(e: PointerEvent): void {
+  const press = touchPresses.get(e.pointerId);
+  if (!press) return;
+  noteTouchForMouseGuard(e.clientX, e.clientY);
+  touchPresses.delete(e.pointerId);
+  clearTouchTimer(press);
+  if (e.isPrimary) touchGesture = null;
+  if (!press.info && press.act && !paused && !arranging && !alertOpen())
+    tankPressAction(press.point);
+}
+
+function onTankCancel(e: PointerEvent): void {
+  const press = touchPresses.get(e.pointerId);
+  if (!press) return;
+  noteTouchForMouseGuard(e.clientX, e.clientY);
+  touchPresses.delete(e.pointerId);
+  clearTouchTimer(press);
+  if (e.isPrimary) touchGesture = null;
+}
+
+// ---- the strip's long press -------------------------------------------
+// A touch press on the thermometer strip defers the knock so a long
+// press can read the strip instead — the way the Get Info long press
+// opens the card on the water. The strip check in onTankDown stays
+// first, so the reading wins over the card (the strip is on the glass,
+// in front of every fish, as tipForPoint already rules).
+let thermoPress: { pointerId: number; x: number; y: number;
+                   clientX: number; clientY: number; fired: boolean;
+                   timer: ReturnType<typeof setTimeout> } | null = null;
+
+function clearThermoPress(): void {
+  if (thermoPress) clearTimeout(thermoPress.timer);
+  thermoPress = null;
+}
+
+function startThermoPress(e: PointerEvent,
+                          p: { x: number; y: number }): void {
+  clearThermoPress();
+  // Capture pointerId now: the event object may be recycled by the
+  // time the timer fires, and a recycled event's pointerId can read
+  // as a different value.
+  const pointerId = e.pointerId;
+  const press = { pointerId, x: p.x, y: p.y, clientX: e.clientX,
+                  clientY: e.clientY, fired: false,
+                  timer: setTimeout(() => {
+    if (thermoPress !== press) return;
+    press.fired = true;
+    readThermometer({ clientX: press.clientX, clientY: press.clientY });
+  }, THERMO_PRESS_MS) };
+  thermoPress = press;
+}
+
+window.addEventListener("pointermove", (e) => {
+  const press = thermoPress;
+  if (!press || e.pointerId !== press.pointerId) return;
+  if (Math.hypot(e.clientX - press.clientX, e.clientY - press.clientY) >
+      THERMO_MOVE_PX) clearThermoPress(); // a drag, not a press
+});
+window.addEventListener("pointerup", (e) => {
+  const press = thermoPress;
+  if (!press || e.pointerId !== press.pointerId) return;
+  clearThermoPress();
+  // A tap acts at the press point (where the finger landed, not the
+  // lift point); a long press already read, a drifted press did nothing.
+  if (!press.fired && !paused && !arranging && !alertOpen())
+    tankPressAction({ x: press.x, y: press.y });
+});
+window.addEventListener("pointercancel", (e) => {
+  if (thermoPress?.pointerId === e.pointerId) clearThermoPress();
+});
+
 // The nearest calm fish notices the hovering pointer and drifts over
 // to look — hunger and panic still outrank curiosity in the sim. The
 // pointer's last real move is kept here: a resting pointer loses the
@@ -855,6 +1551,7 @@ function waterTopAt(x: number): number {
  * current spot; the arrow goes away over the water (body.laser), so
  * the dot itself is the pointer. */
 function setLaser(on: boolean): void {
+  const was = laserOn;
   laserOn = on;
   // lastClient, not mouseClient: a touch pointer updates it before the
   // hover-only branch returns, so a keyboard toggle after a finger drag
@@ -864,6 +1561,8 @@ function setLaser(on: boolean): void {
   laserCursor();
   seePointer(p);
   requestPaint();
+  if (laserOn !== was)
+    say(laserOn ? "Laser pointer on." : "Laser pointer off.");
 }
 
 /** The dot is the pointer only while it shines: over the air strip,
@@ -891,15 +1590,25 @@ const anyOverlayOpen = (): boolean =>
      alertOpen() || bootActive(bootT0) || arranging);
 const fishToName = (p: { x: number; y: number }): Fish | null =>
   anyOverlayOpen() ? null : fishAtPoint(p);
-const fishTipLabel = (f: Fish): string =>
-  fishLabel(f) +
-  (f.life?.dead || f.life?.sick ? ` — ${conditionLabel(conditionOf(f))}`
-    : f.state === "drift" ? "" : ` — ${stateLabel(f.state)}`);
+const fishTipLabel = (f: Fish): string => {
+  const cond = conditionOf(f);
+  if (f.life?.dead || f.life?.sick)
+    return `${fishLabel(f)} — ${conditionLabel(cond)}`;
+  // A weak fish (low health, not yet sick) warns on hover too — the
+  // same isWeak check the Overview's status column uses.
+  if (isWeak(cond)) return `${fishLabel(f)} — ${conditionLabel(cond)}`;
+  return fishLabel(f) +
+    (f.state === "drift" ? "" : ` — ${stateLabel(f.state)}`);
+};
 function conditionOf(f: Fish): { health?: number; sick?: number | null;
-                                dead?: number | null } {
+                                dead?: number | null; age?: number;
+                                lifeSpan?: number } {
   const l = f.life;
-  return l ? { health: l.health, sick: l.sick?.disease ?? null,
-               dead: l.dead?.cause ?? null } : {};
+  if (!l) return {};
+  const care = sim.careOf(f);
+  return { health: l.health, sick: l.sick?.disease ?? null,
+           dead: l.dead?.cause ?? null, age: l.age,
+           lifeSpan: care?.lifeSpan };
 }
 // Tank coords of the last hover — the frame loop re-checks it so the
 // tip doesn't linger when the fish swims away from a parked cursor.
@@ -938,6 +1647,17 @@ function placeTip(e: { clientX: number; clientY: number }): void {
 }
 
 function onTankMove(e: PointerEvent): void {
+  // A finger that travels is dragging, not holding still for Get Info
+  // or tapping: cancel the press so its release neither opens the card
+  // nor knocks the glass.
+  const touchPress = touchPresses.get(e.pointerId);
+  if (touchPress?.timer != null &&
+      Math.hypot(e.clientX - touchPress.clientX,
+                 e.clientY - touchPress.clientY) > MOVE_TOLERANCE_PX) {
+    clearTouchTimer(touchPress);
+    touchPress.act = false;
+    touchGesture = null;
+  }
   // Primary-only invariant: lastClient, hover, and curiosity follow the
   // primary pointer. Any other handler that writes lastClient must apply
   // the same guard, since pointerleave ignores non-primary pointers.
@@ -998,6 +1718,8 @@ const tankSurfaces: readonly HTMLElement[] = [canvas, crtEl];
 for (const el of tankSurfaces) {
   el.addEventListener("pointerdown", onTankDown);
   el.addEventListener("pointermove", onTankMove);
+  el.addEventListener("pointerup", onTankUp);
+  el.addEventListener("pointercancel", onTankCancel);
   el.addEventListener("pointerleave", onTankLeave);
 }
 
@@ -1023,7 +1745,7 @@ const GRAB_SLOP_TOUCH = 5;
  * save), nor can an empty floor: each refusal says why. */
 function setArrange(on: boolean): boolean {
   if (on === arranging) return arranging;
-  if (on && !tankOwner) {
+  if (on && !claim.owned) {
     dropSay("This copy of the tank is view only.");
     return false;
   }
@@ -1176,12 +1898,21 @@ window.addEventListener("blur", () => endArrangeDrag(true));
 // A tiny Mac window that follows the ⌥-clicked fish — its name, hunger
 // and mood. Closed by its close box, Escape, an ⌥-click on empty water,
 // or the fish leaving the tank. Clicking the name renames the fish.
+// Bare I opens it from the keyboard too, walking the tank fish by fish.
 let infoCard: {
   root: HTMLElement; name: HTMLElement; kind: HTMLElement;
   health: HTMLElement; hunger: HTMLElement; mood: HTMLElement; fish: Fish;
   /** The rename field, while the name is being edited. */
   edit: HTMLInputElement | null;
+  /** The card's cached box — measured only when its text changes. */
+  box: CardBox;
 } | null = null;
+/** The fish the last keyboard Get Info press showed, so the next press
+ * walks on from it — including a card Alt-click opened. */
+let infoKeyId: number | null = null;
+/** What held focus when the card opened; a keyboard close gives it
+ * back, the way alert.ts returns focus to a dialog's opener. */
+let infoOpener: HTMLElement | null = null;
 
 /** Give `f` the name `raw` (cleaned; blank clears it back to the
  * species) and save. From the Get Info card and Overview's Rename. */
@@ -1219,6 +1950,7 @@ function editInfoName(): void {
     card.edit = null;
     card.name.textContent = fishLabel(card.fish);
     if (input.isConnected) input.replaceWith(card.name);
+    card.box.invalidate(); // the field and the name differ in width
     if (infoCard === card) layoutInfo();
   };
   input.addEventListener("keydown", (e) => {
@@ -1236,20 +1968,50 @@ function editInfoName(): void {
   input.addEventListener("blur", () => finish(true));
   card.edit = input;
   card.name.replaceWith(input);
+  card.box.invalidate(); // the field is wider than the name button
   input.focus({ preventScroll: true });
   input.select();
 }
 
 function closeInfo(): void {
-  infoCard?.root.remove();
+  const card = infoCard;
+  if (!card) return;
+  // Focus inside a card that leaves the page would drop to <body>;
+  // hand it back to whatever opened the card, as alerts do.
+  const hadFocus = card.root.contains(document.activeElement);
+  card.root.remove();
   infoCard = null;
+  if (hadFocus && infoOpener?.isConnected)
+    infoOpener.focus({ preventScroll: true });
+  infoOpener = null;
   laserCursor(); // the card no longer hides the dot
   requestPaint(); // the fish's name tag comes back, even while paused
+}
+
+/** Bare I: open the card without a mouse, walking the tank. Each
+ * press shows the next fish (wrapping), so every fish's health,
+ * hunger and mood are reachable by keyboard; Escape closes and gives
+ * focus back. The card itself is the announcement — focus lands on
+ * its title button, which names the fish. */
+function cycleInfo(): void {
+  const current = infoCard ? infoCard.fish.id : infoKeyId;
+  const id = nextInfoFish(sim.fish.map((f) => f.id), current);
+  if (id === null) {
+    dropSay("There are no fish in the tank to inspect.");
+    return;
+  }
+  const f = sim.fish.find((x) => x.id === id)!;
+  infoKeyId = id;
+  openInfo(f);
+  infoCard?.name.focus({ preventScroll: true });
 }
 
 function openInfo(f: Fish): void {
   if (zen) setZen(false); // the card is chrome — show it, leave zen
   closeInfo();
+  // Remember what held focus (closeInfo may have just restored the
+  // previous card's opener): a keyboard close hands it back.
+  infoOpener = document.activeElement as HTMLElement | null;
   fishTip.style.display = "none"; // the card says more
   const root = document.createElement("div");
   root.className = "finfo";
@@ -1285,7 +2047,7 @@ function openInfo(f: Fish): void {
   // #machine, so a card inside it slid under the glass reflections.
   document.body.appendChild(root);
   infoCard = { root, name, kind, health, hunger, mood, fish: f,
-              edit: null };
+              edit: null, box: new CardBox() };
   // The card gates the dot like the other overlays — the arrow comes
   // back until the card closes, not just on the next pointer move.
   laserCursor();
@@ -1305,7 +2067,15 @@ function layoutInfo(): void {
   // Fixed on body, so card space is viewport coordinates.
   const r = pictureRect();
   const at = tankToClient(f.x, f.y, r);
-  const cw = card.root.offsetWidth, ch = card.root.offsetHeight;
+  // The card's box changes only when its text does (or the rename
+  // field opens), so the CardBox measures it then — not every frame.
+  // A layout read here forces a synchronous layout whenever anything
+  // else wrote styles since the last frame (a pointermove positioning
+  // the fish tip, say), which is what made an open card cost a layout
+  // per frame.
+  const { w: cw, h: ch } = card.box.get(() => ({
+    w: card.root.offsetWidth, h: card.root.offsetHeight,
+  }));
   let px = at.x - cw / 2;
   let py = at.y - ch - 8;
   if (py < r.top) py = at.y + 16; // too near the surface: go under
@@ -1321,23 +2091,59 @@ function layoutInfo(): void {
   const health = f.life?.dead ? conditionLabel(conditionOf(f))
     : `Health ${f.life?.health ?? 100}%`;
   const hunger = f.life?.dead ? "" : `Hunger ${Math.round(f.hunger * 100)}%`;
-  const mood = f.life?.sick && !f.life.dead
-    ? conditionLabel(conditionOf(f)) : stateLabel(f.state);
+  const mood = moodLine(conditionOf(f), stateLabel(f.state));
   // A rename from Overview lands here too. The title waits while the
   // field is up, so the edit isn't overwritten under the typing.
+  // Every write below can resize the card, so each one marks the
+  // cached box stale for the next frame's single re-measure.
+  let changed = false;
   const label = fishLabel(f);
-  if (!card.edit && card.name.textContent !== label)
+  if (!card.edit && card.name.textContent !== label) {
     card.name.textContent = label;
+    changed = true;
+  }
   const kind = f.name ? f.species || "Fish" : "";
-  if (card.kind.textContent !== kind) card.kind.textContent = kind;
-  card.kind.hidden = !kind;
-  if (card.health.textContent !== health)
+  if (card.kind.textContent !== kind) {
+    card.kind.textContent = kind;
+    changed = true;
+  }
+  if (card.kind.hidden !== !kind) {
+    card.kind.hidden = !kind;
+    changed = true;
+  }
+  if (card.health.textContent !== health) {
     card.health.textContent = health;
-  if (card.hunger.textContent !== hunger)
+    changed = true;
+  }
+  if (card.hunger.textContent !== hunger) {
     card.hunger.textContent = hunger;
-  card.hunger.hidden = !hunger;
-  if (card.mood.textContent !== mood) card.mood.textContent = mood;
+    changed = true;
+  }
+  if (card.hunger.hidden !== !hunger) {
+    card.hunger.hidden = !hunger;
+    changed = true;
+  }
+  if (card.mood.textContent !== mood) {
+    card.mood.textContent = mood;
+    changed = true;
+  }
+  if (card.mood.hidden !== !mood) {
+    card.mood.hidden = !mood;
+    changed = true;
+  }
+  if (changed) card.box.invalidate();
 }
+
+// The window changing (zoom, a display's scale, font metrics settling)
+// can resize the card without any text write: re-measure next frame.
+window.addEventListener("resize", () => {
+  if (infoCard) infoCard.box.invalidate();
+});
+// The bitmap fonts load asynchronously; a card opened before they
+// settle would keep a box measured against the fallback font.
+void document.fonts?.ready.then(() => {
+  if (infoCard) infoCard.box.invalidate();
+});
 
 // A knocking spree gets the public aquarium's sign (web/scold.ts).
 const SCOLD_KEY = "finsical:scoldSign";
@@ -1453,10 +2259,12 @@ function spawnFish(sheetIdx: number, species: string, pack?: string,
 
 /** A drop-time spawn: splash on success, say why on refusal — after
  * the idx guard, spawnFish only declines a full tank. Drops have no
- * panel to ack, so the explanation goes to the console. */
-function spawnFromDrop(idx: number, species: string): Fish | null {
+ * panel to ack, so the explanation goes to the console. `pack` records
+ * which add-on the fish came from so removeAddon can find it. */
+function spawnFromDrop(idx: number, species: string,
+                       pack?: string): Fish | null {
   if (idx < 0) return null;
-  const f = spawnFish(idx, species);
+  const f = spawnFish(idx, species, pack);
   if (f) audio.splash(panFor(f.x, TANK.width));
   else console.warn(`Tank is full — ${FISH_CAP} fish max. ` +
     "Release one from Tank Overview first.");
@@ -1496,16 +2304,11 @@ function fitBackdrop(img: IndexedImage): HTMLCanvasElement {
   c.drawImage(src, sx, sy, sw, sh, 0, 0, out.width, out.height);
   return out;
 }
-/** The gravel bed never covers more than this many pixels of tank —
- * the sim's floor stays at BOTTOM_PAD regardless, and a tall strip
- * painted deeper would put fish visibly under the gravel. */
-const GRAVEL_MAX_H = 20;
 function fitGravel(img: IndexedImage): HTMLCanvasElement {
   const src = imageCanvas(keyToZero(img, gravelKey(img)), false);
   const out = document.createElement("canvas");
   out.width = TANK.width;
-  out.height = Math.min(GRAVEL_MAX_H,
-    Math.max(1, Math.round(src.height * TANK.width / src.width)));
+  out.height = gravelStripHeight(src.width, src.height, TANK.width);
   const c = out.getContext("2d")!;
   c.imageSmoothingEnabled = false; // keep the crunch
   // A capped strip draws its top rows — the gravel's visible surface —
@@ -1532,12 +2335,11 @@ function pickBackdrop(images: Iterable<IndexedImage>, src: string,
     if (!isBackdropImage(img, TANK)) continue;
     if (!best || img.w * img.h > best.w * best.h) best = img;
   }
-  // delete-then-set: Map keeps an existing key's insertion position, so
-  // re-picks must reinsert to keep key order == install recency.
-  if (best) { backdropByPack.delete(src);
-              backdropByPack.set(src, fitBackdrop(best)); }
-  if (gravel) { gravelByPack.delete(src);
-                gravelByPack.set(src, fitGravel(gravel)); }
+  // Fit first, then delete-then-set (fitThenReplace): a throwing fit
+  // leaves the old entry — and the canvas currently on screen — in
+  // place instead of losing the picture.
+  if (best) fitThenReplace(backdropByPack, src, best, fitBackdrop);
+  if (gravel) fitThenReplace(gravelByPack, src, gravel, fitGravel);
   // A pack with no qualifying art leaves the current winner in place.
   if (best && showsOnLoad("backdrop", src, live)) {
     backdropCv = backdropByPack.get(src)!; backdropSrc = src;
@@ -1600,7 +2402,7 @@ let photoCommitted = 0;
 interface PhotoTicket { drop: number; wipes: number; }
 
 function photoCurrent(t: PhotoTicket): boolean {
-  return t.wipes === photoWipes && t.drop > photoCommitted;
+  return canReplace() && t.wipes === photoWipes && t.drop > photoCommitted;
 }
 
 /** The photo's store writes run one after another, so a put that lands
@@ -1638,10 +2440,12 @@ function serializePhoto(img: IndexedImage): SerializedPhoto {
 function deserializePhoto(raw: Uint8Array): IndexedImage | null {
   try {
     const data = JSON.parse(new TextDecoder().decode(raw)) as SerializedPhoto;
-    if (!Number.isInteger(data.w) || !Number.isInteger(data.h) ||
-        data.w <= 0 || data.h <= 0 ||
-        !Array.isArray(data.palette) || !Array.isArray(data.idx) ||
-        data.idx.length !== data.w * data.h) return null;
+    const byte = (v: number) => Number.isInteger(v) && v >= 0 && v <= 255;
+    if (data.w !== TANK.width || data.h !== TANK.height ||
+        !Array.isArray(data.palette) || data.palette.length !== 256 ||
+        !data.palette.every(c => Array.isArray(c) && c.length === 3 && c.every(byte)) ||
+        !Array.isArray(data.idx) || data.idx.length !== data.w * data.h ||
+        !data.idx.every(byte)) return null;
     return { w: data.w, h: data.h, palette: data.palette,
              idx: Uint8Array.from(data.idx) };
   } catch { return null; }
@@ -1686,6 +2490,7 @@ async function installPhoto(name: string, indexed: IndexedImage,
     const prevWasPhoto = prevSrc === PHOTO_STORE_KEY && !!record;
     const prevBytes = prevWasPhoto
       ? await packGet(PHOTO_STORE_KEY).catch(() => null) : null;
+    if (!photoCurrent(ticket)) return photoStale(name);
     const stored = await packPut(PHOTO_STORE_KEY, bytes)
       .catch((e) => {
         console.warn("photo backdrop storage failed:", e);
@@ -1699,11 +2504,12 @@ async function installPhoto(name: string, indexed: IndexedImage,
     if (!photoCurrent(ticket)) {
       // The photo was taken away while the bytes were written: take
       // them back out.
-      await packDelete(PHOTO_STORE_KEY);
+      if (canReplace()) await packDelete(PHOTO_STORE_KEY);
       return photoStale(name);
     }
     photoCommitted = ticket.drop;
     pickBackdrop([indexed], PHOTO_STORE_KEY, true);
+    thumbMemo.delete(`a:${PHOTO_STORE_KEY}`);
     if (record) record.inner = name;
     else installedAddons.push(
       { section: "backgrounds", inner: name, url: PHOTO_STORE_KEY });
@@ -1738,8 +2544,9 @@ function uninstallPhoto(opts: { persist?: boolean } = {}): void {
   }
   if (sceneryChoice.backdrop === PHOTO_STORE_KEY)
     chooseScenery("backdrop", backdropSrc);
-  void photoWrite(() => packDelete(PHOTO_STORE_KEY))
-    .catch((e) => console.warn("photo backdrop delete failed:", e));
+  void photoWrite(async () => {
+    if (canReplace()) await packDelete(PHOTO_STORE_KEY);
+  }).catch((e) => console.warn("photo backdrop delete failed:", e));
   thumbMemo.delete(`a:${PHOTO_STORE_KEY}`);
   pendingThumbs.delete(`a:${PHOTO_STORE_KEY}`);
   sweepThumbs();
@@ -1836,7 +2643,10 @@ async function handlePhotoDrop(name: string, file: File):
  *  and the next launch tries again. */
 async function restorePhotoBackdrop(): Promise<void> {
   const record = installedAddons.find((a) => a.url === PHOTO_STORE_KEY);
+  const wipes = photoWipes, committed = photoCommitted;
+  const changed = () => wipes !== photoWipes || committed !== photoCommitted;
   const raw = await packGet(PHOTO_STORE_KEY).catch(() => null);
+  if (changed()) return;
   const indexed = raw ? deserializePhoto(raw) : null;
   if (record && indexed) {
     try {
@@ -1849,11 +2659,12 @@ async function restorePhotoBackdrop(): Promise<void> {
   }
   // Only the owning window may settle what a save and the store
   // disagree about; a view-only window's save can be out of date.
-  if (!tankOwner) return;
+  if (!canReplace()) return;
   if (!raw && await packHas(PHOTO_STORE_KEY).catch(() => null) !== false) {
     if (record) console.warn("photo backdrop: the store did not answer");
     return;
   }
+  if (changed() || !canReplace()) return;
   let repaired = false;
   for (let i = installedAddons.length - 1; i >= 0; i--)
     if (installedAddons[i]!.url === PHOTO_STORE_KEY) {
@@ -1865,8 +2676,9 @@ async function restorePhotoBackdrop(): Promise<void> {
     repaired = true;
   }
   if (raw)
-    void photoWrite(() => packDelete(PHOTO_STORE_KEY))
-      .catch((e) => console.warn("photo backdrop cleanup failed:", e));
+    void photoWrite(async () => {
+      if (canReplace() && !changed()) await packDelete(PHOTO_STORE_KEY);
+    }).catch((e) => console.warn("photo backdrop cleanup failed:", e));
   if (repaired) {
     console.warn("photo backdrop: the save and the store disagreed; " +
       "cleared the photo's record and choice");
@@ -1879,6 +2691,7 @@ async function restorePhotoBackdrop(): Promise<void> {
  *  display; otherwise there is nothing to go back from. Returns
  *  whether the old backdrop came back. */
 async function undoPhotoBackdrop(): Promise<boolean> {
+  if (!canReplace()) return false;
   const prev = oldBackdrop;
   oldBackdrop = null;
   if (!prev || backdropSrc !== PHOTO_STORE_KEY || !photoInstalled())
@@ -1898,14 +2711,14 @@ async function undoPhotoBackdrop(): Promise<boolean> {
   const bytes = prev.photoBytes;
   const wipes = photoWipes;
   return photoWrite(async () => {
-    if (photoWipes !== wipes) return false; // taken away meanwhile
+    if (!canReplace() || photoWipes !== wipes) return false; // taken away meanwhile
     const stored = await packPut(PHOTO_STORE_KEY, bytes)
       .catch((e) => {
         console.warn("photo undo store failed:", e);
         return null;
       });
     // Whatever took the photo away has queued its delete behind this.
-    if (photoWipes !== wipes) return false;
+    if (!canReplace() || photoWipes !== wipes) return false;
     const record = installedAddons.find((a) => a.url === PHOTO_STORE_KEY);
     if (stored == null) {
       oldBackdrop = prev;
@@ -1919,6 +2732,7 @@ async function undoPhotoBackdrop(): Promise<boolean> {
     // holds.
     backdropByPack.delete(PHOTO_STORE_KEY);
     backdropByPack.set(PHOTO_STORE_KEY, prev.cv!);
+    thumbMemo.delete(`a:${PHOTO_STORE_KEY}`);
     if (record && prev.photoName) record.inner = prev.photoName;
     if (backdropSrc === PHOTO_STORE_KEY) {
       backdropCv = prev.cv;
@@ -1938,8 +2752,7 @@ function pickGravel(images: Iterable<IndexedImage>, src: string,
     if (isGravelImage(img, TANK.width) &&
         (!gravel || img.w > gravel.w)) gravel = img;
   }
-  if (gravel) { gravelByPack.delete(src);
-                gravelByPack.set(src, fitGravel(gravel)); }
+  if (gravel) fitThenReplace(gravelByPack, src, gravel, fitGravel);
   if (gravel && showsOnLoad("gravel", src, live)) {
     gravelCv = gravelByPack.get(src)!; gravelSrc = src;
   }
@@ -2141,6 +2954,19 @@ const packBySheet = new Map<number, string>();
 // URLs installed whole — their slots hold every entry's art, the only
 // pack-level slots an entry-scoped re-add may reuse.
 const wholePackUrls = new Set<string>();
+/** Registers a dropped folder's sheet under its stored URL. Its fish are
+ * saved with that URL and every rebind looks there: the launch, and any
+ * restore retry later in the session. Without it they would lose their
+ * art and swim as stand-ins. */
+function bindFolderSheet(idx: number, name: string, url: string): void {
+  if (idx < 0) return;
+  sheetBySpecies.set(name, idx);
+  sheetByPack.set(url, idx);
+  packBySheet.set(idx, url);
+  wholePackUrls.add(url);
+  requestPaint(); // fish already in the tank can rebind to this art
+  if (pendingThumbs.size) serveThumbs([...pendingThumbs]);
+}
 /** One pack's sheets arriving. `name` is the add-on's listing name,
  * `entry` the pack's name in it and `parts` how many sheet packs the
  * add-on holds: a fish is named after its own pack when there are
@@ -2370,7 +3196,7 @@ async function handleSounds(
   await audio.addWavs(recs)
     .catch((e) => console.warn("sound decode skipped:", e));
   // Persist best-effort — a quota failure logs, never breaks import.
-  if (tankOwner)
+  if (claim.owned)
     void sndsMerge(recs).catch((e) =>
       console.warn("snd persist failed:", e));
   // The Add-to-Tank click and the file drop are gestures; a context
@@ -2394,9 +3220,21 @@ const importPanel = mountImportPanel({
     if (bootT0 !== null) { paradeIcons.push(paradeIcon(it.section)); }
   },
   refuse: (it, fish) =>
-    !tankOwner ? "This copy of the tank is view only."
+    !claim.owned ? "This copy of the tank is view only."
       : fishRefusal(it.section, fish) ?? decorRefusal(decors, it),
   preview: previewOf,
+}, {
+  // The Import panel's "Choose files…" button: picked files run through
+  // the tank's own drop path (importDroppedFiles with no folder
+  // entries), so they get the same limits and messages as a drop.
+  pickFiles: (files) => {
+    if (!dropAllowed()) return;
+    audio.unlock();
+    void importDroppedFiles([], files, performance.now()).catch((e) => {
+      console.warn("pick failed:", e);
+      dropSay("Couldn't finish — the file may be damaged or unsupported.");
+    });
+  },
 });
 
 // ---- panel-window bus ------------------------------------------------------
@@ -2419,13 +3257,17 @@ function aquariumState(): Record<string, unknown> {
   return {
     litres: L, temp: w.temp, pH: w.pH, gH: w.gH,
     o2: w.o2 / L, co2: w.co2 / L, nitrate: w.nitrate / L,
-    ammonia: w.ammonia / L, chlorine: w.chlorine / L,
+    ammonia: w.ammonia / L, chlorine: w.chlorine / L, organics: a.organics(),
     oxygenSat: 1 - a.oxygenDeficit(),
     heaterTarget: a.heater.target, heaterMin: a.heater.min,
     heaterMax: a.heater.max, filterDirt: a.filter.dirt,
     doses: a.doses.map((d) => ({ id: d.medicine, ml: d.ml })),
     speed: a.speed, days: a.minutes / 1440,
     change: waterChangeCfg,
+    // The stats window's nitrate and ammonia hints follow the most
+    // sensitive living fish.
+    ...tightestLimits(sim.fish.filter((f) => !f.life?.dead)
+      .map((f) => sim.careOf(f))),
   };
 }
 
@@ -2445,7 +3287,7 @@ let stateTimer = 0, stateDue = 0, lastStatePost = 0;
  * shorter wait, never later. */
 function postState(minWait = STATE_MIN_MS): void {
   // A spectator stays silent — the owning tab answers the panels.
-  if (!tankOwner) return;
+  if (!claim.owned) return;
   const now = Date.now();
   const due = Math.max(now, lastStatePost + minWait);
   if (stateTimer && due >= stateDue) return;
@@ -2460,12 +3302,16 @@ function postState(minWait = STATE_MIN_MS): void {
 }
 
 function sendState(): void {
+  // Water readings per litre, for the fish's out-of-band report below.
+  const readings = waterReadings(sim.aquarium.water);
   bus.post({
     op: "state",
     boot,
     paused,
+    autoFeed,
     names: namesOn,
     arrange: arranging,
+    hasOldBackdrop: photoUndoReady(),
     // The native shell retunes the window's aspect to the machine's
     // viewBox outline; prefs needs just the id.
     machine: { id: machine.id, w: machine.vbW, h: machine.vbH,
@@ -2479,16 +3325,29 @@ function sendState(): void {
     scenery: { backdrop: backdropSrc, gravel: gravelSrc },
     // `pack` lets the panel tell pack-bound fish from loose ones —
     // a fish add-on with a living fish doesn't repeat in Add-ons.
-    fish: sim.fish.map(({ id, species, name, hunger, state, pack, life }) =>
-      ({ id, species, hunger, state,
-         ...(name ? { name } : {}),
-         // Starter stand-ins read as such in the Overview — they
-         // leave when real fish arrive.
-         ...(placeholderIds.has(id) ? { standIn: true } : {}),
-         ...(pack !== undefined ? { pack } : {}),
-         ...(life ? { health: life.health,
-                      sick: life.sick?.disease ?? null,
-                      dead: life.dead?.cause ?? null } : {}) })),
+    fish: sim.fish.map((f) => {
+      const { id, species, name, hunger, state, pack, life } = f;
+      // Each living fish's worst water reading outside its species' ideal
+      // band, for the care hints. Older client windows simply don't read
+      // the field; a tank that never sends it leaves the hints unchanged.
+      const care = life ? sim.careOf(f) : undefined;
+      const outside = life && !life.dead
+        ? worstOutsideIdeal(sim.careOf(f), readings) : null;
+      return { id, species, hunger, state,
+        ...(name ? { name } : {}),
+        // Starter stand-ins read as such in the Overview — they
+        // leave when real fish arrive.
+        ...(placeholderIds.has(id) ? { standIn: true } : {}),
+        ...(pack !== undefined ? { pack } : {}),
+        ...(life ? { health: life.health,
+                     sick: life.sick?.disease ?? null,
+                     dead: life.dead?.cause ?? null,
+                     age: life.age,
+                     lifeSpan: care?.lifeSpan } : {}),
+        ...(outside ? { outside: { key: outside.key, value: outside.value,
+                                   pct: Math.round(outside.pct * 10) / 10,
+                                   low: outside.low } } : {}) };
+    }),
     waterQuality: sim.waterQuality,
     aquarium: aquariumState(),
     tickCount: sim.tickCount,
@@ -2498,6 +3357,9 @@ function sendState(): void {
     foodSettled: sim.food.reduce((n, f) => n + (f.settled > 0 ? 1 : 0), 0),
     light: sim.light,
     lighting,
+    // Preferences reads this: the switch shows only where the shell
+    // can keep the screen on (the Android app).
+    keepScreenOn: { available: inAndroidShell(), on: keepScreenOn },
     // Preferences window reads this — `on`/`available` reflect the
     // live GL state (a lost context reports off/unavailable even if
     // the stored preference says on).
@@ -2505,6 +3367,7 @@ function sendState(): void {
       available: crt?.usable ?? false,
       on: crt?.enabled ?? false,
       cfg: crtCfg,
+      picture: crtPicture,
     },
     sound: soundCfg,
     effects,
@@ -2629,7 +3492,7 @@ function fishOutAfter(remove: () => void): void {
 }
 
 function onBusMessage(m: BusMsg): void {
-  if (!tankOwner) return; // view-only: the owner answers everything
+  if (!claim.owned) return; // view-only: the owner answers everything
   // A client can outlive this page load, so it cannot mutate its successor.
   if (!acceptsTankIntent(m, boot)) return;
   if (m.op === "hello") postState(HELLO_MIN_MS);
@@ -2661,12 +3524,17 @@ function onBusMessage(m: BusMsg): void {
     const f = sim.fish.find((x) => x.id === m.id);
     if (f) renameFish(f, m.name);
   } else if (m.op === "removeFish" && typeof m.id === "number") {
-    if (sim.removeFish(m.id)) {
-      audio.fishOut();
-      sweepThumbs();
-      saveTank();
-      requestPaint(); // the hole opens at once, even while paused
-    }
+    const id = m.id; // narrowed here; the closure below can't re-narrow m
+    // A fish leaving is worth a snapshot too — when the store has no
+    // room for it, ask before the fish is gone.
+    withCopyThen(() => {
+      if (sim.removeFish(id)) {
+        audio.fishOut();
+        sweepThumbs();
+        saveTank();
+        requestPaint(); // the hole opens at once, even while paused
+      }
+    });
   } else if (m.op === "removeAddon" &&
              typeof m.url === "string" && m.url !== "") {
     const url = m.url;
@@ -2683,6 +3551,8 @@ function onBusMessage(m: BusMsg): void {
     serveThumbs(m.keys);
   } else if (m.op === "changeWater") {
     changeWater({ fraction: m.fraction as number, temp: m.temp as number });
+  } else if (m.op === "keepScreenOn" && typeof m.on === "boolean") {
+    setKeepScreenOn(m.on);
   } else if (m.op === "cleanFilter") {
     cleanFilter();
   } else if (m.op === "heaterTarget") {
@@ -2695,6 +3565,8 @@ function onBusMessage(m: BusMsg): void {
     setCrt(m.on === true);
   } else if (m.op === "crtConfig") {
     applyCrtConfig(m.cfg);
+  } else if (m.op === "crtPicture") {
+    setCrtPicture(m.on === true);
   } else if (m.op === "lighting") {
     applyLighting(m.lighting);
   } else if (m.op === "soundConfig") {
@@ -2753,6 +3625,11 @@ const droppedInFlight = new Map<string, number>();
 /** How often Remove has deleted a dropped file's bytes, by url: an
  * install that read them before the delete must not record them. */
 const bytesDeleted = new Map<string, number>();
+/** Per-URL install generation: Remove bumps it, and an in-flight
+ * install (downloadAddon) that started before the bump must not apply
+ * or record its add-on. Like bytesDeleted but for archive add-ons,
+ * whose Remove leaves no byte deletion to notice. */
+const installGen = new Map<string, number>();
 
 /** Uninstall an add-on: drops it from the saved list (it won't restore
  * next launch) and clears this session's contributions — its fish, its
@@ -2762,51 +3639,85 @@ const bytesDeleted = new Map<string, number>();
 function removeAddon(url: string,
                      opts: { persist?: boolean; keepBytes?: boolean } = {}):
     void {
-  // The photo has one owner for its bytes, art, record, choice and
-  // undo; its teardown is not the generic one below.
-  if (url === PHOTO_STORE_KEY) { uninstallPhoto(opts); return; }
+  // Cancel any in-flight install for this url: a download that started
+  // before the Remove must not apply or record the add-on afterwards.
+  // Done before the unknown-add-on early return — an install in flight
+  // means the add-on is not in the saved list yet, and the Remove still
+  // wins. Clearing the slot lets a fresh install start cleanly instead
+  // of riding the cancelled run.
+  installGen.set(url, (installGen.get(url) ?? 0) + 1);
+  installsInFlight.delete(url);
   const persist = opts.persist !== false;
-  const gone = installedAddons.filter((a) => a.url === url);
+  // A url ending in "/" names a group: every add-on dropped under that
+  // folder or disc image (local:<name>/…) goes with one Remove, as a
+  // dropped .azpack folder does. No real url ends in "/", so the two
+  // never mix.
+  const { hit } = addonMatch(url);
+  const gone = installedAddons.filter((a) => hit(a.url));
   // Unknown add-on — no teardown or persist, but push fresh state so a
   // stale panel resyncs now instead of waiting for the heartbeat.
   if (!gone.length) {
     postState();
     return;
   }
+  // A removal is the moment a revert earns its keep: snapshot first —
+  // and when the store has no room for the copy, ask before removing.
+  if (persist) withCopyThen(() => removeAddonNow(url, opts, gone));
+  else removeAddonNow(url, opts, gone);
+}
+/** Match an add-on url, or a folder/disc-image group ending in "/". */
+function addonMatch(url: string): {
+  group: boolean; hit: (u: string | undefined) => boolean;
+} {
+  const group = url.endsWith("/");
+  return { group,
+           hit: (u) => u !== undefined &&
+             (group ? u.startsWith(url) : u === url) };
+}
+/** removeAddon's teardown, run after the "as it was" copy landed (or
+ * the owner went ahead without it). */
+function removeAddonNow(url: string,
+                        opts: { persist?: boolean; keepBytes?: boolean },
+                        gone: Importable[]): void {
+  if (url === PHOTO_STORE_KEY) { uninstallPhoto(opts); return; }
+  const persist = opts.persist !== false;
+  const { group, hit } = addonMatch(url);
   for (let i = installedAddons.length - 1; i >= 0; i--)
-    if (installedAddons[i]!.url === url) installedAddons.splice(i, 1);
+    if (hit(installedAddons[i]!.url)) installedAddons.splice(i, 1);
   // Species no remaining installed pack still provides — legacy fish
   // (no pack url) only drop when theirs is truly orphaned.
   const species = new Set(gone.map((a) => a.inner));
   const orphaned = new Set([...species].filter((s) =>
     !installedAddons.some((a) => a.section === "fish" && a.inner === s)));
   for (const f of [...sim.fish])
-    if (f.pack === url || (f.pack === undefined &&
-        f.species && orphaned.has(f.species)))
+    if ((f.pack !== undefined && hit(f.pack)) ||
+        (f.pack === undefined && f.species && orphaned.has(f.species)))
       sim.removeFish(f.id);
   for (let i = decors.length - 1; i >= 0; i--)
-    if (decors[i]!.pack === url) decors.splice(i, 1);
+    if (hit(decors[i]!.pack)) decors.splice(i, 1);
   syncCover();
   // A piece in hand may just have left; with none left, so does the mode.
   if (arrangeDrag && !decors.includes(arrangeDrag.d)) endArrangeDrag(false);
   if (arranging && !decors.length) setArrange(false);
-  gravelByPack.delete(url);
-  backdropByPack.delete(url);
+  for (const k of [...gravelByPack.keys()])
+    if (hit(k)) gravelByPack.delete(k);
+  for (const k of [...backdropByPack.keys()])
+    if (hit(k)) backdropByPack.delete(k);
   // Fall back to the most recent remaining pack's art — Map order is
   // insertion order, so the last key is the newest survivor.
-  if (gravelSrc === url) {
+  if (hit(gravelSrc)) {
     const prev = [...gravelByPack.keys()].pop();
     gravelCv = prev !== undefined ? gravelByPack.get(prev)! : null;
     gravelSrc = prev ?? "";
   }
-  if (backdropSrc === url) {
+  if (hit(backdropSrc)) {
     const prev = [...backdropByPack.keys()].pop();
     backdropCv = prev !== undefined ? backdropByPack.get(prev)! : null;
     backdropSrc = prev ?? "";
   }
   // Removing the chosen pack makes its stand-in the choice.
-  if (sceneryChoice.gravel === url) chooseScenery("gravel", gravelSrc);
-  if (sceneryChoice.backdrop === url) chooseScenery("backdrop", backdropSrc);
+  if (hit(sceneryChoice.gravel)) chooseScenery("gravel", gravelSrc);
+  if (hit(sceneryChoice.backdrop)) chooseScenery("backdrop", backdropSrc);
   // Sounds this add-on put in the bank leave it — unless a surviving
   // add-on claims the same record name.
   const dropSnds = orphanedSounds(gone, installedAddons);
@@ -2817,24 +3728,32 @@ function removeAddon(url: string,
   }
   for (const s of orphaned) sheetBySpecies.delete(s);
   for (const k of [...sheetByEntry.keys()])
-    if (k.startsWith(`${url}\n`)) sheetByEntry.delete(k);
+    if (group ? k.startsWith(url) : k.startsWith(`${url}\n`))
+      sheetByEntry.delete(k);
   // Drop every reverse entry still naming this pack — whole-pack and
   // entry slots alike. A slot a rebind handed to another pack maps to
   // that URL instead and is left alone.
   for (const [k, v] of packBySheet)
-    if (v === url) packBySheet.delete(k);
-  sheetByPack.delete(url);
-  wholePackUrls.delete(url);
+    if (hit(v)) packBySheet.delete(k);
+  for (const k of [...sheetByPack.keys()])
+    if (hit(k)) sheetByPack.delete(k);
+  for (const k of [...wholePackUrls])
+    if (hit(k)) wholePackUrls.delete(k);
   // A dropped pack's stored bytes are the only copy — uninstall
   // deletes them (archive packs keep their cache entries).
-  if (isLocalPack(url) && !opts.keepBytes) {
-    bytesDeleted.set(url, (bytesDeleted.get(url) ?? 0) + 1);
-    void packDelete(url).catch((e) => console.warn("pack delete failed:", e));
-  }
+  if (!opts.keepBytes)
+    for (const a of gone)
+      if (isLocalPack(a.url)) {
+        bytesDeleted.set(a.url, (bytesDeleted.get(a.url) ?? 0) + 1);
+        void packDelete(a.url)
+          .catch((e) => console.warn("pack delete failed:", e));
+      }
   // Drop thumb state that can only rot: this pack's own memo and any
   // queued ask, plus entries for fish that no longer exist anywhere.
-  thumbMemo.delete(`a:${url}`);
-  pendingThumbs.delete(`a:${url}`);
+  for (const a of gone) {
+    thumbMemo.delete(`a:${a.url}`);
+    pendingThumbs.delete(`a:${a.url}`);
+  }
   sweepThumbs();
   if (persist) saveTank(); // persists and pushes fresh state to the panel
   requestPaint(); // removed fish and decor vanish at once
@@ -2850,7 +3769,14 @@ let tankEpoch = 0;
  * and the sound bank stay; scenery leaves with its add-on, so the
  * default gradient backdrop returns. */
 function emptyTank(): void {
+  // Empty Tank is the biggest throw-away there is: snapshot first —
+  // and when the store has no room for the copy, ask before emptying.
+  withCopyThen(emptyTankNow);
+}
+function emptyTankNow(): void {
   tankEpoch++;
+  dropDecode?.cancel(); // a decode still running works on a dead tank
+  dropDecode = null;
   // A photo still being read must not land in the emptied tank, and
   // one that is installed leaves with everything else.
   uninstallPhoto({ persist: false });
@@ -2915,7 +3841,7 @@ async function installDropped(url: unknown, section: unknown,
     const deletions = bytesDeleted.get(url) ?? 0;
     try {
       const usable = usablePacks(await importAddon(url), section);
-      if (epoch !== tankEpoch) return; // emptied while decoding
+      if (!claim.owned || epoch !== tankEpoch) return;
       // A Remove while decoding deleted the bytes just read, and wins.
       if ((bytesDeleted.get(url) ?? 0) !== deletions) return;
       if (!usable.length) throw new Error(usableProblem(section));
@@ -2936,7 +3862,7 @@ async function installDropped(url: unknown, section: unknown,
     const waiting = droppedInFlight.get(url)! - 1;
     if (waiting) droppedInFlight.set(url, waiting);
     else droppedInFlight.delete(url);
-    if (!added && !waiting && !installedAddons.some((a) => a.url === url))
+    if (claim.owned && !added && !waiting && !installedAddons.some((a) => a.url === url))
       void packDelete(url).catch(() => {});
     // Answer the window that asked, by its request id.
     if (typeof id === "string")
@@ -3014,12 +3940,14 @@ function installAddon(it: Importable, again: boolean): Promise<void> {
 }
 
 async function downloadAddon(it: Importable): Promise<void> {
-  const epoch = tankEpoch;
+  const start = { epoch: tankEpoch, gen: installGen.get(it.url) ?? 0 };
   const rs = await fetchAddon(it.url);
-  // The tank was emptied while this pack was fetching — applying
-  // it now would repopulate the tank the user just cleared.
-  if (epoch !== tankEpoch)
-    throw new Error("cancelled — the tank was emptied mid-install");
+  // The tank was emptied or the add-on removed while this pack was
+  // fetching — applying it now would undo the user's action.
+  let reason = installCancelReason(start,
+    { epoch: tankEpoch, gen: installGen.get(it.url) ?? 0 });
+  if (!claim.owned) throw new Error("This copy of the tank is view only.");
+  if (reason) throw new Error(reason);
   const usable = usablePacks(rs, it.section);
   if (!usable.length) throw new Error(usableProblem(it.section));
   const parts = usable.filter((r) => r.sheets.size).length;
@@ -3049,10 +3977,12 @@ async function downloadAddon(it: Importable): Promise<void> {
       // claim provenance over records never written.
       .then(() => { storedNames = sounds.map((s) => s.name); })
       .catch((e) => console.warn("sound install skipped:", e));
-  // Re-check after the awaits: a wipe during sound decode would
-  // otherwise record an add-on whose fish are already gone.
-  if (epoch !== tankEpoch)
-    throw new Error("cancelled — the tank was emptied mid-install");
+  // Re-check after the awaits: a wipe or removal during sound decode
+  // would otherwise record an add-on whose fish are already gone.
+  reason = installCancelReason(start,
+    { epoch: tankEpoch, gen: installGen.get(it.url) ?? 0 });
+  if (!claim.owned) throw new Error("This copy of the tank is view only.");
+  if (reason) throw new Error(reason);
   recordInstall(it, storedNames); // saveTank() inside pushes fresh state
 }
 
@@ -3070,6 +4000,7 @@ function setPaused(on: boolean): boolean {
     requestPaint(); // the banner comes and goes without a tick
     savePreference(PAUSE_KEY, on ? "1" : "0");
     postState();
+    say(paused ? "Tank paused." : "Tank running.");
   }
   return paused;
 }
@@ -3090,6 +4021,7 @@ function setNames(on: boolean): boolean {
     requestPaint(); // tags follow the next render
     savePreference(NAMES_KEY, on ? "1" : "0");
     postState();
+    say(namesOn ? "Name tags on." : "Name tags off.");
   }
   return namesOn;
 }
@@ -3099,11 +4031,16 @@ function setNames(on: boolean): boolean {
 // texture for a device-resolution shader. Off = untouched 2D path.
 const CRT_KEY = "finsical:crt";
 const CRT_CFG_KEY = "finsical:crt-cfg";
+/** Take a Picture captures through the tube shader when this is on and
+ *  the CRT is running; the clean 2D capture stays the default. */
+const CRT_PICTURE_KEY = "finsical:crt-picture";
 const crt = initCrt(canvas);
 let crtOn = false;
 let crtCfg: CrtConfig = sanitizeCrtConfig(readJsonPreference(CRT_CFG_KEY));
+let crtPicture = readPreference(CRT_PICTURE_KEY) === "1";
 crt?.configure(crtCfg);
 function setCrt(on: boolean): void {
+  const was = crtOn;
   crtOn = crt !== null && on;
   crt?.setEnabled(crtOn);
   // Toggling the tube swaps which element holds the picture (#crt for
@@ -3119,6 +4056,18 @@ function setCrt(on: boolean): void {
   // Report even when GL is missing — the prefs checkbox needs the
   // "can't enable" answer either way.
   syncFlyback();
+  postState();
+  if (announceReady) {
+    if (crtOn !== was) say(crtOn ? "CRT effect on." : "CRT effect off.");
+    else if (on && crt === null)
+      say("The CRT effect is not available in this browser.");
+  }
+}
+/** Whether Take a Picture captures through the tube shader. Persisted
+ *  independently of the CRT switch so the choice survives a toggle. */
+function setCrtPicture(on: boolean): void {
+  crtPicture = on;
+  savePreference(CRT_PICTURE_KEY, on ? "1" : "0");
   postState();
 }
 /** Ring the degauss coil — the raster wobble plus the BWONG. Silent
@@ -3186,9 +4135,12 @@ function applySoundConfig(raw: unknown): void {
   savePreference(SOUND_KEY, JSON.stringify(soundCfg));
   postState();
 }
-const toggleMute = (): void => {
+const toggleMute = (): boolean => {
   audio.unlock(); // Tank > Mute Sound can be the first gesture
   applySoundConfig({ muted: !soundCfg.muted });
+  say(soundCfg.muted ? "Sound muted." : "Sound on.");
+  // The native menu's checkmark reads the reply, so it is right at once.
+  return soundCfg.muted;
 };
 
 // ---- fish music -----------------------------------------------------------
@@ -3256,13 +4208,14 @@ function applyEffects(raw: unknown): void {
 }
 
 // ---- auto-feeder ---------------------------------------------------------
-// The original's scheduled feeding: while armed, a pinch of pellets
-// drops every AUTOFEED_TICKS of tank uptime — a paused tank doesn't
-// feed, and an empty tank or a pile-up skips the drop entirely.
+// The original's scheduled feeding: while armed, a pinch of pellets drops
+// every 45 minutes of aquarium time — the feeder clock in core/aquarium, so
+// the schedule agrees with hunger at any speed and resumes mid-cycle after a
+// restore. A frozen (0x) or paused tank doesn't feed, and an empty tank or a
+// pile-up skips the drop entirely.
 // Declared up here like the other flags: the setCrt call below runs
 // postState() during module eval, and a later `let` would TDZ-throw.
 const AUTOFEED_KEY = "finsical:autofeed";
-const AUTOFEED_TICKS = 45 * 60 * TICKS_PER_SECOND; // every 45 tank minutes
 const AUTOFEED_MAX_FOOD = 4;
 let autoFeed = readPreference(AUTOFEED_KEY) === "1";
 
@@ -3387,6 +4340,20 @@ function layoutMachine(): void {
   screenEl.style.top = `${oy + machine.sy * s}px`;
   screenEl.style.width = `${machine.sw * s}px`;
   screenEl.style.height = `${machine.sh * s}px`;
+  // The drop note rides the glass, and the bezel art above it clips
+  // anything taller than the aperture: on a small screen the note
+  // shrinks its font so the whole text stays on the glass. Looked up,
+  // not held: layoutMachine runs before the note element is created.
+  const note = document.getElementById("dropmsg");
+  if (note) {
+    if (machine.sh * s < 120) {
+      note.style.fontSize = "8px";
+      note.style.lineHeight = "10px";
+    } else {
+      note.style.fontSize = "";
+      note.style.lineHeight = "";
+    }
+  }
   // The CRT canvas spans the whole glass, not just the tank, so the
   // height/width pots can grow the raster into the aperture's black
   // margins. Offsets are relative to #screen, its parent.
@@ -3474,6 +4441,22 @@ function applyMachine(m: Machine): void {
   });
 }
 window.addEventListener("resize", layoutMachine);
+// A display's scale can change without a resize event — dragging the
+// window between a Retina and a non-Retina display with the same CSS
+// size, or a zoom that keeps it — and layoutMachine snapshots
+// devicePixelRatio into the raster's integer snap. Re-run it when the
+// ratio changes so the pixel art stays on the device grid.
+watchDevicePixelRatio(() => layoutMachine());
+// The window resize event fires before the machine element's box has
+// finished updating — layoutMachine would read mid-transition
+// clientWidth/Height and compute a stale layout that stays wrong
+// until the next resize. The ResizeObserver fires after the box has
+// actually changed, so the layout reads settled dimensions. Measured
+// on origin/main: resizing 1000x760 -> 340x330 left the shell at
+// 295px (computed from clientHeight 315 mid-transition) instead of
+// 310px (330 - 20px menubar); a second resize event fixed it.
+watchElementSize(machineEl, layoutMachine);
+
 // The first case commits synchronously: the shell must exist by the
 // page's load event (the native app reads it at didFinish), and the
 // decode staging that keeps a mid-session swap atomic has nothing to
@@ -3526,7 +4509,8 @@ function feedFish(): void {
   // The click and key paths already check, but Tank ▸ Feed Fish can
   // arrive while a modal alert is up — don't drop food behind its scrim.
   if (alertOpen()) return;
-  if (paused) return; // pellets only sink in tick(); fed now they'd hang
+  // pellets only sink in tick(); fed now they'd hang
+  if (paused) { say("The tank is paused."); return; }
   // Bare F is a real user gesture, but Tank ▸ Feed Fish arrives via
   // evaluateJavaScript with no user activation — without unlock() the
   // context stays suspended until the first tank click.
@@ -3545,6 +4529,7 @@ function feedFish(): void {
     // The tank's already full of uneaten food — no pellets, no shake.
     blip(x);
     noteFoodRefused();
+    say("The fish still have uneaten food.");
     return;
   }
   for (const p of feedPinch(Math.random, Math.min(hungry, room))) {
@@ -3564,18 +4549,40 @@ function feedFish(): void {
       requestPaint();
     }, p.delay);
   }
+  say("Food dropped.");
   audio.feed(panFor(x, TANK.width));
   requestPaint();
 }
-function toggleAutoFeed(): void {
+/** Switch the feeder and return whether it is now on, so the native
+ *  menus' checkmark is right before the next state push. */
+function toggleAutoFeed(): boolean {
   audio.unlock(); // Tank ▸ Auto-Feed can be the first gesture
   autoFeed = !autoFeed;
   savePreference(AUTOFEED_KEY, autoFeed ? "1" : "0");
   postState();
+  say(autoFeed ? "Auto-feeder on." : "Auto-feeder off.");
+  return autoFeed;
+}
+/** The shell's Export Tank write failed: say so to the owner, who is
+ *  looking at the tank, not at the console where the shell logged it. */
+function saveFailed(reason: string): void {
+  showAlert({ icon: "caution",
+              text: "The tank couldn't be saved to that file" +
+                    (reason ? " — " + reason : "."),
+              buttons: [{ title: "OK", default: true, cancel: true }] });
 }
 function feederDrop(): void {
+  // Look before it feeds: no pellets while food still lies on the
+  // gravel, none when nobody would eat, and a portion for the fish
+  // that do — a lone pellet a sated fish never touches only rots and
+  // fouls the smallest tanks.
+  const hungry = sim.fish.filter((f) =>
+    f.state !== "dead" && f.hunger > HUNGER_SEEK &&
+    sim.waterQuality > QUALITY_SEEK).length;
+  const pinch = feederPinch(Math.random, hungry, sim.uneatenCount());
+  if (!pinch.length) return;
   const x = 30 + Math.random() * (TANK.width - 60);
-  for (const p of feedPinch(Math.random, 0)) {
+  for (const p of pinch) {
     if (sim.uneatenCount() >= AUTOFEED_MAX_FOOD) break; // cap, not just a gate
     const pellet = sim.dropFood(x + p.dx);
     if (!pellet) break; // a racer refilled the tank past MAX_UNEATEN
@@ -3585,20 +4592,19 @@ function feederDrop(): void {
 }
 /** Lamp switch: off holds the tank at night, on hands it back to the
  * Lighting mode. Persisted with the lighting settings. */
-function toggleLights(): void {
+function toggleLights(): boolean {
   audio.unlock(); // Tank > Lamp On can be the first gesture
   applyLighting({ lamp: !lighting.lamp });
+  say(lighting.lamp ? "Lamp on." : "Lamp off.");
+  // The native menu's checkmark reads the reply, so it is right at once.
+  return lighting.lamp;
 }
-// A souvenir PNG of the live tank at 2x, nearest-neighbor so the
-// pixels stay crisp. The 2D canvas always holds the scene, CRT or not.
+// A souvenir PNG of the live tank. The default captures the 2D canvas
+// at 2x, nearest-neighbor so the pixels stay crisp. When Preferences >
+// Monitor > "CRT effect in pictures" is on and the tube is running, the
+// capture comes from the CRT canvas instead — the tank as seen through
+// the tube, at the glass's device resolution.
 function takePicture(): void {
-  const out = document.createElement("canvas");
-  out.width = TANK.width * 2;
-  out.height = TANK.height * 2;
-  const c = out.getContext("2d")!;
-  c.imageSmoothingEnabled = false;
-  // Repaint without screen-only overlays for the shot, then put them
-  // back. Both renders run inside this task, so nothing flickers.
   const d = new Date();
   const clean = needsCleanPicture({
     paused,
@@ -3608,9 +4614,37 @@ function takePicture(): void {
     laserActive: laser !== null,
     arrangeActive: arranging,
   });
-  if (clean) render(d, "picture");
-  c.drawImage(canvas, 0, 0, out.width, out.height);
-  if (clean) render(d);
+  const useCrt = pictureSource(crtPicture, crtOn,
+                               crt?.usable === true) === "tube";
+  const out = document.createElement("canvas");
+  const c = out.getContext("2d")!;
+  if (useCrt) {
+    // Repaint without screen-only overlays, push through the shader,
+    // and copy the WebGL canvas in the same task — without
+    // preserveDrawingBuffer the drawing buffer is only valid until the
+    // task ends. Then restore the screen scene and re-render the tube
+    // so nothing flickers. The copy is 1:1, so no smoothing flag.
+    if (clean) render(d, "picture");
+    crt!.render();
+    out.width = crtEl.width;
+    out.height = crtEl.height;
+    c.drawImage(crtEl, 0, 0);
+    if (clean) render(d);
+    crt!.render();
+  } else {
+    out.width = TANK.width * 2;
+    out.height = TANK.height * 2;
+    // Sizing the canvas resets the context's drawing state, so the
+    // nearest-neighbor flag is set after it, as the clean path always
+    // has — setting it before the resize would silently smooth the 2x
+    // upscale.
+    c.imageSmoothingEnabled = false;
+    // Repaint without screen-only overlays for the shot, then put them
+    // back. Both renders run inside this task, so nothing flickers.
+    if (clean) render(d, "picture");
+    c.drawImage(canvas, 0, 0, out.width, out.height);
+    if (clean) render(d);
+  }
   const pad = (n: number): string => String(n).padStart(2, "0");
   const name = `finsical-${d.getFullYear()}${pad(d.getMonth() + 1)}` +
     `${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}` +
@@ -3662,9 +4696,12 @@ function changeWater(cfg: Partial<WaterChange> = {}): void {
   savePreference(CHANGE_KEY, JSON.stringify(waterChangeCfg));
   sim.changeWater(f, t);
   collectEvents();
+  recordMilestone(`Changed ${Math.round(f * 100)}% of the water at ` +
+                  `${t.toFixed(1)} °C`);
   audio.changeWater();
   requestPaint(); // the murk clears at once, even while paused
   saveTank(); // persists + pushes fresh state to open panels
+  say("Water changed.");
 }
 function cleanFilter(): void {
   runLife();
@@ -3680,9 +4717,12 @@ function setHeater(t: unknown): void {
 function addMedicine(id: unknown, ml: unknown): void {
   if (typeof id !== "number" || typeof ml !== "number") return;
   runLife();
-  if (sim.aquarium.addMedicine(id, Math.min(10000, ml))) {
+  const amount = Math.min(10000, ml);
+  if (sim.aquarium.addMedicine(id, amount)) {
     audio.unlock();
     audio.feed();
+    const name = MEDICINES.find((m) => m.id === id)?.name;
+    if (name) recordMilestone(`Added ${Math.round(amount)} ml of ${name}`);
     saveTank();
   }
 }
@@ -3697,6 +4737,7 @@ function setSimSpeed(v: unknown): void {
 // it's the relaxation toy with every piece of chrome gone.
 let zen = false;
 function setZen(on: boolean): boolean {
+  const was = zen;
   zen = on;
   document.body.classList.toggle("zen", on);
   if (on) {
@@ -3707,6 +4748,9 @@ function setZen(on: boolean): boolean {
   // back on exit).
   layoutMachine();
   requestPaint();
+  if (zen !== was)
+    say(zen ? "Zen mode on. Press Z or Escape to leave."
+            : "Zen mode off.");
   return zen; // like togglePause: the native menu retitles at once
 }
 // Touch devices have no Escape or menu bar: a double-tap on the water
@@ -3728,9 +4772,18 @@ function openImport(): void {
 // so keep the member list in sync by hand.
 const finsicalBridge = {
   feedFish, changeWater, toggleLights, takePicture,
+  exportTank, importTank,
+  undoBackdrop: () => { void undoPhotoBackdrop(); },
+  // Returns the new flag, like togglePause.
+  toggleAutoFeed,
+  // The shell reports a failed Export Tank write here.
+  saveFailed,
   // Menu clicks land here via evaluateJavaScript — not always a
   // user activation, but unlock() is harmless if resume is blocked.
-  toggleCrt: () => { audio.unlock(); setCrt(!crtOn); }, toggleMute,
+  // The toggles return their new flag, so the native menu's checkmark is
+  // right at once instead of waiting for the next state push.
+  toggleCrt: (): boolean => { audio.unlock(); setCrt(!crtOn); return crtOn; },
+  toggleMute,
   // Returns the new flag, so the native menu retitles at once.
   togglePause: () => setPaused(!paused),
   toggleNames: () => setNames(!namesOn),
@@ -3741,9 +4794,13 @@ const finsicalBridge = {
   // interval save) and the Linux shell's quit, whose wait on this
   // call's reply is the only sure ordering — a hidden window's
   // visibilitychange save is a queued task that a bare script's reply
-  // can beat. saveTank writes synchronous localStorage, so this
-  // call returning means the save already landed.
+  // can beat. saveTank writes synchronous localStorage and returns
+  // whether the write landed, so the reply tells the shell the save is
+  // on disk (false = full or blocked store).
   save: saveTank,
+  // Tank ▸ Revert to…: opens its autosave sheet over the tank window.
+  // The native menus call this so the item exists there too.
+  revertTank,
 };
 type FinsicalBridge = typeof finsicalBridge;
 declare global {
@@ -3826,11 +4883,17 @@ window.addEventListener("keydown", (e) => {
     setZen(!zen); // bare Z: ⌘Z is Undo via the Edit menu
   } else if (bare && k === "j") {
     setLaser(!laserOn); // bare J: shine the laser-pointer toy
+  } else if (bare && k === "i") {
+    // Bare I: Get Info without a mouse — Alt-click's keyboard twin.
+    // Cmd-I above is Import Add-ons; the bare key walks the tank.
+    cycleInfo();
   } else if (bare && k === "s" && !inNativeShell()) {
     // Browser-only — the app opens stats.html via Tank ▸ Tank Stats.
     // Reuse without re-navigating: a reload would wipe the 90 s trend
     // window stats.ts keeps for the arrows.
     openClientWindow("stats");
+  } else if (bare && k === "t") {
+    readThermometer(); // bare T: the strip's reading, out loud
   }
 });
 
@@ -3846,6 +4909,7 @@ mountTankMenuBar({
   takePicture,
   exportTank,
   importTank,
+  revertTank,
   toggleCrt: () => setCrt(!crtOn),
   degauss: degaussTube,
   toggleLamp: toggleLights,
@@ -3876,6 +4940,8 @@ mountTankMenuBar({
                   lampOn: lighting.lamp, muted: soundCfg.muted, paused,
                   zen, scoldOn, hintsOn, bootOn: bootEnabled,
                   names: namesOn, arrange: arranging,
+                  autosaves: readAutosaves(saveStore).length,
+
                   hasOldBackdrop: photoUndoReady() }),
 });
 // The bar may have mounted after the first layout — place the case
@@ -3894,6 +4960,48 @@ const packFetch = async (p: string): Promise<Uint8Array> => {
 // Add-ons the launch-time restore couldn't fetch — retried in the
 // background by retryRestores once the chain settles.
 let restoreFailed: Importable[] = [];
+/** Restore dropped .azpack folders from their stored zip blobs. Each
+ *  local: URL in installedAddons that ends in .azpack was a folder drop;
+ *  the zip is unpacked and loaded like a fresh drop. A damaged or
+ *  missing blob is skipped, so it can't take down the rest of the
+ *  launch, and named in one alert: its fish are still there, but swim
+ *  as stand-ins until the folder is dropped again. */
+async function restoreStoredAzpacks(): Promise<void> {
+  const lost: string[] = [];
+  for (const it of installedAddons) {
+    if (!isLocalPack(it.url) || !it.url.endsWith(".azpack")) continue;
+    try {
+      const blob = await packGet(it.url);
+      if (!blob) {
+        console.warn(`stored azpack ${it.url}: no blob, skipped`);
+        lost.push(it.inner);
+        continue;
+      }
+      const files = unzipFiles(blob);
+      const read = readUnzipped(files);
+      const pack = await loadAzpack(read);
+      bindFolderSheet(usePack(pack, read), it.inner, it.url);
+      const imgs: IndexedImage[] = [];
+      for (const c of pack.manifest.chunks) {
+        if (!c.image) continue;
+        try { imgs.push(await decodeIndexedPng(await read(c.image))); }
+        catch { /* keep going without that image */ }
+      }
+      pickBackdrop(imgs, it.url, false);
+      console.info(`stored azpack restored: ${it.url}`);
+    } catch (e) {
+      console.warn(`stored azpack ${it.url} damaged, skipped:`, e);
+      lost.push(it.inner);
+    }
+  }
+  // A view-only tab shows the owner's tank; the owner says it once.
+  if (lost.length && claim.owned)
+    showAlert({ icon: "caution",
+      text: `Finsical can't read the stored copy of ${lost.join(", ")}. ` +
+        "The fish stay, but without their pictures. Drop the folder " +
+        "again to bring the pictures back.",
+      buttons: [{ title: "OK", default: true, cancel: true }] });
+}
 // Sound records the launch restored from storage (dropped files and
 // installed sound add-ons alike).
 let storedSounds = 0;
@@ -3917,12 +5025,14 @@ void (async () => {
   })
   // Saved add-ons re-import after the bundled pack; once they've landed,
   // rebind saved fish to their species' actual sheet slot and heal
-  // pre-spawning rosters that never gained their fish. The photo
-  // backdrop is filtered out — its stored bytes are JSON, not a pack,
-  // so the pack restore path cannot decode them; restorePhotoBackdrop
-  // puts its art back instead.
+  // pre-spawning rosters that never gained their fish. Stored .azpack
+  // folders are restored by restoreStoredAzpacks above — importAddon
+  // can't decode their zip blobs, so they are filtered out here.
+  .then(() => restoreStoredAzpacks())
   .then(() => importPanel.restore(
-    [...installedAddons].filter((a) => a.url !== PHOTO_STORE_KEY),
+    [...installedAddons].filter((a) =>
+      a.url !== PHOTO_STORE_KEY &&
+      !(isLocalPack(a.url) && a.url.endsWith(".azpack"))),
     stillListed))
   .then((failed) => restorePhotoBackdrop().then(() => failed))
   .then((failed) => {
@@ -3954,7 +5064,7 @@ void (async () => {
     // An offer still due brings the sounds with the rest. A view-only
     // tab installs nothing: its writes (welcome state, starter sounds)
     // would land in the owner tab's origin without ever being saved here.
-    if (tankOwner)
+    if (claim.owned)
       backfillStarterSounds({
         welcomePending: offer !== null,
         hasSounds: storedSounds > 0 ||
@@ -3971,7 +5081,7 @@ void (async () => {
     requestPaint();
   })
   .finally(() => {
-    if (importNote !== null && tankOwner)
+    if (importNote !== null && claim.owned)
       showAlert({ icon: "note", text: importNote,
                   buttons: [{ title: "OK", default: true, cancel: true }] });
     try { retryRestores(restoreFailed); }
@@ -3986,7 +5096,7 @@ void (async () => {
 const ORPHAN_AGE_MS = 10 * 60_000;
 async function sweepDroppedFiles(): Promise<void> {
   // A view-only tab's list isn't the saved one.
-  if (!tankOwner) return;
+  if (!claim.owned) return;
   const now = Date.now();
   for (const { url, at } of await localPacks()) {
     if (now - at < ORPHAN_AGE_MS || droppedInFlight.has(url) ||
@@ -4001,13 +5111,11 @@ async function sweepDroppedFiles(): Promise<void> {
 // stand-ins leave once a real fish is in; declining keeps them.
 // Only the owning tab may offer: the welcome writes shared state
 // (web/welcome.ts), and an answer here would stand in for the owner.
-if (offer && tankOwner) {
-  showWelcome(offer, {
-    install: (it) => installAddon(it, false),
-    installed: stillListed,
-    fishArrived: removePlaceholders,
-  });
-}
+// The dialog itself is built later, from frame(), once the tank has
+// painted a ticked frame — see welcomeGate below.
+let welcomePending: StarterOffer | null =
+  offer && claim.owned ? offer : null;
+let welcomeTickedFrames = 0;
 function removePlaceholders(): void {
   let gone = false;
   for (const id of placeholderIds) gone = sim.removeFish(id) || gone;
@@ -4040,7 +5148,7 @@ async function walkEntry(ent: FileSystemEntry, prefix: string,
 // stands down too — its drops land nowhere a save can record, so the
 // cue must not promise one either.
 const dropAllowed = (): boolean =>
-  !alertOpen() && !docOpen() && tankOwner;
+  !alertOpen() && !docOpen() && claim.owned;
 let dragDepth = 0;
 const setDragging = (on: boolean): void => {
   document.body.classList.toggle("dragging", on);
@@ -4081,7 +5189,9 @@ window.addEventListener("drop", (e) => {
 }, true);
 // Right-click surfaces WebKit's generic menu (Reload etc.) — nothing
 // in it applies to the tank, and the native window has no chrome.
-window.addEventListener("contextmenu", (e) => e.preventDefault());
+// Editable fields keep their native Cut/Copy/Paste menu
+// (web/contextmenu.ts).
+window.addEventListener("contextmenu", swallowContextMenu);
 // A drop has no panel to ack into — say what happened on the glass
 // itself, the way the "Drop to add" cue speaks from the same place.
 const dropMsg = document.createElement("div");
@@ -4091,48 +5201,85 @@ dropMsg.setAttribute("role", "status");
 dropMsg.hidden = true;
 document.getElementById("screen")!.appendChild(dropMsg);
 let dropMsgTimer: ReturnType<typeof setTimeout> | undefined;
+/** Frames that still have to paint a chip message, so a hush can take
+ *  them back. */
+const dropMsgFrames = new Set<number>();
+const nextFrame = (fn: () => void): void => {
+  const id = requestAnimationFrame(() => { dropMsgFrames.delete(id); fn(); });
+  dropMsgFrames.add(id);
+};
+/** Messages said but not painted yet. */
+let dropMsgPending = 0;
 /** Which edge of the glass the chip speaks from: the floor by default,
  * the top while the floor is what the reader is about to work on. */
 type ChipEdge = "bottom" | "top";
 function dropSay(text: string, edge: ChipEdge = "bottom"): void {
   dropMsg.classList.toggle("top", edge === "top");
-  // A live region only announces a change — an identical repeat (two
-  // bad drops in a row) needs a cleared frame between writes to speak.
-  dropMsg.textContent = "";
-  requestAnimationFrame(() => { dropMsg.textContent = text; });
   dropMsg.hidden = false;
   clearTimeout(dropMsgTimer);
   dropMsgTimer = setTimeout(() => {
     dropMsg.hidden = true;
     dropMsg.textContent = ""; // invisible, so stale text leaves the tree
   }, 4000);
+  // A live region only announces a change — an identical repeat (two
+  // bad drops in a row) needs a cleared frame between writes to speak.
+  const write = () => {
+    dropMsg.textContent = "";
+    nextFrame(() => { dropMsg.textContent = text; dropMsgPending--; });
+  };
+  // A note said a moment ago has not been painted yet — a drop's
+  // verdict, and the next drop's "Reading …" right behind it. Wait
+  // two frames, so that one lands on the glass before this one
+  // replaces it instead of being erased unseen.
+  if (dropMsgPending > 0) nextFrame(() => nextFrame(write));
+  else write();
+  dropMsgPending++;
 }
-window.addEventListener("drop", (e) => {
-  e.preventDefault();
-  // A modal alert or document window owns the page: the scrim stops
-  // taps, so a drop must stand down too, or files import behind the
-  // scrim while its feedback paints under it. A view-only tab owns
-  // nothing to write to — dropped bytes would land in the owner's
-  // origin with no save here to record them.
-  if (!dropAllowed()) return;
-  // A drop is a gesture — wake audio now so the install feedback can
-  // still answer it once the (async) decode finishes.
-  audio.unlock();
-  // Entries must be read before the handler returns — items invalidate.
-  const items = e.dataTransfer?.items;
-  const entries: FileSystemEntry[] = [];
-  for (let i = 0; items && i < items.length; i++) {
-    const ent = items[i]!.webkitGetAsEntry?.();
-    if (ent) entries.push(ent);
-  }
-  // Snapshot the flat list now: the DataTransfer item list is cleared
-  // once the drop event finishes dispatching, so reading .files after
-  // an await sees nothing.
-  const droppedFiles = Array.from(e.dataTransfer?.files ?? []);
-  void (async () => {
-    // Empty Tank while the files are read wins over them, as it does
-    // over an install still downloading (downloadAddon).
-    const epoch = tankEpoch;
+/** Take the chip down without a word: a drop that was abandoned says
+ *  nothing, and neither does the note that said it was being read. */
+function dropHush(): void {
+  for (const id of dropMsgFrames) cancelAnimationFrame(id);
+  dropMsgFrames.clear();
+  dropMsgPending = 0;
+  clearTimeout(dropMsgTimer);
+  dropMsg.hidden = true;
+  dropMsg.textContent = "";
+}
+/** The pack decode a drop is running right now, so Empty Tank can
+ *  cancel it instead of letting it finish into a tank that no longer
+ *  wants it (web/packworker.ts). */
+let dropDecode: PackDecodeJob | null = null;
+/** Drops run one at a time, in the order they arrived: a second drop
+ *  waits for the first's reads and decodes instead of cancelling them
+ *  and losing the first pack. Only Empty Tank cancels a decode
+ *  (web/dropqueue.ts). */
+const dropQueue = createDropQueue();
+
+/** The tank's drop path, shared with the Import panel's "Choose
+ * files…" button: folder entries plus the flat file list. Picked files
+ * have no entries, so they take the flat-list fallback below.
+ * `eventStamp` dedupes the storage-full alert per gesture.
+ * Empty Tank before its turn or while it runs wins over the work. */
+function importDroppedFiles(entries: FileSystemEntry[],
+                            droppedFiles: File[],
+                            eventStamp: number): Promise<void> {
+  const epoch = tankEpoch;
+  const wipes = photoWipes;
+  return dropQueue(async () => {
+    if (epoch !== tankEpoch) {
+      console.warn("drop: the tank was emptied before the files were read");
+      return;
+    }
+    // The window may have lost the tank while this drop waited in the
+    // queue: say what the Import panel says instead of importing bytes
+    // this copy cannot save.
+    if (!claim.owned) {
+      dropSay("This copy of the tank is view only.");
+      return;
+    }
+    // While the files are read and decoded the chip says so; whatever
+    // the drop says next replaces it.
+    dropSay("Reading the dropped files…");
     const files = new Map<string, File>();
     for (const ent of entries) await walkEntry(ent, "", files);
     // Items that expose no filesystem entry (webkitGetAsEntry missing
@@ -4146,16 +5293,27 @@ window.addEventListener("drop", (e) => {
     }
     if (!files.size) {
       console.warn("drop: nothing readable in the drop");
+      dropHush();
       return;
     }
     // Strip a shared top-level folder so manifest.json sits at the root.
     const first = [...files.keys()][0] ?? "";
     let flat = new Map(files);
+    let folder = "";
     if (!flat.has("manifest.json")) {
       const root = first.slice(0, first.indexOf("/") + 1);
-      if (root && [...flat.keys()].every((p) => p.startsWith(root)))
+      if (root && [...flat.keys()].every((p) => p.startsWith(root))) {
         flat = new Map([...flat].map(([p, f]) => [p.slice(root.length), f]));
+        folder = root.slice(0, -1);
+      }
     }
+    const { files: prepared, imageNotes, imageAlerts, refusal } = await prepareDrop(flat);
+    if (!claim.owned || epoch !== tankEpoch) return;
+    if (refusal) {
+      dropSay([refusal, ...imageNotes].join(" "));
+      return;
+    }
+    flat = new Map(prepared);
     const readFile = async (p: string) => {
       const f = flat.get(p);
       if (!f) throw new Error(`pack file missing: ${p}`);
@@ -4163,19 +5321,65 @@ window.addEventListener("drop", (e) => {
     };
     if (flat.has("manifest.json")) {
       const pack = await loadAzpack(readFile);
-      const idx = usePack(pack, readFile);
-      const spawn = spawnFromDrop(idx, pack.manifest.tag);
+      // Store the folder as a single zip blob so it survives a restart.
+      // A full store must never cost the tank's own save: the pack still
+      // applies for this session, but the keeper is told it won't persist.
+      const name = azpackName(folder, pack.manifest.names,
+                              pack.manifest.tag);
+      const allFiles = new Map<string, Uint8Array>();
+      for (const [path, file] of flat)
+        allFiles.set(path, new Uint8Array(await file.arrayBuffer()));
       const imgs: IndexedImage[] = [];
       for (const c of pack.manifest.chunks) {
         if (!c.image) continue;
         try { imgs.push(await decodeIndexedPng(await readFile(c.image))); }
         catch { /* keep going without that image */ }
       }
-      pickBackdrop(imgs, "", true);
-      dropSay(idx >= 0 && !spawn
-        ? fishRefusal("fish") ?? "The tank is full."
-        : `Added ${pack.manifest.tag?.trim() || "the add-on"}.`);
-      console.info(`azpack imported: ${flat.size} files`);
+      const localUrl = azpackStorageKey(name, allFiles.get("manifest.json")!);
+      const deletions = bytesDeleted.get(localUrl) ?? 0;
+      if (!claim.owned || epoch !== tankEpoch) return;
+      const stored = await packPut(localUrl, zipFiles(allFiles))
+        .catch(() => null);
+      // As for a dropped file: Empty Tank, or a Remove of the same pack,
+      // wins over a drop that was still being stored. The next launch
+      // sweeps the bytes. Nothing below waits, so neither can come
+      // between the fish and their record.
+      if (!claim.owned || epoch !== tankEpoch ||
+          (bytesDeleted.get(localUrl) ?? 0) !== deletions) {
+        console.warn(`drop: ${name}: taken away while it was stored`);
+        dropHush();
+        return;
+      }
+      const persisted = stored === true;
+      const srcUrl = persisted ? localUrl : "";
+      const idx = usePack(pack, readFile);
+      if (persisted) bindFolderSheet(idx, name, localUrl);
+      const spawn = spawnFromDrop(idx, name,
+                                  persisted ? localUrl : undefined);
+      pickBackdrop(imgs, srcUrl, true);
+      if (persisted) {
+        // What a drop shows becomes the choice, or an earlier choice
+        // would come back at the next launch (handleImages).
+        if (backdropSrc === localUrl) chooseScenery("backdrop", localUrl);
+        if (gravelSrc === localUrl) chooseScenery("gravel", localUrl);
+        const section = idx >= 0 ? "fish"
+          : backdropByPack.has(localUrl) ? "backgrounds"
+          : gravelByPack.has(localUrl) ? "gravel" : "sounds";
+        recordInstall({ section, inner: name, url: localUrl });
+      }
+      dropSay(!persisted
+        ? "Store is full — this add-on lasts for this session only."
+        : azpackDropMessage({
+            idx,
+            spawned: spawn !== null,
+            tag: name,
+            hasSprites: pack.sheets.size > 0,
+            hasImages: imgs.length > 0,
+            hasSounds: (pack.manifest.sounds ?? []).length > 0,
+            full: idx >= 0 ? fishRefusal("fish") : null,
+          }));
+      console.info(`azpack imported: ${flat.size} files` +
+        (persisted ? ` (stored as ${localUrl})` : " (session only)"));
       return;
     }
     // Audio files (mp3/wav/…) and 'snd ' resource forks — a dropped
@@ -4186,7 +5390,8 @@ window.addEventListener("drop", (e) => {
     const recs: { name: string; wav: Uint8Array }[] = [];
     // A real 'snd ' bank is ~25 records; a folder drop of MP3s is
     // bounded so it can't decode hundreds of files into the tank.
-    const DROP_SOUNDS_MAX = 64;
+    // DROP_SOUNDS_MAX comes from web/dropcap.ts, shared with the
+    // Import Add-ons window.
     // Pack files and pictures (BMP and PICT files, and resource forks
     // that carry pictures) are collected here and decoded in the pass
     // below. The head covers a PICT file's 512-byte header.
@@ -4246,6 +5451,9 @@ window.addEventListener("drop", (e) => {
     // a Mac gravel's fork brings its strip.
     let imported = 0;
     let badPictures = 0;
+    // Work the tank no longer wants: a decode Empty Tank cancelled, or
+    // a pack the tank was emptied under. Neither is a bad file.
+    let abandoned = 0;
     let packName = "";
     for (const [name, file] of packFiles) {
       let data: Uint8Array;
@@ -4254,7 +5462,19 @@ window.addEventListener("drop", (e) => {
         console.warn(`drop: skipping unreadable ${name}:`, e);
         continue;
       }
-      const p = decodeDroppedPack(name, data);
+      // Decode off the tank's thread when the shell allows a worker,
+      // sliced on it otherwise — a big pack must not freeze the fish.
+      const job = decodePackOffThread(name, data);
+      dropDecode = job;
+      let p;
+      try { p = await job.promise; }
+      catch (err) {
+        if (err instanceof PackDecodeCancelled) { abandoned++; continue; }
+        throw err;
+      } finally {
+        if (dropDecode === job) dropDecode = null;
+      }
+      if (!claim.owned || epoch !== tankEpoch) return;
       if (!p && isRefusedPicture(data)) {
         console.warn(`drop: ${name}: not a picture the tank can use ` +
           `(a PICT or 256-color BMP of at least ` +
@@ -4283,6 +5503,10 @@ window.addEventListener("drop", (e) => {
       // restores next launch like an installed add-on. Same-named
       // drops reuse the record and overwrite the stored bytes.
       const url = `${LOCAL_PREFIX}${name}`;
+      if (url === PHOTO_STORE_KEY) {
+        notes.push("Rename this file before dropping it. This name is reserved for photos.");
+        continue;
+      }
       // A full tank takes no new fish, and a plant dropped again takes
       // no copy past its cap: say so rather than store and record a
       // pack that adds nothing.
@@ -4298,6 +5522,7 @@ window.addEventListener("drop", (e) => {
       // catch is belt-and-braces: packPut's contract is never-fail,
       // but a rejection here would skip the remaining files.
       const deletions = bytesDeleted.get(url) ?? 0;
+      if (!claim.owned || epoch !== tankEpoch) return;
       const stored = await packPut(url, data).catch((err) => {
         console.warn(`drop: ${name} packPut rejected`, err);
         return null;
@@ -4305,6 +5530,7 @@ window.addEventListener("drop", (e) => {
       // A Remove of an earlier drop under this name, landing while the
       // bytes were written, deleted them too, and wins, as it does for
       // a window drop (installDropped).
+      if (!claim.owned) return;
       if ((bytesDeleted.get(url) ?? 0) !== deletions) {
         console.warn(`drop: ${name}: removed while it was stored`);
         continue;
@@ -4316,8 +5542,8 @@ window.addEventListener("drop", (e) => {
         // say once per drop that this pack is session-only. packPut
         // can also fail for non-quota reasons (private mode, a dead
         // IndexedDB), so the wording stays cause-agnostic.
-        if (storageWarnedAt !== e.timeStamp) {
-          storageWarnedAt = e.timeStamp;
+        if (storageWarnedAt !== eventStamp) {
+          storageWarnedAt = eventStamp;
           showAlert({ icon: "caution",
             text: "Couldn't save dropped add-ons — they'll be gone " +
               "after you reload. If storage is full, remove some " +
@@ -4327,6 +5553,7 @@ window.addEventListener("drop", (e) => {
       }
       if (epoch !== tankEpoch) {
         console.warn(`drop: ${name}: the tank was emptied while it was read`);
+        abandoned++;
         continue;
       }
       const section = p.sheets.size ? "fish" : p.section;
@@ -4356,7 +5583,7 @@ window.addEventListener("drop", (e) => {
     const photoAdded: PhotoOutcome[] = [];
     const photoRefused: string[] = [];
     for (const [name, file] of photoFiles) {
-      if (epoch !== tankEpoch) {
+      if (!canReplace() || wipes !== photoWipes || epoch !== tankEpoch) {
         console.warn(`drop: ${name}: the tank was emptied while it was read`);
         continue;
       }
@@ -4383,16 +5610,53 @@ window.addEventListener("drop", (e) => {
       notes.push(`Finsical can't use ${badPictures > 1 ? "those pictures"
         : "that picture"}. Drop a PICT or a 256-color BMP of at ` +
         `least ${BACKDROP_MIN.w} by ${BACKDROP_MIN.h} pixels.`);
+    // What dropped disc images held but Finsical couldn't take: files
+    // it can't read yet, files a limit left out, and an HFS+ volume,
+    // each with its own sentence. Passing notes only — nothing here
+    // needs an action.
+    if (imageNotes.length) notes.push(imageNotes.join(" "));
     if (notes.length) dropSay(notes.join(" "));
     // Sounds push a note on either outcome, so nothing said yet means
-    // the drop had nothing usable at all.
-    else
+    // the drop had nothing usable at all — unless the work was
+    // abandoned (Empty Tank), which is no bad file, so the chip goes
+    // quiet instead. A compressed .dmg has its own alert below.
+    else if (!imageAlerts.length &&
+             reportsUnusableFiles(notes.length, abandoned))
       dropSay(`Finsical can't use ${flat.size === 1 ? "that file" :
         "those files"} — drop an AquaZone .fsh or .azpack, ` +
-        "a PNG, JPEG or GIF picture, or a sound file.");
-    if (!imported && !recs.length)
+        "a picture or a sound file.");
+    else dropHush();
+    if (imageAlerts.length)
+      showAlert({ icon: "caution", text: imageAlerts.join(" "),
+        buttons: [{ title: "OK", default: true, cancel: true }] });
+    if (!imported && !recs.length && !photoFiles.length)
       console.warn("drop: no manifest.json, pack file, or 'snd ' found");
-  })().catch((e) => {
+  });
+}
+
+window.addEventListener("drop", (e) => {
+  e.preventDefault();
+  // A modal alert or document window owns the page: the scrim stops
+  // taps, so a drop must stand down too, or files import behind the
+  // scrim while its feedback paints under it. A view-only tab owns
+  // nothing to write to — dropped bytes would land in the owner's
+  // origin with no save here to record them.
+  if (!dropAllowed()) return;
+  // A drop is a gesture — wake audio now so the install feedback can
+  // still answer it once the (async) decode finishes.
+  audio.unlock();
+  // Entries must be read before the handler returns — items invalidate.
+  const items = e.dataTransfer?.items;
+  const entries: FileSystemEntry[] = [];
+  for (let i = 0; items && i < items.length; i++) {
+    const ent = items[i]!.webkitGetAsEntry?.();
+    if (ent) entries.push(ent);
+  }
+  // Snapshot the flat list now: the DataTransfer item list is cleared
+  // once the drop event finishes dispatching, so reading .files after
+  // an await sees nothing.
+  const droppedFiles = Array.from(e.dataTransfer?.files ?? []);
+  void importDroppedFiles(entries, droppedFiles, e.timeStamp).catch((e) => {
     console.warn("drop failed:", e);
     dropSay("Couldn't finish the drop — the file may be damaged or unsupported.");
   });
@@ -4444,11 +5708,20 @@ function sheetScale(sheet: SpriteSheet): number {
 
 /** Report a fish's half-extents at full growth to the sim, which
  * scales them by the fish's growth and keeps big bodies inside the
- * glass by them. Cells hold the fish on its side, so cellH is its
- * drawn width. Called wherever the fish's sheet can
- * change (spawn, a pack landing resolving waiting fish, restore
- * remaps) rather than while drawing, so no tick runs on stale extents
- * and a newly bound big fish doesn't snap inward on its next tick. */
+ * glass by them. The extents follow the painted body (paintedHalf-
+ * Extents), not the padded cell, so a fish with wide empty margins
+ * turns at the glass and the pointer hits what is drawn; the farthest
+ * painted edge wins, so off-centre art still cannot clip. Called
+ * wherever the fish's sheet can change (spawn, a pack landing
+ * resolving waiting fish, restore remaps) rather than while drawing,
+ * so no tick runs on stale extents and a newly bound big fish doesn't
+ * snap inward on its next tick. */
+const paintedBoxes = new WeakMap<SpriteSheet, { halfW: number; halfH: number }>();
+function paintedBox(sheet: SpriteSheet): { halfW: number; halfH: number } {
+  let b = paintedBoxes.get(sheet);
+  if (!b) { b = paintedHalfExtents(sheet); paintedBoxes.set(sheet, b); }
+  return b;
+}
 function bindExtents(f: Fish): void {
   const sheet = sheetOf(f);
   if (!sheet) {
@@ -4456,8 +5729,9 @@ function bindExtents(f: Fish): void {
     return;
   }
   const s = sheetScale(sheet);
-  f.halfW = sheet.meta.cellH * s / 2;
-  f.halfH = sheet.meta.cellW * s / 2;
+  const box = paintedBox(sheet);
+  f.halfW = box.halfW * s;
+  f.halfH = box.halfH * s;
 }
 
 /** The scale a fish draws at: its sheet's art scale times its growth.
@@ -4550,6 +5824,51 @@ function overThermometer(p: { x: number; y: number }): boolean {
   return effects.thermometer &&
     p.x >= THERMO_X && p.x < THERMO_X + THERMO_W &&
     p.y >= THERMO_Y && p.y < THERMO_Y + THERMO_H;
+}
+
+/** The ideal band the fish here share, for the strip's reading. */
+function currentIdealBand() {
+  return idealBand(sim.fish.map((f) => {
+    const care = sim.careOf(f);
+    return { dead: f.life?.dead, min: care.tolerance.temp.idealMin,
+             max: care.tolerance.temp.idealMax };
+  }));
+}
+
+/** The strip's centre in client px, through the tube's warp when it
+ * is on (tankToClient maps it; pictureRect picks the surface). */
+function thermoClientCenter(): { clientX: number; clientY: number } {
+  const c = tankToClient(THERMO_X + THERMO_W / 2, THERMO_Y + THERMO_H / 2,
+                         pictureRect());
+  return { clientX: c.x, clientY: c.y };
+}
+
+/** Hide the reading's tip after a while: a keyboard press has no
+ * pointerleave to take it down, and a lifted finger leaves none
+ * either (onTankLeave's touch path restores the mouse's hover). */
+let readingTipTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Read the strip out loud and on the glass: bare T, or a long press
+ * on the strip. The words go to the one live region and to the one
+ * tooltip the page already has (#fishtip, the hover's), so a sighted
+ * keyboard user sees what a screen reader hears — no second tooltip
+ * system. `at` is where a press landed; a key press points at the
+ * strip itself. */
+function readThermometer(at?: { clientX: number; clientY: number }): void {
+  if (!effects.thermometer) {
+    say("The thermometer strip is off. The switch is in Preferences," +
+        " on the Effects pane.");
+    return;
+  }
+  const text = thermoReading(sim.aquarium.water.temp,
+                             sim.aquarium.heater.target,
+                             currentIdealBand());
+  say(text);
+  fishTip.textContent = text;
+  placeTip(at ?? thermoClientCenter());
+  clearTimeout(readingTipTimer);
+  readingTipTimer = setTimeout(() => { fishTip.style.display = "none"; },
+                               6000);
 }
 
 // Reduced motion freezes the ambient light (caustics, shafts, glint).
@@ -4858,8 +6177,11 @@ function render(now: Date, target: RenderTarget = "screen"): void {
   // On the glass, so the murk can't cloud it; under the night veil,
   // since a liquid crystal shows by the room's light, not its own.
   if (effects.thermometer)
-    ctx.drawImage(thermoCanvas(sim.aquarium.water.temp), THERMO_X,
-                  THERMO_Y);
+    ctx.drawImage(thermoCanvas(sim.aquarium.water.temp,
+      sharedTempBand(sim.fish.map((f) => ({
+        life: { dead: f.life?.dead ?? null },
+        care: sim.careOf(f),
+      })))), THERMO_X, THERMO_Y);
 
   // A mouse or pen hovering the dark tank lights it like a torch, in
   // the colors the scene has before the night veil goes on.
@@ -4867,7 +6189,8 @@ function render(now: Date, target: RenderTarget = "screen"): void {
     torchOn() ? lastHover : null;
   torchLit = torch !== null;
   if (torch) keepTorch(ctx, torch.x, torch.y, 1 - sun);
-  drawNight(now);
+  drawNight(ctx, { light: sim.light, lighting, minutes: minutesOfDay(now),
+    cycle: (sim.tickCount % DAY_TICKS) / DAY_TICKS, moonMs: now.getTime() });
   if (torch) drawTorch(ctx);
 
   // The laser dot rides over the night veil: it is the brightest thing
@@ -4905,65 +6228,6 @@ function render(now: Date, target: RenderTarget = "screen"): void {
     drawBoot(ctx, "parade", paradeIcons);
     ctx.restore();
   }
-}
-
-/** Night's blue, multiplied over the scene at the darkest demo night:
- * the water keeps its blues while warm colors fade. A dim blue screen
- * then lifts the shadows, so fish read as moonlit gray rather than
- * sinking into black. */
-const NIGHT_TINT = { r: 70, g: 90, b: 150 };
-const NIGHT_LIFT = { r: 26, g: 34, b: 60 };
-/** Moonbeam strength under a full moon. */
-const MOONBEAM_ALPHA = 0.08;
-function drawNight(now: Date): void {
-  const k = Math.min(1, (1 - sim.light) / (1 - DEMO_NIGHT_LIGHT));
-  const W = TANK.width, H = TANK.height;
-  ctx.save();
-  if (k > 0.01) {
-    const mix = (c: number): number => Math.round(255 - (255 - c) * k);
-    ctx.globalCompositeOperation = "multiply";
-    ctx.fillStyle =
-      `rgb(${mix(NIGHT_TINT.r)},${mix(NIGHT_TINT.g)},${mix(NIGHT_TINT.b)})`;
-    ctx.fillRect(0, 0, W, H);
-    ctx.globalCompositeOperation = "screen";
-    ctx.fillStyle = `rgb(${Math.round(NIGHT_LIFT.r * k)},` +
-      `${Math.round(NIGHT_LIFT.g * k)},${Math.round(NIGHT_LIFT.b * k)})`;
-    ctx.fillRect(0, 0, W, H);
-  }
-  const cycle = (sim.tickCount % DAY_TICKS) / DAY_TICKS;
-  const tint = twilightTint(lighting, minutesOfDay(now), cycle);
-  if (tint) {
-    // Warmest at the surface, where the low sun comes in. Soft-light
-    // leaves black black and warms midtones — source-over lifted the
-    // whole tank toward brown mud instead.
-    const rgb = `${tint.r},${tint.g},${tint.b}`;
-    const g = ctx.createLinearGradient(0, 0, 0, H);
-    g.addColorStop(0,
-      `rgba(${rgb},${Math.min(1, 2 * tint.a).toFixed(3)})`);
-    g.addColorStop(1, `rgba(${rgb},${(0.6 * tint.a).toFixed(3)})`);
-    ctx.globalCompositeOperation = "soft-light";
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, W, H);
-  }
-  // Timer nights get a faint slanted moonbeam that waxes and wanes
-  // with the real moon, so an evening tank has something to glow.
-  const night = lighting.mode === "timer"
-    ? Math.min(1, (1 - sim.light) / (1 - CLOCK_NIGHT_LIGHT)) : 0;
-  const beam = MOONBEAM_ALPHA * night * moonIllumination(now.getTime());
-  if (beam > 0.002) {
-    const x0 = W * 0.62, slant = 70, half = 20;
-    const g = ctx.createLinearGradient(x0 - half, 0, x0 + half, 0);
-    g.addColorStop(0, "rgba(200,220,255,0)");
-    g.addColorStop(0.5, `rgba(200,220,255,${beam.toFixed(3)})`);
-    g.addColorStop(1, "rgba(200,220,255,0)");
-    ctx.globalCompositeOperation = "lighter";
-    ctx.fillStyle = g;
-    // Skewed so the beam leans down and to the left; the gradient
-    // skews with it and stays centered across the beam.
-    ctx.transform(1, 0, -slant / H, 1, 0, 0);
-    ctx.fillRect(x0 - half, 0, half * 2, H);
-  }
-  ctx.restore();
 }
 
 // ---- the cat ------------------------------------------------------------
@@ -5030,6 +6294,9 @@ let bellCalmTicks = 0;
  * bubble — a thin stream in daylight, not a fountain. */
 const PLANT_BUBBLE = 0.006;
 
+/** A line in the tank's diary (web/diary.ts keeps it with the save):
+ *  stamped now, in local time. What happens while the tank is away is
+ *  noted when the page catches up, not when it happened. */
 function recordMilestone(event: string, fishId?: number): void {
   const d = new Date(), p = (n: number) => String(n).padStart(2, "0");
   const ts = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ` +
@@ -5055,13 +6322,20 @@ function tickSim(): void {
     else if (e.type === "dead") {
       audio.dead();
       rosterChanged = true; // the roster shrank — don't resurrect it on reload
-      recordMilestone(`Fish ${e.fish.species || "Unknown"} died`, e.fish.id);
+      // The diary line was already written by collectEvents, which saw
+      // the life model's "died" in the same frame — recording here too
+      // would double it.
+
     } else if (e.type === "birth") {
       bindExtents(e.fish);
       splashAt(e.fish.x, e.fish.y, PUSH.newFish);
       audio.birth();
       rosterChanged = true; // the roster grew
       recordMilestone(`New fry: ${e.fish.species || "Unknown"}`, e.fish.id);
+      if (sitFrame >= 0) // collected while the report is pending
+        sitEvents.push({ kind: "born",
+          name: e.fish.name || e.fish.species || "A fry",
+          detail: e.fish.species || "A fish" });
     } else if (e.type === "golden") {
       recordMilestone("Golden meal!", e.fish.id);
       if (!goldenHeard) {
@@ -5071,11 +6345,6 @@ function tickSim(): void {
     }
   }
   if (rosterChanged || goldenHeard) saveTank();
-  // The feeder runs on tank time (tickCount), so a restored tank
-  // resumes mid-cycle rather than restarting the countdown.
-  if (autoFeed && sim.fish.length && sim.uneatenCount() < AUTOFEED_MAX_FOOD &&
-      sim.tickCount % AUTOFEED_TICKS === 0)
-    feederDrop();
   // Snail visits run on the sim clock so a paused tank's snail waits.
   if (snailNextAt < 0) snailNextAt = snailFirstVisitAt(sim.tickCount);
   if (!snail && effects.snail && sim.tickCount >= snailNextAt)
@@ -5174,6 +6443,10 @@ function frame(now: number): void {
   for (let i = 0; i < ticks; i++) tickSim();
   runLife();
   showNotices();
+  maybeShowSitReport();
+  // Count frames while the sit report is pending: the show gate wants
+  // two frames past the catch-up and an empty sim-event queue.
+  if (sitFrame >= 0) sitFrame++;
   // An open Get-Info card follows its fish, and moves with the window
   // on a resize, whether or not a tick runs.
   if (infoCard) layoutInfo();
@@ -5182,12 +6455,36 @@ function frame(now: number): void {
   // crtOn has already cleared. The boot parade also animates on its
   // own clock: it needs a draw per frame even before the first tick.
   syncAudioHint();
+  syncEmptyHint();
   const crtBusy = crt?.animating ?? false;
   // The spotlight lease is wall-clock, so it must be checked on every
   // frame, including ones the loop below skips: a paused tank would
   // otherwise hold a dead Overview's marquee until the next paint.
   // Lifting it asks for that paint, which erases the ants.
   if (liftStaleSpotlight()) requestPaint();
+  // The welcome dialog is built only once the tank has painted a ticked
+  // frame (welcomeGate): its construction must not gate the first frame
+  // or the first tick — measured on a cold profile the build costs ~60 ms
+  // at 1x CPU and ~90 ms at 4x, which used to sit inside module
+  // evaluation. The check sits above the early return below so the gate
+  // is evaluated on every frame, painted or skipped: a paused tank opens
+  // the gate (no tick will ever come) and must not depend on a frame
+  // happening to paint. A launch in a hidden tab shows the dialog when
+  // the tab becomes visible, since no frame runs while hidden.
+  if (welcomePending !== null) {
+    if (ticks > 0) welcomeTickedFrames++;
+    if (welcomeGate(welcomeTickedFrames, paused)) {
+      const due = welcomePending;
+      welcomePending = null;
+      // Registered after frame() re-registered itself, so the dialog is
+      // built on the next frame, after the tank's own callback painted.
+      requestAnimationFrame(() => showWelcome(due, {
+        install: (it) => installAddon(it, false),
+        installed: stillListed,
+        fishArrived: removePlaceholders,
+      }));
+    }
+  }
   if (ticks === 0 && !frameDirty && !crtBusy && bootT0 === null) return;
   frameDirty = false;
   render(frameDate);
@@ -5212,3 +6509,7 @@ function frame(now: number): void {
 // clears it: draw on the next frame instead of waiting for a tick.
 window.addEventListener("resize", requestPaint);
 requestAnimationFrame(frame);
+// The module has finished evaluating: from here on, a command that
+// changes something says so in the live region. The launch restore
+// above (setCrt) stayed silent.
+announceReady = true;

@@ -19,9 +19,9 @@ const WELCOMED_KEY = "finsical:welcomed";
  * backfillStarterSounds for an older tank. */
 const SOUNDS_KEY = "finsical:starterSounds";
 
-const WELCOME_TEXT = "Welcome to Finsical. Your tank has four stand-in " +
-  "fish. Finsical can stock it with the original Aquazone fish, plants, " +
-  "scenery and sound effects from the Internet Archive.";
+export const WELCOME_TEXT = "Welcome to Finsical. Your tank has four stand-in " +
+  "fish. Stock it with fish, plants, scenery and sounds from the " +
+  "Internet Archive.";
 const RETRY_TEXT = "Finsical couldn't finish stocking your tank. Try again?";
 
 export type StarterOffer = "welcome" | "retry";
@@ -85,6 +85,20 @@ export async function backfillStarterSounds(
   markSoundsHandled();
 }
 
+/**
+ * When the first-launch dialog may be built: only once the tank has
+ * painted a frame that also ran a sim tick — or the tank is paused, so
+ * no tick will ever come. Building the dialog any earlier gates the
+ * first frame and the first tick on dialog construction (measured on a
+ * cold profile: ~60 ms at 1x CPU, ~90 ms at 4x; see the PR that added
+ * this gate). `ticked` counts frames that rendered after running at
+ * least one sim tick; the gate opens at the first of them and stays
+ * open, so the caller can clear its pending flag once it fires.
+ */
+export function welcomeGate(ticked: number, paused: boolean): boolean {
+  return ticked > 0 || paused;
+}
+
 /** Offer the starter set, or on a "retry" launch what's left of it.
  * The welcome counts as unanswered until a button is pressed. Once
  * stocking starts, an unfinished run (a failure or Stop, then Not Now,
@@ -120,6 +134,25 @@ export function listNames(names: readonly string[]): string {
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]!}`;
 }
 
+/** Milliseconds after which the starter listing hint acknowledges a
+ * slow connection. The listing fetches every collection in parallel,
+ * each with a 30 s timeout, so a hung network can leave the user
+ * staring at an empty progress bar for half a minute. */
+export const SLOW_LISTING_MS = 8000;
+
+/** The alert text while the starter set's listing is in flight.
+ * Before `SLOW_LISTING_MS` elapsed, the plain looking-up line; after
+ * it, a hint that names the likely cause and the offline alternative,
+ * so a user on a slow or blocked network is not left guessing whether
+ * anything is happening. */
+export function listingText(elapsedMs: number): string {
+  if (elapsedMs < SLOW_LISTING_MS)
+    return "Looking up the starter set on the Internet Archive…";
+  return "Still looking up the starter set. The connection seems " +
+         "slow. You can Stop and drop files directly, or add them " +
+         "later from Tank > Import Add-ons.";
+}
+
 /** Install the starter set's missing items (or `retry`, the items that
  * failed last time) with determinate progress, then close the alert or
  * report what didn't make it. `giveUp` is recorded when the user stops
@@ -135,17 +168,26 @@ async function stock(alert: Alert, hooks: StarterHooks,
   const stop: AlertButton = { title: "Stop", cancel: true,
     action: (a) => { stopped = true; recordAnswer(giveUp); a.close(); } };
   alert.update({ icon: "note", buttons: [stop], progress: 0,
-                 text: "Looking up the starter set on the Internet " +
-                       "Archive…" });
+                 text: listingText(0) });
   // A listing that fails comes back as missing items: note which, so
   // they count as out of reach rather than gone from the archive.
   let listingProblem: unknown = null;
   const failedCols: Collection[] = [];
+  // After SLOW_LISTING_MS without an answer, tell the user the
+  // connection seems slow and name the offline alternative, instead of
+  // leaving them staring at an empty progress bar. Cleared on every
+  // exit path below, and the callback checks stopped/isOpen so a late
+  // timer cannot touch a closed or replaced alert.
+  const slowTimer = setTimeout(() => {
+    if (!stopped && alert.isOpen)
+      alert.progress(listingText(SLOW_LISTING_MS), 0);
+  }, SLOW_LISTING_MS);
   const listing = retry ? null : await listAddons(starterCollection,
     undefined, (col, e) => {
       failedCols.push(col);
       listingProblem ??= e ?? new Error("listing failed");
     });
+  clearTimeout(slowTimer);
   // listAddons always resolves to an array; listing is only null when
   // retry is set, and then resolveStarter never runs.
   const listed = retry ?? resolveStarter(listing!);

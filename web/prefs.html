@@ -34,7 +34,10 @@
             <input type="checkbox" id="crt-flyback" />Flyback whine
             (15.7 kHz)
           </label>
-          <div class="osm-caption" id="crt-warn" hidden>This Mac can't show
+          <label class="osm-checkbox" id="pfcrtpicture">
+            <input type="checkbox" id="crt-picture" />CRT effect in pictures
+          </label>
+          <div class="osm-caption" id="crt-warn" hidden>This device can't show
             the effect (WebGL is unavailable or the graphics context was
             lost). Settings are kept for later.</div>
           <div id="pfpresets" role="group" aria-label="Picture presets"></div>
@@ -74,6 +77,13 @@
             <div class="pflrow">
               <label class="osm-checkbox" id="pflamp">
                 <input type="checkbox" id="pl-lamp" />Lamp on
+              </label>
+            </div>
+            <!-- Android only: the shell holds the screen on while the
+                 tank runs. Hidden where there is no shell to act on it. -->
+            <div class="pflrow" id="pfkeep-row" hidden>
+              <label class="osm-checkbox" id="pfkeep">
+                <input type="checkbox" id="pl-keep" />Keep screen on
               </label>
             </div>
           </div>

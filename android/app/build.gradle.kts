@@ -258,6 +258,9 @@ val syncWebAssets = tasks.register<SyncWebAssets>("syncWebAssets") {
 //   drawable-nodpi/ic_launcher_art.png  the adaptive icon's foreground art
 //                                    (API 26+; res/drawable and
 //                                    res/mipmap-anydpi-v26 place it)
+//   drawable-nodpi/ic_launcher_monochrome_art.png  the themed icon's
+//                                    monochrome layer (API 33+): a solid
+//                                    white silhouette of the subject
 
 /** Downscales the icon art into launcher bitmaps. */
 abstract class GenerateLauncherIcons : DefaultTask() {
@@ -297,6 +300,100 @@ abstract class GenerateLauncherIcons : DefaultTask() {
             write(legacyIcon(src, size), out.resolve("mipmap-$density/ic_launcher.png"))
         }
         write(src.resized(artSize).toImage(BufferedImage.TYPE_INT_RGB), out.resolve("drawable-nodpi/ic_launcher_art.png"))
+        write(LinearImage.of(monochrome(image)).resized(artSize).toImage(BufferedImage.TYPE_INT_ARGB),
+              out.resolve("drawable-nodpi/ic_launcher_monochrome_art.png"))
+    }
+
+    // ---- the monochrome (themed-icon) silhouette ---------------------------
+    // API 33+ launchers tint the icon's monochrome layer to the theme
+    // color, so the layer must be single-color art: here, a solid-white
+    // silhouette of the icon's subject (the fish and the gear) keyed out
+    // of the water. The water is the smooth background the square's edges
+    // are made of, so it is modelled per column and per row as a blend of
+    // the edge pixels; whatever differs from that model by more than
+    // silhouetteThreshold is subject. Connected components smaller than
+    // silhouetteMinArea (bubbles, specks) are dropped. Tuned by eye on
+    // media-sources/icon-finsical.png: 80 keeps the fish solid and the
+    // fins detailed while the bubbles stay out.
+    private val silhouetteThreshold = 80.0
+    private val silhouetteMinArea = 2500
+    private val silhouetteEdge = 8
+
+    private fun monochrome(image: BufferedImage): BufferedImage {
+        val w = image.width
+        val h = image.height
+        val top = Array(w) { DoubleArray(3) }
+        val bottom = Array(w) { DoubleArray(3) }
+        val left = Array(h) { DoubleArray(3) }
+        val right = Array(h) { DoubleArray(3) }
+        fun edgeAverage(x0: Int, y0: Int, dx: Int, dy: Int): DoubleArray {
+            var r = 0.0; var g = 0.0; var b = 0.0
+            for (i in 0 until silhouetteEdge) {
+                val p = image.getRGB(x0 + i * dx, y0 + i * dy)
+                r += (p shr 16 and 0xFF); g += (p shr 8 and 0xFF); b += (p and 0xFF)
+            }
+            return doubleArrayOf(r / silhouetteEdge, g / silhouetteEdge, b / silhouetteEdge)
+        }
+        for (x in 0 until w) {
+            top[x] = edgeAverage(x, 0, 0, 1)
+            bottom[x] = edgeAverage(x, h - silhouetteEdge, 0, 1)
+        }
+        for (y in 0 until h) {
+            left[y] = edgeAverage(0, y, 1, 0)
+            right[y] = edgeAverage(w - silhouetteEdge, y, 1, 0)
+        }
+        val subject = BooleanArray(w * h)
+        for (y in 0 until h) {
+            val ty = y.toDouble() / (h - 1)
+            for (x in 0 until w) {
+                val tx = x.toDouble() / (w - 1)
+                val model = DoubleArray(3)
+                for (c in 0..2) {
+                    model[c] = 0.5 * (top[x][c] * (1 - ty) + bottom[x][c] * ty) +
+                               0.5 * (left[y][c] * (1 - tx) + right[y][c] * tx)
+                }
+                val p = image.getRGB(x, y)
+                val dr = (p shr 16 and 0xFF) - model[0]
+                val dg = (p shr 8 and 0xFF) - model[1]
+                val db = (p and 0xFF) - model[2]
+                subject[y * w + x] = dr * dr + dg * dg + db * db > silhouetteThreshold * silhouetteThreshold
+            }
+        }
+        // Drop connected components smaller than silhouetteMinArea.
+        val label = IntArray(w * h)
+        var nextLabel = 0
+        val stack = ArrayDeque<Int>()
+        for (i in 0 until w * h) {
+            if (!subject[i] || label[i] != 0) continue
+            nextLabel++
+            var area = 0
+            label[i] = nextLabel
+            stack.addLast(i)
+            while (stack.isNotEmpty()) {
+                val p = stack.removeLast()
+                area++
+                val px = p % w
+                val py = p / w
+                for (dy in -1..1) for (dx in -1..1) {
+                    val xx = px + dx
+                    val yy = py + dy
+                    if (xx < 0 || xx >= w || yy < 0 || yy >= h) continue
+                    val q = yy * w + xx
+                    if (subject[q] && label[q] == 0) {
+                        label[q] = nextLabel
+                        stack.addLast(q)
+                    }
+                }
+            }
+            if (area < silhouetteMinArea) {
+                for (k in 0 until w * h) if (label[k] == nextLabel) label[k] = -1
+            }
+        }
+        val out = BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB)
+        for (i in 0 until w * h) {
+            if (label[i] > 0) out.setRGB(i % w, i / w, -1) // solid white, opaque
+        }
+        return out
     }
 
     private fun legacyIcon(src: LinearImage, size: Int): BufferedImage {

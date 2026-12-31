@@ -30,7 +30,7 @@ download.
 build contains only an arm64 binary; on an Intel Mac, [build from
 source](#build-from-source), which compiles for the Mac that runs the build.
 
-1. Download `Finsical-<version>-macOS.zip` from the
+1. Download `Finsical-<version>-macos-arm64.zip` from the
    [latest release](https://github.com/L-K-M/Finsical/releases/latest).
 2. Unzip it and move `Finsical.app` to `/Applications`.
 3. Open it. Finsical is ad-hoc signed and not notarized by Apple, so
@@ -120,7 +120,7 @@ Python 3.10 or later. On older releases, use the Flatpak.
    sudo apt install ./Finsical-<version>-linux.deb
    ```
 
-3. Open Finsical from your desktop's applications, or run `finsical`.
+3. Open Finsical from your desktop's applications, or run `/usr/games/finsical`.
 
 The package includes an AppArmor profile (`/etc/apparmor.d/finsical`)
 that only lets Finsical create the user namespaces WebKitGTK's sandbox
@@ -231,8 +231,8 @@ and has the controls to keep it on its Keeping tab:
   diseases; the water treatments soften the water, raise or lower the
   pH, and remove chlorine. A dose dissolves over a few hours.
 - **Time:** real time, up to 100 times faster, or **Frozen (0×)**.
-  Frozen stops aging, hunger, water simulation and medicine dissolving,
-  but fish keep swimming. It stays with an exported tank.
+  Frozen stops aging, hunger, water simulation, medicine dissolving and
+  the auto-feeder, but fish keep swimming. It stays with an exported tank.
   **Pause Simulation** also stops swimming and feeding.
 
 Fish fall sick when poor water, hunger or shocks wear their health
@@ -252,6 +252,7 @@ Menu commands in the app:
 | Tank Stats | Tank | Shift-Cmd-S |
 | Import Add-ons… | Tank | Cmd-I |
 | Feed Fish | Tank | Cmd-F |
+| Auto-Feed (checked while on) | Tank | |
 | Change Water (the last change set in Tank Stats) | Tank | |
 | CRT Effect (checked while on) | Tank | Cmd-R |
 | Lamp On (checked while on) | Tank | Cmd-L |
@@ -260,6 +261,8 @@ Menu commands in the app:
 | Mute Sound (checked while muted) | Tank | Option-Cmd-S |
 | Pause Simulation, Resume Simulation | Tank | Cmd-P |
 | Clean Up (browser build only; the fish line up in a grid for a few seconds) | Tank | |
+| Export Tank… (saves the tank as a .fins file) | Tank | |
+| Import Tank… (opens a .fins file) | Tank | |
 | Support the Internet Archive | Tank | (opens archive.org/donate in your browser) |
 | Close, Minimize | Window | Cmd-W, Cmd-M |
 | Float Above Other Windows, Show on All Desktops | Window | (on by default, remembered) |
@@ -334,6 +337,7 @@ You can also drag files from the Finder onto the tank:
 | --- | --- |
 | An `.azpack` folder (made by the [asset tools](#asset-tools)) | Its fish, art and sounds are imported |
 | Aquazone pack files: fish (`.fsh`), gravel (`.grv`), plants (`.plt`), accessories (`.acc`), tanks (`.azn`), or the base library (`.REZ`, fish and scenery) | Imported into their section and kept, so they come back at every launch. A tank also puts in its plants and accessories where it places them |
+| A PNG, JPEG or GIF photo up to 30 MB and 40 megapixels | Finsical crops it to fit and converts it to 256 colors. A GIF uses its first frame. One photo stays on this device across restarts. Choose **Tank > Use the Old Backdrop** to undo the last drop during this session. Exported tank files leave the photo out. To move it, drop the original onto the other tank. |
 | Your own picture of at least 160 by 100 pixels: a 256-color BMP (`.bmp`), or a Mac PICT (`.pct`, `.pict` or no extension, bare or wrapped in MacBinary `.bin`, BinHex `.hqx` or AppleSingle; any color depth, reduced to 256 colors) | Becomes the backdrop and is kept, like a pack file. A strip at least four times as wide as it is tall becomes the gravel instead. Other pictures, such as 24-bit BMPs, get an alert |
 | A Mac file whose resource fork carries pictures: `.rsrc`, MacBinary `.bin`, BinHex `.hqx`, or an AppleDouble `._` file, such as a Mac gravel add-on | A gravel add-on's strip becomes the gravel; another fork's `PICT` pictures work like a dropped picture. Either is kept, and the fork's sounds, if any, are imported too |
 | Resource files with `snd ` resources: `.rsrc`, MacBinary `.bin`, BinHex `.hqx`, AppleDouble, and the Windows game's sound bank `AZ_WAVES.REZ` | Their sounds are imported and kept |
@@ -371,14 +375,18 @@ AquaZone did:
 | A backdrop, gravel, plant or accessory goes in | A bigger splash |
 | You remove a fish | Water running out |
 | Change Water | The water change |
+| The Auto Feed timer trips | The timer chime, when that sound is installed |
+| A fish becomes hungry enough to beg | The timer chime as a dinner bell |
+| A fish is born | The corresponding life-event sound and a diary entry in Tank Stats, with no event notice |
+| A fish dies, falls sick or recovers | The corresponding life-event sound and a notice |
 | The lamp goes on or off | The light switch |
 | An alert opens (the tap sign, a refused feed, a tank-file problem) | The game's caution sound (pipopa) when the sound set carries it; otherwise, a synthesized classic Mac beep |
 
 The game has no sound for a single rising bubble, so **Bubble sounds**
 plays a soft synthesized bloop now and then; a short sound you add
 with "bubble" in its name plays instead.
-Timers and the rest of the game's dialog sounds have no matching
-feature in Finsical yet.
+The remaining timer and dialog sounds have no matching feature in Finsical
+yet.
 
 **Fish music** (Preferences, Sound) turns the tank into a small desk
 instrument: each fish plays one soft plucked note as it turns, from a
@@ -395,10 +403,10 @@ about the level a real tube's sat, which younger ears notice first.
 
 | Window | What it does |
 | --- | --- |
-| Preferences | **Machine**: the frame around the tank (Macintosh Plus, Performa 450 and 5200, 20th Anniversary Mac, iMac G3 and G4, PowerBook G3, iBook, a glass aquarium, or a bare tank). **Monitor**: the CRT effect, presets and its picture tube sliders. **Picture**: the monitor's front-panel controls. **Lighting**: the day and night cycle, a light timer that follows your Mac's clock, or lights always on, and the lamp. **Sound**: volume, mute, and switches for bubble sounds and the water ambience (see [Sounds](#sounds)). |
+| Preferences | **Machine**: the frame around the tank (Macintosh Plus, Performa 450 and 5200, 20th Anniversary Mac, iMac G3 and G4, PowerBook G3, iBook, a glass aquarium, or a bare tank). **Monitor**: the CRT effect, presets and its picture tube sliders. **Picture**: the monitor's front-panel controls. **Lighting**: the day and night cycle, a light timer that follows the device's clock, or lights always on, and the lamp. **Sound**: volume, mute, and switches for bubble sounds and the water ambience (see [Sounds](#sounds)). |
 | Tank Overview | Everything in the tank as a sortable Name, Kind and Status list, with **Remove**, **Rename…** for fish, **Use** for scenery and **Empty Tank…** |
 | Import Add-ons | The archive.org add-on browser described above |
-| Tank Stats | **General**: water quality and average hunger with recent history, the hungriest fish, fish and food counts, day or night, tank age and care hints. **Water**: the water's readings per litre. **Keeping**: the heater, filter, water changes, medicine and how fast time runs. **Copy Summary** puts the readings on the clipboard. |
+| Tank Stats | **General**: water quality and average hunger with recent history, the hungriest fish, fish and food counts, day or night, tank age and care hints. **Water**: the water's readings per litre. **Keeping**: the heater, filter, water changes, medicine and how fast time runs. **Copy Summary** puts the readings on the clipboard. The **Diary** line shows the tank's latest event of note, and **Diary…** opens the tank's diary: every birth, illness, recovery, dose of medicine, water change and death, stamped when it was noted. |
 
 ## Your data
 
@@ -419,6 +427,10 @@ Everything stays on your device:
   whether its sound effects were handled (`finsical:welcomed`,
   `finsical:starterSounds`), and the last Preferences pane and
   add-on section (`finsical:prefsPane`, `finsical:addonSection`).
+- **sessionStorage**: the tank page notes the id of its lease there
+  (`finsical:tank-owner-held`), so a tank page that comes back after a
+  crash takes its own tank again instead of reporting it open in
+  another window.
 - **IndexedDB** database `finsical`: downloaded add-on archives,
   thumbnails and archive.org listing pages, so installed add-ons restore
   offline. Cached downloads are evicted least recently used once they pass
@@ -467,6 +479,14 @@ Linux shell's unit tests
 then builds the app for `--target`: `macos` (the default on a Mac),
 `deb` or `android`. Without a target on other platforms it runs the
 checks and stops. The Linux package and the Android APKs go to `out/`.
+
+The Linux shell's tests need no GTK. Next to its GTK-free rules,
+`linux/tests/test_shell.py` runs the shell against a stand-in for
+PyGObject (`linux/tests/gtkstandin.py`): every menu action once, with
+each callback called as GTK calls it, so a callback with the wrong
+arguments fails there in a second instead of timing out in the smoke
+test. What only a real desktop shows (windows, dialogs, WebKitGTK)
+stays with the smoke test below.
 
 | Option | macOS | Linux package | Android |
 | --- | --- | --- | --- |

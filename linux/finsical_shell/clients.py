@@ -21,13 +21,12 @@ from typing import Any, Callable, Optional
 from gi.repository import Gdk, Gtk
 
 from . import logic, x11
-from .logic import Rect
 from .screen import (
     is_x11,
     make_frameless,
-    monitor_rects,
     window_frame,
     work_area,
+    work_areas,
 )
 from .tank import TankWindow
 from .web import PageView, Press, WebHost
@@ -118,17 +117,22 @@ class ClientHost:
             self._apply_hints(client)
             self._resize(client, reopened.w, reopened.h)
         # A hidden window maps anew, and an X11 window manager would
-        # place it anew: put it back where hide() saved it.
-        saved = self._frames.get(client.spec.frame_key)
-        if (
-            reopening
-            and not window.get_visible()
-            and self._x11(window)
-            and saved is not None
-            and saved.x is not None
-            and saved.y is not None
-        ):
-            client.pending_position = (saved.x, saved.y)
+        # place it anew: put it back where hide() saved it — when that
+        # still lands on a work area, else beside the tank.
+        if reopening and not window.get_visible() and self._x11(window):
+            saved = self._frames.get(client.spec.frame_key)
+            size = (
+                logic.Size(saved.w, saved.h)
+                if saved is not None and client.state.resizable
+                else client.spec.size
+            )
+            client.pending_position = logic.client_open_position(
+                saved,
+                size,
+                work_areas(window.get_display()),
+                window_frame(self._tank.window),
+                work_area(self._tank.window),
+            )
         window.present()
 
     def hide(self, client: ClientWindow) -> None:
@@ -185,8 +189,9 @@ class ClientHost:
 
     def _place(self, client: ClientWindow) -> None:
         """The saved frame (a fixed window only takes its position), else
-        beside the tank: on first open, or when the saved position is
-        on a monitor that is gone. Positions are X11 only."""
+        beside the tank: on first open, or when the saved position no
+        longer lands on a work area (a panel or a removed display).
+        Positions are X11 only."""
         spec, window = client.spec, client.window
         assert window is not None
         saved = self._frames.get(spec.frame_key)
@@ -197,19 +202,12 @@ class ClientHost:
         window.set_default_size(size.w, size.h)
         if not self._x11(window):
             return
-
-        if saved is not None and saved.x is not None and saved.y is not None:
-            frame = Rect(saved.x, saved.y, size.w, size.h)
-            if logic.intersects_any(
-                frame, monitor_rects(window.get_display())
-            ):
-                client.pending_position = (frame.x, frame.y)
-                return
-        tank_area = work_area(self._tank.window)
-        if tank_area is None:
-            return
-        client.pending_position = logic.beside_tank(
-            window_frame(self._tank.window), size, tank_area
+        client.pending_position = logic.client_open_position(
+            saved,
+            size,
+            work_areas(window.get_display()),
+            window_frame(self._tank.window),
+            work_area(self._tank.window),
         )
 
     def _apply_hints(self, client: ClientWindow) -> None:

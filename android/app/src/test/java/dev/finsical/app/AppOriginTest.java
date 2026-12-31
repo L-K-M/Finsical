@@ -37,4 +37,15 @@ public class AppOriginTest {
         assertEquals(Destination.OTHER, AppOrigin.classify("javascript", null, -1, "alert(1)"));
         assertEquals(Destination.OTHER, AppOrigin.classify(null, null, -1, null));
     }
+    @Test
+    public void crashPageLivesOnTheAppOriginNextToTheTank() {
+        assertEquals("https://appassets.androidplatform.net/crashed.html",
+                     AppOrigin.CRASHED_URL);
+        assertTrue(AppOrigin.isApp("https", AppOrigin.HOST, -1));
+        // Same origin as the tank: localStorage (the save) is shared.
+        assertEquals(AppOrigin.classify("https", AppOrigin.HOST, -1,
+                                        "//" + AppOrigin.HOST + "/crashed.html"),
+                     Destination.APP);
+    }
+
 }

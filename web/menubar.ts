@@ -5,12 +5,15 @@
  * kept one in the corner. This also fixes the browser's dead end:
  * Preferences and Tank Overview were native-menu-only before.
  */
-import { MENU_SEPARATOR, mountMenuBar, mountWindow, pushButton,
-         registerSprites } from "osmium-ui";
+import { MENU_SEPARATOR, mountMenuBar, pushButton, registerSprites }
+  from "osmium-ui";
+import { closeDoc, docOpen, showDocWindow } from "./docwin.js";
 import { ICON_PALETTE, ICON_SPRITES, MENU_GLYPH } from "./icons.js";
 import { inNativeShell } from "./bus.js";
-import { clockLabel } from "../core/light.js";
+import { clockLabel, msToNextSecond } from "../core/light.js";
 import type { Menu } from "osmium-ui";
+// The tank page asks whether a document window is open (main.ts).
+export { docOpen } from "./docwin.js";
 
 const DONATE_URL = "https://archive.org/donate";
 const AZ_ITEM_URL =
@@ -107,6 +110,8 @@ export interface TankMenuActions {
   takePicture(): void;
   exportTank(): void;
   importTank(): void;
+  /** Tank ▸ Revert to…: the autosave sheet. */
+  revertTank(): void;
   toggleCrt(): void;
   degauss(): void;
   toggleLamp(): void;
@@ -133,7 +138,7 @@ export interface TankMenuActions {
              lampOn: boolean; muted: boolean; paused: boolean;
              zen: boolean; scoldOn: boolean; hintsOn: boolean;
              bootOn: boolean;
-             names: boolean; arrange: boolean;
+             names: boolean; arrange: boolean; autosaves: number;
              hasOldBackdrop: boolean };
 }
 
@@ -143,94 +148,7 @@ export function menuOpen(): boolean {
   return !!document.querySelector(".osm-menu");
 }
 
-// ---- little document windows (About, Shortcuts) ----------------------
-
-/** The open document window, if any — one at a time, like the OS. */
-let docWin: HTMLElement | null = null;
-
-/** True while a document window (About, Shortcuts) is open — bare
- * keys stand down behind its overlay, as they do for open menus. */
-export function docOpen(): boolean {
-  return docWin !== null;
-}
-
-/** A centered, closable Osmium window over a click-away layer, in the
- * same visual family as the add-on browser's overlay. */
-function showDocWindow(title: string,
-                       build: (content: HTMLElement) => void): void {
-  if (docWin) return; // already open — leave it where it is
-  const ov = document.createElement("div");
-  ov.className = "ov";
-  const win = document.createElement("div");
-  win.className = "iwin dbwin";
-  ov.append(win);
-  const { content } = mountWindow(win, {
-    title,
-    onClose: dismiss,
-    onDrag: (e) => dragDoc(win, e),
-  });
-  content.classList.add("dbdoc");
-  build(content);
-  document.body.append(ov);
-  placeDoc(win);
-
-  const onResize = () => placeDoc(win);
-  const onBackdrop = (e: Event) => { if (e.target === ov) dismiss(); };
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape" && !e.defaultPrevented) {
-      dismiss();
-      e.preventDefault();
-    }
-  };
-  window.addEventListener("resize", onResize);
-  ov.addEventListener("pointerdown", onBackdrop);
-  window.addEventListener("keydown", onKey);
-
-  function dismiss(): void {
-    window.removeEventListener("resize", onResize);
-    ov.removeEventListener("pointerdown", onBackdrop);
-    window.removeEventListener("keydown", onKey);
-    ov.remove();
-    docWin = null;
-  }
-  docWin = win;
-  // A short window scrolls; begin at the document's heading while
-  // leaving Return on its default button.
-  content.querySelector<HTMLElement>(".osm-default")?.focus({ preventScroll: true });
-}
-
-/** Drag a document window by its title bar, whole pixels, kept on
- * screen (same clamps as the add-on overlay's drag). */
-function dragDoc(win: HTMLElement, e: PointerEvent): void {
-  e.preventDefault();
-  const r = win.getBoundingClientRect();
-  const dx = e.clientX - r.left, dy = e.clientY - r.top;
-  const move = (ev: PointerEvent) => {
-    if (ev.pointerId !== e.pointerId) return;
-    const x = Math.round(Math.min(window.innerWidth - 40,
-      Math.max(40 - r.width, ev.clientX - dx)));
-    const y = Math.round(Math.min(window.innerHeight - 20,
-      Math.max(24, ev.clientY - dy)));
-    win.style.left = `${x}px`;
-    win.style.top = `${y}px`;
-  };
-  const up = (ev: PointerEvent) => {
-    if (ev.pointerId !== e.pointerId) return;
-    window.removeEventListener("pointermove", move);
-    window.removeEventListener("pointerup", up);
-    window.removeEventListener("pointercancel", up);
-  };
-  window.addEventListener("pointermove", move);
-  window.addEventListener("pointerup", up);
-  window.addEventListener("pointercancel", up);
-}
-function placeDoc(win: HTMLElement): void {
-  const w = win.offsetWidth, h = win.offsetHeight;
-  win.style.left =
-    `${Math.max(8, Math.floor((window.innerWidth - w) / 2))}px`;
-  win.style.top =
-    `${Math.max(28, Math.floor((window.innerHeight - h) / 2))}px`;
-}
+// ---- About and Shortcuts (shown by web/docwin.ts) ----------------------
 
 function aboutContent(c: HTMLElement): void {
   c.classList.add("dbabout");
@@ -246,7 +164,7 @@ function aboutContent(c: HTMLElement): void {
   const blurb = document.createElement("div");
   blurb.className = "dbblurb";
   blurb.textContent =
-    "A little aquarium for modern Macs, in the spirit of the 90s " +
+    "A little aquarium for modern computers, in the spirit of the 90s " +
     "classic Aquazone (9003inc). Fish, gravel, plants and sounds " +
     "come from the add-on files you import — none ship with the app.";
   const credit = document.createElement("div");
@@ -283,11 +201,12 @@ function shortcutsContent(c: HTMLElement): void {
     ["N", "Show or hide every fish's name"],
     ["J", "Shine a laser dot for the fish to chase"],
     ["S", "Open Tank Stats"],
+    ["T", "Read the thermometer strip"],
     ["⌘I / Ctrl-I", "Import add-ons"],
     ["Esc", "Close the front window"],
     ["Feed", "Click above the waterline"],
     ["Tap", "Click in the water"],
-    ["Get Info", "Alt/Option-click a fish"],
+    ["Get Info", "Alt/Option-click a fish, press I (again for the next), or touch and hold it"],
     ["Arrange", "Tank menu, then drag a plant"],
     ["Import", "Drop fish, scenery or sounds"],
   ];
@@ -310,10 +229,6 @@ function shortcutsContent(c: HTMLElement): void {
   c.append(ok);
 }
 
-function closeDoc(): void {
-  (docWin?.querySelector(".osm-close") as HTMLElement | null)?.click();
-}
-
 // ---- the bar -----------------------------------------------------------
 
 /** The System 8 clock, right-aligned in the bar ("3:42 PM"). */
@@ -327,15 +242,22 @@ function mountClock(bar: HTMLElement): () => void {
     el.textContent = clockLabel(d.getHours(), d.getMinutes());
   };
   paint();
-  // Every second, not every 30: the minute must roll over the moment
-  // it happens (the paint is a cheap textContent write).
-  const t = setInterval(paint, 1_000);
-  // Background tabs throttle the interval to ~1/min — snap the clock
-  // back to now the moment the page shows again.
+  // Repaint on each wall-clock second, not every 1000 ms from mount: the
+  // minute rolls over on the second instead of up to a second late, and
+  // the first tick after the Mac sleeps (timers pause during sleep) fires
+  // at once on wake. The paint is a cheap textContent write.
+  let t: ReturnType<typeof setTimeout>;
+  const tick = (): void => {
+    paint();
+    t = setTimeout(tick, msToNextSecond(Date.now()));
+  };
+  tick();
+  // Background tabs throttle timers to ~1/min — snap the clock back to
+  // now the moment the page shows again.
   const vis = () => { if (!document.hidden) paint(); };
   document.addEventListener("visibilitychange", vis);
   return () => {
-    clearInterval(t);
+    clearTimeout(t);
     el.remove();
     document.removeEventListener("visibilitychange", vis);
   };
@@ -406,6 +328,9 @@ export function mountTankMenuBar(a: TankMenuActions): (() => void) | null {
             ...(s.hasOldBackdrop ? { action: a.undoBackdrop } : {}) },
           { title: "Export Tank…", action: a.exportTank },
           { title: "Import Tank…", action: a.importTank },
+          // Dimmed (no action) while the autosave ring is empty.
+          { title: "Revert to…",
+            ...(s.autosaves > 0 ? { action: a.revertTank } : {}) },
           { title: "Import Add-ons…", action: a.importAddons },
         ];
       },

@@ -8,7 +8,8 @@ import { describe, expect, it } from "vitest";
 const src = import.meta.glob<string>("./main.ts", {
   query: "?raw", import: "default", eager: true,
 })["./main.ts"];
-const GESTURES = ["pointerdown", "pointermove", "pointerleave", "dblclick"];
+const GESTURES = ["pointerdown", "pointermove", "pointerup",
+  "pointercancel", "pointerleave", "dblclick"];
 
 describe("tank gesture listeners", () => {
   it("binds no gesture to #tank alone", () => {

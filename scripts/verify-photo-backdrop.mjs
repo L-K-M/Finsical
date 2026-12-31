@@ -394,32 +394,28 @@ try {
       assert.ok(isColor(s.pixel, GREEN), `pixel ${s.pixel}`);
     });
 
-  for (const [order, releases] of [
-    ["the older", [["first.png", 0], ["second.png", 0]]],
-    ["the newer", [["second.png", 1], ["first.png", 0]]],
-  ])
-    await test(`of two photos dropped in a row the newer stays, with ${order} read first`,
-      async () => {
-        const tank = await openTank();
-        await evalJs("window.__decodeCalls = 0; window.__holdDecode = true;",
-                     tank);
-        await drop([["first.png", [...FIRST]]], tank);
-        await waitFor("window.__decodeCalls === 1", tank);
-        await drop([["second.png", [...SECOND]]], tank);
-        await waitFor("window.__decodeCalls === 2", tank);
-        for (const [name, index] of releases) {
-          await evalJs(`window.__releaseDecode(${index})`, tank);
-          await waitFor(`__probe.dropText().includes(${JSON.stringify(name)})`,
-                        tank);
-        }
-        for (const when of ["now", "after a restart"]) {
-          const s = await state(tank);
-          assert.ok(isColor(s.pixel, GREEN), `${when}: pixel ${s.pixel}`);
-          assert.deepEqual(s.addons.filter((a) => a.url === PHOTO)
-            .map((a) => a.inner), ["second.png"], when);
-          if (when === "now") await reload(tank);
-        }
-      });
+  await test("a second photo waits for the first and survives a restart",
+    async () => {
+      const tank = await openTank();
+      await evalJs("window.__decodeCalls = 0; window.__holdDecode = true;", tank);
+      await drop([["first.png", [...FIRST]]], tank);
+      await waitFor("window.__decodeCalls === 1", tank);
+      await drop([["second.png", [...SECOND]]], tank);
+      await sleep(150);
+      assert.equal(await evalJs("window.__decodeCalls", tank), 1);
+      await evalJs("window.__releaseDecode()", tank);
+      await waitFor("window.__decodeCalls === 2", tank);
+      assert.ok(isColor((await state(tank)).pixel, RED));
+      await evalJs("window.__releaseDecode()", tank);
+      await waitFor('__probe.dropText().includes("second.png")', tank);
+      for (const when of ["now", "after a restart"]) {
+        const s = await state(tank);
+        assert.ok(isColor(s.pixel, GREEN), `${when}: pixel ${s.pixel}`);
+        assert.deepEqual(s.addons.filter((a) => a.url === PHOTO)
+          .map((a) => a.inner), ["second.png"], when);
+        if (when === "now") await reload(tank);
+      }
+    });
 
   await test("Empty Tank while a photo is decoding wins, and stays won",
     async () => {
@@ -660,13 +656,26 @@ try {
     return alerts;
   };
 
+  const exportWithPhoto = async (tank) => {
+    await evalJs("window.__exportBlob = null; __probe.exportTank()", tank);
+    const alerts = await evalJs("__probe.alerts()", tank);
+    assert.match(alerts[0], /photo stays on this device/i);
+    await evalJs("document.querySelector('.alertbuttons button').click()", tank);
+    assert.equal(await evalJs("window.__exportBlob", tank), null);
+    assert.equal((await state(tank)).src, PHOTO);
+    await evalJs("__probe.exportTank()", tank);
+    await evalJs("document.querySelector('.alertbuttons .osm-default').click()", tank);
+    const json = await evalJs("window.__exportBlob.text()", tank);
+    assert.ok(!json.includes(PHOTO) && !json.includes("first.png"));
+    return JSON.parse(json);
+  };
+
   await test("a tank file carries no photo, and an import that names one says so",
     async () => {
       const tank = await openTank();
       await dropPhoto("first.png", FIRST, tank);
       await waitFor(`__probe.state().src === ${JSON.stringify(PHOTO)}`, tank);
-      await evalJs("__probe.exportTank()", tank);
-      const file = JSON.parse(await evalJs("window.__exportBlob.text()", tank));
+      const file = await exportWithPhoto(tank);
       assert.ok(!file.addons.some((a) => a.url === PHOTO),
                 "the file lists a photo it does not carry");
       assert.notEqual(file.scenery?.backdrop, PHOTO,
@@ -693,8 +702,7 @@ try {
       const tank = await openTank();
       await dropPhoto("first.png", FIRST, tank);
       await waitFor(`__probe.state().src === ${JSON.stringify(PHOTO)}`, tank);
-      await evalJs("__probe.exportTank()", tank);
-      const file = JSON.parse(await evalJs("window.__exportBlob.text()", tank));
+      const file = await exportWithPhoto(tank);
       await importFile(file, tank);
       const alerts = await waitImportNote(tank);
       assert.equal(alerts.length, 1, `alerts: ${JSON.stringify(alerts)}`);

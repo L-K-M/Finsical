@@ -131,6 +131,8 @@ try {
   await call("Emulation.setDeviceMetricsOverride", {
     width: 1000, height: 760, deviceScaleFactor: 1, mobile: false,
   }, sessionId);
+  await call("Emulation.setTouchEmulationEnabled",
+    { enabled: true, maxTouchPoints: 2 }, sessionId);
   const evalJs = async (expression) => {
     const { result, exceptionDetails } = await call("Runtime.evaluate", {
       expression, returnByValue: true, awaitPromise: true,
@@ -174,6 +176,8 @@ try {
       type, x, y, button: type === "mouseMoved" && !buttons ? "none" : "left",
       buttons, clickCount: type === "mouseMoved" ? 0 : 1,
     }, sessionId);
+  const touch = (type, touchPoints = []) =>
+    call("Input.dispatchTouchEvent", { type, touchPoints }, sessionId);
   /** Press at `from`, move to `to` in steps, and maybe release. */
   const drag = async (from, to, release = true) => {
     await mouse("mouseMoved", from);
@@ -412,10 +416,64 @@ try {
       await evalJs("__probe.setPaused(false)");
     });
 
+  await test("a short touch still knocks on the glass", async () => {
+    await evalJs("document.querySelector('.finfo .finclose')?.click()");
+    const before = await evalJs("__probe.ripples.length");
+    const at = await evalJs(
+      "__probe.tankToClient(160, 100, __probe.pictureRect())");
+    await touch("touchStart", [{ ...at, id: 1 }]);
+    await sleep(30);
+    await touch("touchEnd");
+    await waitFor(`__probe.ripples.length > ${before}`);
+  });
+
+  await test("a touch's compatibility mouse echo does not knock twice",
+    async () => {
+      // WebKitGTK can send a mouse press after a touch even when the
+      // touch's pointerdown was cancelled. Send that echo explicitly:
+      // it must not become a second tank press.
+      await waitFor("__probe.ripples.length === 0");
+      const at = await evalJs(
+        "__probe.tankToClient(160, 100, __probe.pictureRect())");
+      await touch("touchStart", [{ ...at, id: 1 }]);
+      await sleep(30);
+      await touch("touchEnd");
+      await waitFor("__probe.ripples.length === 1");
+      await mouse("mousePressed", at, 1);
+      await mouse("mouseReleased", at, 0);
+      await sleep(50);
+      assert.equal(await evalJs("__probe.ripples.length"), 1,
+                   "the mouse echo must not add a second ripple");
+    });
+
+  await test("holding a touch on a fish opens Get Info without knocking",
+    async () => {
+      // Ripples are transient. Let the short-touch one fade first so a
+      // stable count proves the hold itself did not knock.
+      await waitFor("__probe.ripples.length === 0");
+      await evalJs(`(() => {
+        const f = __probe.sim.fish[0];
+        Object.assign(f, { x: 160, y: 100, tx: 160, ty: 100,
+                           state: 'drift', stateTicks: 0 });
+      })()`);
+      const at = await evalJs(
+        "__probe.tankToClient(160, 100, __probe.pictureRect())");
+      const before = await evalJs("__probe.ripples.length");
+      await touch("touchStart", [{ ...at, id: 1 }]);
+      await sleep(700);
+      assert.equal(await evalJs("!!document.querySelector('.finfo')"), true,
+                   "a held touch should open the fish's Get Info card");
+      await touch("touchEnd");
+      await sleep(50);
+      assert.equal(await evalJs("__probe.ripples.length"), before,
+                   "the held touch must not knock once Get Info opens");
+      await evalJs("document.querySelector('.finfo .finclose')?.click()");
+    });
+
   assert.deepEqual(errors, [], "page errors");
   assert.deepEqual(failures, [], failures.join("\n"));
-  assert.equal(passed.length, 13, "Missing checks");
-  console.log(`${passed.length} live arrange scenarios passed`);
+  assert.equal(passed.length, 16, "Missing checks");
+  console.log(`${passed.length} live arrange and touch scenarios passed`);
 } finally {
   await chrome?.close();
   server.closeAllConnections();
