@@ -68,7 +68,7 @@ export function conditionLabel(c: Condition): string {
   if (typeof c.dead === "number") return `Dead: ${causeName(c.dead)}`;
   if (typeof c.sick === "number") return `Sick: ${diseaseName(c.sick)}`;
   if (typeof c.health === "number" && c.health < WEAK_HEALTH) {
-    // Past 80% of the life span, low health is old age, not a fault.
+    // Past 80% of the life span, label age without assuming a cause.
     // vitalityAt peaks at 0.8 × lifeSpan, then declines; old-age damage
     // itself starts at 100%. The 80% threshold catches the decline.
     if (typeof c.age === "number" && typeof c.lifeSpan === "number" &&
@@ -86,6 +86,6 @@ export function conditionLabel(c: Condition): string {
  * Overview's column). */
 export function moodLine(c: Condition, swimState: string): string {
   if (typeof c.dead === "number") return "";
-  if (typeof c.sick === "number") return conditionLabel(c);
+  if (typeof c.sick === "number" || isWeak(c)) return conditionLabel(c);
   return swimState;
 }

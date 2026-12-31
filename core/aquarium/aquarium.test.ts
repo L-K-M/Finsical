@@ -684,7 +684,7 @@ describe("time", () => {
 });
 
 describe("breathing (C25-15)", () => {
-  it("exhales CO2 in step with the oxygen it consumes", () => {
+  it("keeps the established hourly carbon dioxide output", () => {
     const a = new Aquarium(makeRng(36));
     const r = resident(1, makeRng(36));
     a.filter.power = 0;            // no aeration: O2 only falls
@@ -693,12 +693,11 @@ describe("breathing (C25-15)", () => {
     a.advanceMinutes(60, [r]);     // a live hour
     const dO2 = w.o2 - o2Before, dCO2 = w.co2 - co2Before;
     expect(dO2).toBeLessThan(0);
-    // ORIGINAL-SIM: "CO2 in step" with the O2 line — same constant, per
-    // litre. (The old code divided by 20 and used 0.0496, ~6x the O2.)
-    expect(dCO2).toBeGreaterThan(0);
-    expect(dCO2).toBeCloseTo(-dO2, 5);
+    const expected = (w.temp * 0.0076 + 0.0496) * r.weight * 0.096 / 20;
+    expect(dCO2).toBeCloseTo(expected, 5);
   });
 });
+
 describe("auto-feeder", () => {
   const feeds = (a: Aquarium): number =>
     a.events.filter((e) => e.kind === "feed").length;

@@ -847,14 +847,14 @@ describe("labels", () => {
     expect(deriveStats(base).milestone).toMatch(/First hour/);
   });
 
-  it("old fish with low health: hint says old age, nothing wrong", () => {
+  it("old fish with low health: hint explains age without ruling out problems", () => {
     const s = deriveStats({ ...base,
       fish: [{ species: "Guppy", name: "Bubbles", hunger: 0.3,
                health: 20, age: 900, lifeSpan: 1000 }],
     });
     const hint = s.advice.join(" ");
     expect(hint).toMatch(/old/i);
-    expect(hint).toMatch(/nothing is wrong/i);
+    expect(hint).not.toMatch(/nothing is wrong/i);
     expect(s.old).toHaveLength(1);
     expect(s.old[0]?.name).toMatch(/Bubbles|Guppy/);
   });

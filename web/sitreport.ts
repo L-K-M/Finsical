@@ -264,7 +264,7 @@ function waterLine(w: SitWater | null, rand: () => number,
   return pick(rand, WATER_WELL);
 }
 
-/** The report's lines, in reading order. Deaths lead the event block — 
+/** The report's lines, in reading order. Deaths lead the event block —
  *  they matter most — then sickness, births, recoveries; the block is
  *  capped so the window stays short. */
 export function sitReportLines(f: SitFacts, rand: () => number): string[] {

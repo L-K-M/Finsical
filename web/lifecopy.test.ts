@@ -50,6 +50,7 @@ describe("life copy", () => {
       .toBe("Sick: Chilodonella");
     // A healthy fish shows its swim state, passed in by the caller.
     expect(moodLine({ health: 80 }, "Swimming")).toBe("Swimming");
+    expect(moodLine({ health: 20, age: 90, lifeSpan: 100 }, "Swimming")).toBe("Old");
     expect(moodLine({}, "Looking for food")).toBe("Looking for food");
   });
   it("labels an old fish as Old, not Weak", () => {

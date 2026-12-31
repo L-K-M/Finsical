@@ -8,7 +8,7 @@
 import { DUSK_LIGHT, hourLabel, sanitizeLighting } from "../core/light.js";
 import { HUNGER_SEEK, QUALITY_SEEK } from "../core/tuning.js";
 import { MEDICINES, DISEASES, dissolveRate } from "../core/aquarium/disease.js";
-import { diseaseName } from "./lifecopy.js";
+import { conditionLabel, diseaseName } from "./lifecopy.js";
 import { fishLabel } from "./fishname.js";
 import { latestEntry, sanitizeDiary } from "./diary.js";
 import type { DiaryEntry } from "./diary.js";
@@ -104,8 +104,7 @@ export interface TankStats {
   advice: string[];
   /** Names and diseases of the sick fish, and the count of bodies. */
   sick: { name: string; disease: number }[];
-  /** Old fish (past 80% of life span) with low health — their "Weak"
-   *  reading is old age, not a problem to fix. */
+  /** Old fish (past 80% of life span) with low health — age is one possible cause. */
   old: { name: string }[];
   dead: number;
   /** The living fish's worst reading outside its species' ideal band, if
@@ -264,10 +263,7 @@ export function deriveStats(s: StatsInput): TankStats {
     advice: [],
     sick: fish.filter((f) => Number.isInteger(f.sick))
       .map((f) => ({ name: fishLabel(f), disease: f.sick! })),
-    old: fish.filter((f) =>
-      typeof f.health === "number" && f.health < 30 &&
-      typeof f.age === "number" && typeof f.lifeSpan === "number" &&
-      f.lifeSpan > 0 && f.age > f.lifeSpan * 0.8)
+    old: fish.filter((f) => conditionLabel(f) === "Old")
       .map((f) => ({ name: fishLabel(f) })),
     dead: all.filter(isDead).length,
     outOfBand,
@@ -560,15 +556,12 @@ function advice(st: TankStats, water: number): string[] {
       "Uneaten food is rotting on the gravel — " +
       "feed a little less at a time." });
 
-  // Old age: a fish past 80% of its life span with low health reads
-  // "Old" in Get Info, not "Weak". The care hint reassures the owner
-  // that nothing is wrong — low health here is old age, not a water
-  // problem to fix. Low urgency: it yields to anything actionable.
+  // Age alone cannot establish why health is low.
   if (st.old.length > 0) {
     const names = st.old.map((f) => f.name);
     fishProblems.push({ urgency: 6, hint:
-      `${formatNames(names)} ${names.length === 1 ? "is" : "are"} old — ` +
-      "nothing is wrong; this is old age." });
+      `${formatNames(names)} ${names.length === 1 ? "is" : "are"} old. ` +
+      "Check the water and make sure they’re eating." });
   }
 
   // ---- Empty tank ----

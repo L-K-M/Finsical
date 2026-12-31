@@ -15,6 +15,7 @@ export interface FishSnap {
   /** The owner's name for it; absent, it goes by its species. */
   name?: string;
   /** From the life model: health 0..100, disease index, cause of death. */
+  age?: number; lifeSpan?: number;
   health?: number; sick?: number | null; dead?: number | null;
   /** Starter art a fish pack will replace — label it honestly. */
   standIn?: boolean;
@@ -153,7 +154,7 @@ export function itemsOf(s: TankState): Item[] {
       // column — conditionLabel's "Weak" band was unreachable before,
       // gated behind the dead/sick check every caller makes.
       status: ailing ? conditionLabel(f)
-        : weak ? `Weak, ${hungerLabel(f.hunger)}`
+        : weak ? `${conditionLabel(f)}, ${hungerLabel(f.hunger)}`
         : `${stateTxt}, ${hungerLabel(f.hunger)}`,
       remove: { op: "removeFish", id: f.id },
       fishId: f.id,

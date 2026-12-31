@@ -167,6 +167,12 @@ species' `SuS#` list determines which of these diseases it can catch.
   survivable. Finsical restarts the shared clock when a health step lands
   (damage or healing), rather than whenever a reading is ideal, giving
   the rate the formula describes.
+- **Hard water stays hard.** The mineral reading and water-change shock
+  use the truncated total calcium and magnesium in milligrams without
+  wrapping to a negative value above 32,767 mg.
+- **Carbon dioxide keeps its existing rate.** Finsical adds
+  `(T × 0.0076 + 0.0496) × weight × 0.096 ÷ 20` per hour. Oxygen
+  consumption scales with tank volume.
 - **Sickness grows at its stated rate.** The original re-applied the
   growth for the whole six-hour clock on every visit until a health
   point fell, so past six hours a disease grew, and rolled contagion,
@@ -198,12 +204,12 @@ species' `SuS#` list determines which of these diseases it can catch.
   Finsical rolls the same odds once a tank day for each species with a
   healthy pair of breeding age, and the fry arrives at once: fish have
   no sex, and there are no couplings, eggs or pregnancies yet.
-- **Auto Feed uses the visual tank clock.** The persisted Auto Feed setting
-  drops a pinch every 45 tank minutes while the tank is open, capped at four
-  uneaten pellets; pause, an empty tank or a pile-up skips a drop. It does
-  not yet follow Aquarium speed or biological catch-up (`web/main.ts`).
+- **Auto Feed follows the aquarium clock.** The persisted Auto Feed setting
+  schedules a pinch every 45 aquarium minutes at any speed. The clock in
+  `core/aquarium` also runs during catch-up. A pause, an empty tank,
+  satiated fish or four uneaten pellets prevent a drop (`web/main.ts`).
 - **Not yet reimplemented:** the rest of breeding (courtship, eggs,
-  pregnancy, genetics), fighting, the auto feeder, sickness pictures
+  pregnancy, genetics), fighting, sickness pictures
   and the Mekasia story mail. Also the original's second inherited
   trait (resilience/resistance): Finsical rolls it, saves it and wears
   it down with sickness like `Start_New_Fish_Sick`/`Cure_Sick_Fish`

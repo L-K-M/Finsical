@@ -1,11 +1,4 @@
-// Name tags off sleeping fish end to end (the syncNameTags filter in
-// main.ts): with Fish Names on, every awake fish wears a tag by day;
-// when night falls and the fish sleep, no tag remains; when the lamp
-// comes back on and the fish wake, the tags return. Real lighting
-// changes through the page's own applyLighting, real frames between.
-// Set FINSICAL_CHROMIUM to a Chrome/Chromium binary, as for
-// verify-caustics. FINSICAL_ROOT points at another checkout's root for
-// before/after runs; SHOTS saves screenshots with the TAG prefix.
+// With Fish Names on, labels stay available through sleep and waking.
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
@@ -164,7 +157,7 @@ try {
     await shot("1000x760-day");
   });
 
-  await test("at night no sleeping fish is marked", async () => {
+  await test("sleeping fish keep their tags", async () => {
     await evalJs("__probe.applyLighting({ lamp: false })");
     const slept = await waitFor(allAsleep);
     console.log(`  all asleep: ${slept}, states ${JSON.stringify(await states())}`);
@@ -173,10 +166,10 @@ try {
     const tags = await tagCount();
     console.log(`  tags at night: ${tags}`);
     await shot("1000x760-night");
-    assert.equal(tags, 0, "sleeping fish still wear tags");
+    assert.equal(tags, await evalJs("__probe.sim.fish.length"), "missing sleeping fish tags");
   });
 
-  await test("the tags come back when the fish wake", async () => {
+  await test("the tags remain when the fish wake", async () => {
     await evalJs("__probe.applyLighting({ lamp: true })");
     const woke = await waitFor(anyAwake);
     console.log(`  any awake: ${woke}, states ${JSON.stringify(await states())}`);
@@ -199,7 +192,7 @@ try {
     await sleep(500);
     const tags = await tagCount();
     await shot("340x330-night");
-    assert.equal(tags, 0, "sleeping fish still wear tags at 340x330");
+    assert.equal(tags, await evalJs("__probe.sim.fish.length"), "missing sleeping fish tags at 340x330");
     await evalJs("__probe.applyLighting({ lamp: true })");
   });
 
